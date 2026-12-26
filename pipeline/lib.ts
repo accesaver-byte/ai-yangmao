@@ -2,10 +2,10 @@
 import { createHash } from 'node:crypto';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
-import { assertSafeUrl, fetchPublic, UnsafeTargetError } from './safe-fetch';
+import { assertSafeUrl, fetchPublic, redirectTarget, UnsafeTargetError } from './safe-fetch';
 import { officialStatusKey, normUrl } from '../src/shared/dedupe';
 import {officialTier,type OfficialPlatform,type OfficialSource} from '../src/shared/official-review';
-import {platformMentioned} from '../src/shared/lead-scope';
+import {platformMentioned,xPostTime} from '../src/shared/lead-scope';
 
 export const UA = 'Mozilla/5.0 (compatible; ai-yangmao-bot/0.1; +https://ai-yangmao.com)';
 /**
@@ -81,6 +81,47 @@ export function syndicatedPostText(url:string,payload:unknown):string|null {
   const post=payload as {id_str?:unknown;user?:{screen_name?:unknown};text?:unknown;created_at?:unknown;truncated?:unknown};
   if(post.id_str!==id||typeof post.user?.screen_name!=='string'||post.user.screen_name.toLowerCase()!==handle||typeof post.text!=='string'||!post.text.trim()||post.truncated===true)return null;
   return `@${post.user.screen_name}\n${typeof post.created_at==='string'?post.created_at+'\n':''}${post.text}`;
+}
+
+const X_OEMBED='https://publish.x.com/oembed';
+/**
+ * X's documented oEmbed response, used since the syndication endpoint began returning 403 (2026-12). The post URL, author
+ * and dated permalink must all match the request. oEmbed gives only a date, so the time comes from the post ID.
+ * The text keeps the syndication layout (t.co links, whole seconds) so the same post reads the same through either.
+ */
+export function oembedPost(url:string,payload:unknown):{text:string;shortLinks:string[];truncated:boolean}|null {
+  const key=officialStatusKey(url),at=xPostTime(url);if(!key||at==null||!payload||typeof payload!=='object')return null;
+  const post=payload as {url?:unknown;author_url?:unknown;html?:unknown};
+  if(typeof post.url!=='string'||officialStatusKey(post.url)!==key||typeof post.author_url!=='string'||typeof post.html!=='string')return null;
+  const handle=/^https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]+)$/.exec(post.author_url)?.[1];
+  if(!handle||handle.toLowerCase()!==key.split('/')[1])return null;
+  const {document}=parseHTML(`<html><body>${post.html}</body></html>`);
+  const quote=document.querySelector('blockquote.twitter-tweet'),body=quote?.querySelector('p');
+  const permalink=[...(quote?.querySelectorAll('a[href]')??[])].at(-1);
+  if(!body||!permalink||officialStatusKey(permalink.getAttribute('href')??'')!==key)return null;
+  const dated=Date.parse(`${permalink.textContent} UTC`);
+  if(!Number.isFinite(dated)||Math.abs(dated-at)>2*86400_000)return null;
+  const shortLinks:string[]=[];
+  for(const link of body.querySelectorAll('a[href]')){
+    const href=link.getAttribute('href')!;if(!/^https:\/\/t\.co\/\w+$/.test(href))continue;
+    if(!/^pic\./.test(link.textContent??''))shortLinks.push(href);
+    link.replaceWith(document.createTextNode(href));
+  }
+  for(const br of body.querySelectorAll('br'))br.replaceWith(document.createTextNode('\n'));
+  const content=(body.textContent??'').trim();if(!content)return null;
+  return {text:`@${handle}\n${new Date(Math.floor(at/1000)*1000).toISOString()}\n${content}`,shortLinks,truncated:/(?:…|\.\.\.)(?:\s*https:\/\/t\.co\/\w+)*$/.test(content)};
+}
+async function readOembed(url:string,timeoutMs?:number):Promise<FetchedPage|null> {
+  const fetchedUrl=`${X_OEMBED}?${new URLSearchParams({url,omit_script:'1',dnt:'true'})}`;
+  const response=await fetchTextWithUrl(fetchedUrl,{timeoutMs,tries:2,accept:'application/json'});
+  if(new URL(response.finalUrl).origin!==new URL(X_OEMBED).origin)throw new Error('Unexpected embed host');
+  const post=oembedPost(url,JSON.parse(response.text));if(!post)return null;
+  const outboundLinks:OutboundLink[]=[];
+  for(const short of post.shortLinks.slice(0,5)){
+    // An unresolved short link only loses navigation; the post itself is still evidence.
+    try{const target=await redirectTarget(short,{headers:{'User-Agent':UA},signal:AbortSignal.timeout(10000)});if(target)outboundLinks.push({url:target});}catch{/* keep the post */}
+  }
+  return {text:post.text,via:'direct',originalUrl:url,finalUrl:url,fetchedUrl:response.finalUrl,fetchMethod:'first_party_embed',truncated:post.truncated,sourceVerified:true,outboundLinks};
 }
 
 /** Embed previews are navigation metadata, never appended to the quoted post body. */
@@ -191,6 +232,7 @@ export async function fetchPage(url: string, opts: { timeoutMs?: number; tries?:
       // finalUrl is the verified canonical post; fetchedUrl records the physical first-party reader.
       if(text)return {text,via:'direct',originalUrl:url,finalUrl:url,fetchedUrl:response.finalUrl,fetchMethod:'first_party_embed',truncated:false,sourceVerified:true,outboundLinks:syndicatedPostLinks(url,payload)};
     }catch{/* Failed/mismatched embed is not evidence; continue through the normal readers. */}
+    try{const page=await readOembed(url,opts.timeoutMs);if(page)return page;}catch{/* Same rule: fall through. */}
   }
   let text = '', via: 'readability' | 'direct' = 'direct', finalUrl = url;
   try {
@@ -209,6 +251,8 @@ export async function fetchPage(url: string, opts: { timeoutMs?: number; tries?:
   const res = await fetch(`https://r.jina.ai/${url}`, { headers, signal: AbortSignal.timeout(opts.timeoutMs ?? 60000) });
   if (!res.ok) throw new Error(`直接抓取只有 ${text.length} 字，Jina Reader 返回 ${res.status}`);
   const raw = await res.text();
+  // X answers readers with its login page. That is a failed read, not a post by someone else.
+  if (status && /Log in or sign up for X|Log in to X/i.test(raw)) throw new Error('X 原帖读不到：嵌入接口不可用，阅读器只得到登录页');
   const declared = raw.match(/^URL Source:\s*(https?:\/\/\S+)/m)?.[1];
   const sourceVerified = declared === url && !/^Warning:.*(?:error|failed|403|404|captcha)/im.test(raw) && finalUrl === url;
   const body = raw.replace(/^[\s\S]*?Markdown Content:\n/, '');

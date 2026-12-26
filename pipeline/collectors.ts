@@ -9,13 +9,24 @@ export interface Source { id: string; kind: string; url: string; tier: string; p
 
 const AIHOT_UA = { 'User-Agent': UA, Accept: 'application/json' };
 
+/** AIHOT 间歇返回 5xx（2026-12 抽样约 37% 的请求为 522）；间隔重试，4xx（含 429 限频）不重试。 */
+const AIHOT_RETRY_WAITS = [3000, 6000, 12000, 20000];
+async function fetchAihot(url: string, waits = AIHOT_RETRY_WAITS): Promise<Response> {
+  for (let i = 0; ; i++) {
+    const res = await fetchRetry(url, { headers: AIHOT_UA, signal: AbortSignal.timeout(30000) });
+    if (res.ok) return res;
+    if (res.status < 500 || i >= waits.length) throw new Error(`HTTP ${res.status}${i ? `（已重试 ${i} 次）` : ''}`);
+    await res.body?.cancel();
+    await sleep(waits[i]);
+  }
+}
+
 /** A reset lead keeps AIHOT's structured event for the reset policy; it is not posted with the lead. */
 export type AiHotLead = LeadIn & { aihotEvent?: unknown };
 
 /** AIHOT：Codex 重置接口 → 每条员工原帖一条线索；全部动态 → 命中羊毛关键词的条目。 */
 export async function aihot(src: Source): Promise<AiHotLead[]> {
-  const res = await fetchRetry(src.url, { headers: AIHOT_UA, signal: AbortSignal.timeout(30000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await fetchAihot(src.url);
   const j = await res.json() as Record<string, unknown>;
   if (Array.isArray(j.events)) {
     // 同一套 AIHOT 重置事件格式也用于 Antigravity（/api/v1/antigravity-resets，2026-11-22 加入）；产品名取信源 config.product。

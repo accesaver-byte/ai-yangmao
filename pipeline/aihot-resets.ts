@@ -41,6 +41,7 @@ export async function publishAiHotResets(source:Source,leads:AiHotLead[],options
   try{
    const page=await fetchPage(lead.url),proof=fetchedSource(page);
    if(!proof.sourceText||!proof.sourceFetch)throw Error('官方原帖未读到完整正文');
+   if(proof.sourceFetch.truncated){manual(lead.url,'官方原帖正文被截断，保留常规审核');continue;}
    const event=lead.aihotEvent===undefined?null:aiHotEventSchema.safeParse(lead.aihotEvent);
    if(event&&!event.success)options.log('AIHOT 重置事件格式无法识别，改读员工原帖',lead.url);
    const input:AiHotResetInput={url:lead.url,sourceText:proof.sourceText,sourceFetch:proof.sourceFetch,capturedAt:new Date().toISOString(),...(event?.success?{aihotEvent:event.data}:{}),...product};
