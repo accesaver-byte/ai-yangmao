@@ -10,7 +10,10 @@ export async function verifyFetchProvenance(proof:SourceFetch,originalUrl:string
  if(proof.method==='first_party_embed'){
   const key=officialStatusKey(originalUrl),finalKey=officialStatusKey(finalUrl),parts=key?.slice('x.com/'.length).split('/status/');
   const author=text.match(/^@([A-Za-z0-9_]+)\r?\n/)?.[1]?.toLowerCase();
-  return {valid:true,direct:!!parts&&key===finalKey&&author===parts[0]&&physical.origin==='https://cdn.syndication.twimg.com'&&physical.pathname==='/tweet-result'&&physical.searchParams.get('id')===parts[1]};
+  const syndication=physical.origin==='https://cdn.syndication.twimg.com'&&physical.pathname==='/tweet-result'&&physical.searchParams.get('id')===parts?.[1];
+  // X's documented oEmbed API; the syndication endpoint has returned 403 since 2026-12.
+  const oembed=physical.origin==='https://publish.x.com'&&physical.pathname==='/oembed'&&officialStatusKey(physical.searchParams.get('url')??'')===key;
+  return {valid:true,direct:!!parts&&key===finalKey&&author===parts[0]&&(syndication||oembed)};
  }
  return {valid:true,direct:physical.href===logical.href&&new URL(originalUrl).hostname===logical.hostname};
 }

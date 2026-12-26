@@ -35,6 +35,12 @@ AIHOT 是发现渠道，原帖才是权益信源，证据仍为已登记的员�
 - Day 23 原帖经 X syndication 返回 HTML 实体（`iCloud Main &amp; Calendar`），原文比对保留了实体字母，误判“AIHOT 记录的原文与原帖不一致”而交常规审核；比对前已先解码实体（PR #142），当轮即自动上架。
 - 直接重置现按本授权的 Plus 月价四分之一估值（$5）；以 `sourceId=aihot-resets`、reset 标签、员工证据与 X 第一方抓取证明识别本通道，模型抽取的重置不放宽。
 
+## 2026-12-26 修复
+
+- X 的 `cdn.syndication.twimg.com/tweet-result` 改为一律返回 403，读取退回 Jina 后只得到 X 登录页，被误报为“原帖作者不符”，2026-12-19 起抽样的重置原帖全部读取失败。现于 syndication 失败后改读 X 官方 oEmbed（`publish.x.com/oembed`），核对原帖地址、作者与日期；oEmbed 只给日期，发帖时间由原帖 ID 推出。登录页现明确报“X 原帖读不到”；正文被截断的原帖交常规审核。
+- Worker 的抓取证明同时接受这两个 X 第一方地址，因此须先部署 Worker，再合并采集代码。
+- AIHOT 接口间歇返回 522（抽样约 37% 的请求）。采集现对 5xx 间隔重试最多 4 次；4xx（含 429 限频）不重试。持续故障仍计为信源失败。
+
 ## 运维
 
 管理员启用：`POST /api/admin/sources/aihot-resets/auto-publish`，body 为 `{"on":true}`；关闭同一路径传 false。凭据只使用现有管理接口，不写进文档。

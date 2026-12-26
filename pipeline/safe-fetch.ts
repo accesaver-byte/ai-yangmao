@@ -60,6 +60,15 @@ const publicAgent = new Agent({ connect: {
   },
 } });
 
+/** 只读取一次跳转地址，不访问目标页；没有跳转时返回 null。 */
+export async function redirectTarget(raw: string, init: RequestInit = {}): Promise<string | null> {
+  const checked = assertSafeUrl(raw);
+  const response = await fetch(checked, { ...init, redirect: 'manual', dispatcher: publicAgent } as RequestInit);
+  await response.body?.cancel();
+  const location = response.headers.get('location');
+  return location && response.status >= 300 && response.status < 400 ? assertSafeUrl(new URL(location, checked).href).href : null;
+}
+
 /** 每一跳重新校验 URL；自定义 DNS lookup 同时将连接固定到已检查的公网 IP。 */
 export async function fetchPublic(raw: string, init: RequestInit = {}): Promise<Response> {
   let url = raw;
