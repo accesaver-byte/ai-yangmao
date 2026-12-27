@@ -1,5 +1,6 @@
 import {Hono} from 'hono';
 import {aiHotEventSchema,aiHotResetInput,buildAiHotReset,readAiHotReset,aiHotResetProfileForVersion,AIHOT_RESET_PROFILES,type AiHotResetInput,type AiHotResetProduct,type AiHotResetProfile} from '../shared/aihot-reset';
+import {officialTier} from '../shared/official-review';
 import {officialStatusKey} from '../shared/dedupe';
 import {withMembershipFacts} from '../shared/identity/membership';
 import {formatMembership,type MembershipRequirement} from '../shared/membership';
@@ -20,7 +21,8 @@ async function requirePolicy(env:Env,profile:AiHotResetProfile){
 const productOf=(value:unknown):AiHotResetProduct=>{const product=String(value??'codex');if(!(product in AIHOT_RESET_PROFILES))throw new IdentityError(400,'未知的 AIHOT 重置产品');return product as AiHotResetProduct;};
 async function peers(env:Env,profile:AiHotResetProfile,url:string,eventDay:string,exclude=''){
  const rows=await env.DB.prepare("SELECT id,review_state,evidence FROM offers WHERE platform_id=? AND tags LIKE '%reset%' AND id<>? AND (claim_start=? OR json_extract(evidence,'$.url')=?) LIMIT 41").bind(profile.platformId,exclude,eventDay,url).all<{id:string;review_state:string;evidence:string}>();
- const exact=rows.results.find(p=>officialStatusKey(JSON.parse(p.evidence).url)===officialStatusKey(url));
+ const key=officialStatusKey(url);
+ const exact=rows.results.find(p=>key?officialStatusKey(JSON.parse(p.evidence).url)===key:JSON.parse(p.evidence).url===url);
  return {exact,ambiguous:rows.results.length>0};
 }
 /** Plan names each product's posts use, and how they map onto the verified membership catalog. Antigravity has none. */
@@ -28,21 +30,43 @@ const PLAN_RULES:Partial<Record<AiHotResetProduct,{product:string;named:(clauses
  codex:{product:'ChatGPT',
   named:planClauses=>[...planClauses.matchAll(/\b(?:ChatGPT\s+)?(Plus|Pro(?:\s?(?:100|200|500))?|Go|Business(?:\s+Premium)?|Enterprise|Edu)\b/gi)].filter(m=>m[1].toLowerCase()!=='go'||/^ChatGPT\s+Go/i.test(m[0])||/^\s+(?:users?|subscribers?|accounts?|members?|plans?)\b/i.test(planClauses.slice(m.index!+m[0].length))||/\b(?:for|only|on)\s*$/i.test(planClauses.slice(Math.max(0,m.index!-20),m.index))).map(m=>m[1].replaceAll(' ','').toLowerCase()),
   match:(wanted,key)=>key===wanted||wanted==='pro'&&/^pro(?:100|200|500)?$/.test(key)},
- // "Max" and "Team" name both catalog tiers; Ultra has no verified catalog plan yet, so such posts stay manual.
+ // Max and Team each cover both catalog tiers. Seat-based Enterprise maps to Claude Enterprise.
  claude:{product:'Claude',
   named:planClauses=>[...planClauses.matchAll(/\b(?:Claude\s+)?(Pro|Max(?:\s?(?:5x|20x))?|Team(?:\s+(?:Standard|Premium))?|Enterprise|Ultra)\b/gi)].map(m=>m[1].replaceAll(' ','').toLowerCase()),
   match:(wanted,key)=>key===wanted||wanted==='max'&&/^max(?:5x|20x)$/.test(key)||wanted==='team'&&/^team(?:standard|premium)$/.test(key)},
 };
+async function termsSource(env:Env,profile:AiHotResetProfile,input:AiHotResetInput):Promise<{id?:string}|null>{
+ const url=input.aihotEvent?.presentation?.termsUrl;
+ if(!input.terms||!url||profile.product!=='claude'||input.aihotEvent?.type!=='reset_credit'||!input.aihotEvent.presentation?.redeemBefore)return null;
+ const {sourceText,sourceFetch}=input.terms,final=sourceFetch.finalUrl;
+ const article=(u:string)=>new URL(u).pathname.match(/^\/en\/articles\/(\d+)(?:-|\/|$)/)?.[1];
+ if(url!==final&&(!article(url)||article(url)!==article(final)||new URL(url).origin!==new URL(final).origin))return null;
+ const proof=await verifyFetchProvenance(sourceFetch,url,final,sourceText);
+ if(!proof.valid||!proof.direct||!['direct','readability','jina'].includes(sourceFetch.method))throw new IdentityError(400,'官方条款抓取证明无效');
+ const platform=await env.DB.prepare('SELECT id,name,site,x_handles,staff_handles FROM platforms WHERE id=?').bind(profile.platformId).first<{id:string;name:string;site:string;x_handles:string;staff_handles:string}>();
+ if(!platform)return null;
+ const issuer={...platform,xHandles:JSON.parse(platform.x_handles),staffHandles:JSON.parse(platform.staff_handles)};
+ if([input,...input.supportingPosts??[]].some(post=>!officialTier(post.url,issuer,[])))return null;
+ const sources=await env.DB.prepare('SELECT id,url,tier FROM sources WHERE platform_id=?').bind(profile.platformId).all<{id:string;url:string;tier:string}>();
+ const trusted=(sources:{url:string;tier:string}[])=>[url,final].every(u=>officialTier(u,issuer,sources));
+ return trusted([])?{}:sources.results.find(source=>trusted([source]))??null;
+}
 export async function prepareAiHotReset(env:Env,raw:AiHotResetInput):Promise<Result>{
  const profile=AIHOT_RESET_PROFILES[productOf(raw?.product)];
  await requirePolicy(env,profile);const input=aiHotResetInput.parse(raw),{offer,scope}=readAiHotReset(input);
- const proof=await verifyFetchProvenance(input.sourceFetch,input.url,input.url,input.sourceText);
- if(!proof.valid||!proof.direct||input.sourceFetch.method!=='first_party_embed')throw new IdentityError(400,'官方原帖抓取证明无效');
- const lead=await env.DB.prepare("SELECT id,status,resolution FROM leads WHERE url=? AND origin='aihot'").bind(input.url).first<{id:number;status:string;resolution:string|null}>();
+ for(const post of [input,...input.supportingPosts??[]]){
+  const fetch=post===input&&offer.evidence.url===input.url?offer.sourceFetch!:post.sourceFetch;
+  const proof=await verifyFetchProvenance(fetch,post.url,post.url,post.sourceText);
+  if(!proof.valid||!proof.direct||post.sourceFetch.method!=='first_party_embed')throw new IdentityError(400,'官方原帖抓取证明无效');
+ }
+ const terms=input.terms?await termsSource(env,profile,input):null;
+ if(input.terms&&!terms)return {outcome:'manual',reason:'官方条款地址未登记或跳转到其他文章'};
+ if(input.leadUrl&&!input.aihotEvent?.posts.some(p=>p.url===input.leadUrl))throw new IdentityError(400,'原线索不属于同一事件');
+ const lead=await env.DB.prepare("SELECT id,status,resolution FROM leads WHERE url=? AND origin='aihot'").bind(input.leadUrl??input.url).first<{id:number;status:string;resolution:string|null}>();
  if(!lead||lead.status==='rejected')throw new IdentityError(409,'没有可处理的 AIHOT 线索，或线索已有拒绝决定');
  const existing=await env.DB.prepare("SELECT c.id,o.id offerId,o.review_state FROM intake_candidates c LEFT JOIN benefit_entities e ON e.id=c.entity_id LEFT JOIN offers o ON o.id=e.canonical_offer_id WHERE c.extraction_version=? AND json_extract(c.raw_candidate_json,'$.candidate.id')=? AND json_extract(c.raw_candidate_json,'$.candidate.sourceId')=? LIMIT 1").bind(profile.extractionVersion,offer.id,profile.source).first<{id:string;offerId:string|null;review_state:string|null}>();
  if(existing){if(existing.review_state==='approved'&&lead.status!=='linked')await aggregateIdentityLead(env.DB,lead.id,false,{preserveRejected:true});return {outcome:existing.review_state==='approved'?'published':'resume',candidateId:existing.id,...(existing.offerId?{offerId:existing.offerId}:{})};}
- const prior=await peers(env,profile,input.url,offer.claimStart!);
+ const prior=await peers(env,profile,offer.evidence.url,offer.claimStart!);
  if(prior.exact){
   if(prior.exact.review_state==='approved'){
    // An exact official URL is sufficient to associate this new discovery without changing reviewed fields.
@@ -57,8 +81,16 @@ export async function prepareAiHotReset(env:Env,raw:AiHotResetInput):Promise<Res
  // The recurring policy authorizes only facts that this official announcement states explicitly.
  const rule=PLAN_RULES[profile.product];
  const paid=/\bpaid\s+(?:accounts|users|subscribers|subscriptions)\b/i.test(input.sourceText);
- const planClauses=input.sourceText.split(/[.!?;\n]/).filter(clause=>new RegExp(`\\b(?:subscribers?|users?|accounts?|members?|plans?|only|for|${rule?.product??'Google'})\\b`,'i').test(clause)).join('\n');
+ const plansInTerms=input.terms&&rule&&rule.named(input.terms.sourceText).length;
+ if(input.terms&&!plansInTerms&&offer.evidence.url!==input.url&&(scope||input.aihotEvent?.presentation?.scopeLabel))return {outcome:'manual',reason:'官方重置条款未写明适用套餐'};
+ const planText=plansInTerms?input.terms!.sourceText:input.sourceText;
+ const planClauses=planText.split(/[.!?;\n]/).filter(clause=>new RegExp(`\\b(?:subscribers?|users?|accounts?|members?|plans?|only|for|${rule?.product??'Google'})\\b`,'i').test(clause)).join('\n');
  const named=rule?rule.named(planClauses):/\bSuperGrok\b|\bX\s+Premium\b|\bPremium\+?\s+(?:users?|subscribers?)\b|\b(?:Google\s+)?AI\s+(?:Plus|Pro|Ultra)\b|\b(?:Plus|Pro|Ultra)\s+(?:users?|subscribers?|members?|plans?|tiers?)\b/i.test(planClauses)?['unmapped']:[];
+ const label=input.aihotEvent?.presentation?.scopeLabel;
+ if(profile.product==='claude'&&input.aihotEvent?.type==='reset_credit'&&label&&rule){
+  const expected=new Set(rule.named(label)),actual=new Set(named);
+  if(expected.size!==actual.size||named.some(name=>!expected.has(name)))return {outcome:'manual',reason:'AIHOT 与官方条款的套餐不一致'};
+ }
  // "Only" restricts eligibility when its clause names who is eligible; "it only takes 15 mins" (Day 17) does not.
  const onlyAudience=/\bonly\b[^.!?;\n]*\b(?:users?|subscribers?|accounts?|members?|plans?|tiers?)\b|\b(?:users?|subscribers?|accounts?|members?|plans?|tiers?)\b[^.!?;\n]*\bonly\b/i.test(input.sourceText);
  if(/(?:selected|some|certain|eligible)\s+(?:accounts|users|subscribers)|(?:accounts|users|reset).{0,35}(?:except|excluding)/i.test(input.sourceText)||onlyAudience&&!paid&&!named.length)return {outcome:'manual',reason:'原帖含尚未结构化的资格限制'};
@@ -74,19 +106,23 @@ export async function prepareAiHotReset(env:Env,raw:AiHotResetInput):Promise<Res
   const match=(wanted:string,p:typeof plans[number])=>[p.name,...p.aliases].some(name=>rule.match(wanted,name.replace(prefix,'').replaceAll(' ','').toLowerCase()));
   if(!broad&&named.some(name=>!plans.some(p=>match(name,p))))return {outcome:'manual',reason:'原帖具体套餐没有已核实的会员目录'};
   const selected=plans.filter(p=>named.some(name=>match(name,p))).map(p=>p.id);
-  const membership:MembershipRequirement={schemaVersion:'membership-v1',status:'confirmed',catalogRevision:catalog.revision,anyOf:[{allOf:[{productId:product.id,scope:broad?'any_paid':'plans',planIds:broad?[]:selected,excludePlanIds:[]}]}],evidenceUrls:[input.url]};
+  const membership:MembershipRequirement={schemaVersion:'membership-v1',status:'confirmed',catalogRevision:catalog.revision,anyOf:[{allOf:[{productId:product.id,scope:broad?'any_paid':'plans',planIds:broad?[]:selected,excludePlanIds:[]}]}],evidenceUrls:[plansInTerms?input.terms!.sourceFetch.finalUrl:input.url]};
   offer.membershipRequirement=membership;offer.requirements.push('member:'+formatMembership(membership,catalog));offer.identityFacts=withMembershipFacts(offer.identityFacts!,membership,['benefit']);
  }
  else if(profile.product!=='codex'&&scope)return {outcome:'manual',reason:`AIHOT 记录的适用范围（${scope}）未在原帖中写成可结构化的套餐`};
 
  const store=new IdentityStore(env.DB),request='aihot-reset:'+await sha256(stableJson(input));
- const obs=await store.recordObservation({requestId:request,originalUrl:input.url,finalUrl:input.url,text:input.sourceText,fetchKind:'direct',issuerProductId:profile.platformId,observedAt:input.capturedAt,truncated:false,fetchEvidence:input.sourceFetch});
+ const useTerms=offer.evidence.url!==input.url;
+ const obs=await store.recordObservation({requestId:request,originalUrl:offer.sourceFetch!.originalUrl,finalUrl:offer.evidence.url,text:offer.sourceText!,fetchKind:'direct',issuerProductId:profile.platformId,observedAt:input.capturedAt,truncated:false,fetchEvidence:offer.sourceFetch!,...(useTerms&&terms?.id?{sourceId:terms.id}:{})});
  const trust=await env.DB.prepare('SELECT trust_json FROM source_observations WHERE id=?').bind(obs.observationId).first<{trust_json:string}>();
  if(!trust||JSON.parse(trust.trust_json).sourceVerified!==true||JSON.parse(trust.trust_json).productId!==profile.platformId)throw new IdentityError(400,`原帖不是 ${profile.platformId} 已登记的官方或员工来源`);
- const quote=offer.evidence.excerpts.benefit!,start=input.sourceText.indexOf(quote);
+ const quote=offer.evidence.excerpts.benefit!,start=offer.sourceText!.indexOf(quote);
  if(start<0)throw new IdentityError(400,'原文摘录未绑定');
  offer.leadId=lead.id;
- const receipts=await store.recordCandidates({requestId:request+':candidate',observationId:obs.observationId,sourceFetchId:obs.fetchId,extractionVersion:profile.extractionVersion,extractionComplete:true,leadIds:[lead.id],candidates:[{inputId:offer.id,span:{start,end:start+quote.length,quote},quotes:[{id:'benefit',start,end:start+quote.length,quote},{id:'publication',start:input.sourceText.indexOf(input.sourceText.split('\n')[1]),end:input.sourceText.indexOf(input.sourceText.split('\n')[1])+input.sourceText.split('\n')[1].length,quote:input.sourceText.split('\n')[1]}],facts:offer.identityFacts!,rawCandidate:{...offer,...(input.aihotEvent?{_aihotEvent:input.aihotEvent}:{})}}]});
+ const publication=input.sourceText.split('\n')[1],offset=input.sourceText.indexOf(publication);
+ const quotes=[{id:'benefit',start,end:start+quote.length,quote}];
+ if(!useTerms)quotes.push({id:'publication',start:offset,end:offset+publication.length,quote:publication});
+ const receipts=await store.recordCandidates({requestId:request+':candidate',observationId:obs.observationId,sourceFetchId:obs.fetchId,extractionVersion:profile.extractionVersion,extractionComplete:true,leadIds:[lead.id],candidates:[{inputId:offer.id,span:{start,end:start+quote.length,quote},quotes,facts:offer.identityFacts!,rawCandidate:{...offer,...(input.terms||input.supportingPosts||input.sourceFetch.truncated?{_aihotInput:input}:{}),...(input.aihotEvent?{_aihotEvent:input.aihotEvent}:{})}}]});
  return {outcome:'received',candidateId:receipts[0].candidateId};
 }
 export async function advanceAiHotReset(env:Env,candidateId:string):Promise<Result>{
@@ -98,9 +134,11 @@ export async function advanceAiHotReset(env:Env,candidateId:string):Promise<Resu
  const display=JSON.parse(row.raw_candidate_json).candidate;
  // The AIHOT event the candidate was admitted with is stored beside it, so resumption re-checks the same reading.
  const aihotEvent=display._aihotEvent===undefined?undefined:aiHotEventSchema.parse(display._aihotEvent);
- const expected=buildAiHotReset({url:row.final_url,sourceText:row.text,sourceFetch:display.sourceFetch,capturedAt:display.evidence.capturedAt,aihotEvent,...(profile.product==='codex'?{}:{product:profile.product})});
+ const saved=display._aihotInput?aiHotResetInput.parse(display._aihotInput):undefined;
+ if(saved?.terms&&!await termsSource(env,profile,saved))return manual('官方条款地址未登记');
+ const expected=buildAiHotReset(saved?{...saved,aihotEvent}:{url:row.final_url,sourceText:row.text,sourceFetch:display.sourceFetch,capturedAt:display.evidence.capturedAt,aihotEvent,...(profile.product==='codex'?{}:{product:profile.product})});
  const basis=aihotEvent?'AIHOT 事件类型、状态、时间与中文备注判定为独立重置，官方原帖已绑定作者与时间':'员工原帖判定为独立重置';
- if(display.id!==expected.id||display.sourceId!==profile.source||JSON.parse(row.provenance).sourceVerified!==true||JSON.parse(row.provenance).productId!==profile.platformId)throw new IdentityError(409,'候选不属于授权自动上架范围');
+ if(expected.claimEnd!==display.claimEnd||expected.claimStart!==display.claimStart||expected.evidence.url!==row.final_url||expected.sourceText!==row.text||display.id!==expected.id||display.sourceId!==profile.source||JSON.parse(row.provenance).sourceVerified!==true||JSON.parse(row.provenance).productId!==profile.platformId)throw new IdentityError(409,'候选不属于授权自动上架范围');
  const lead=await env.DB.prepare("SELECT id,status,resolution FROM leads WHERE id=? AND origin='aihot'").bind(display.leadId??0).first<{id:number;status:string;resolution:string|null}>();
  if(!lead||lead.status==='rejected')return manual('原线索已由管理员关闭');
  const service=new IdentityService(env.DB);

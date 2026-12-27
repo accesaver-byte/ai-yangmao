@@ -61,7 +61,7 @@ export async function aihot(src: Source): Promise<AiHotLead[]> {
         const posts = [...unique.values()].map(p => ({ ...p, at: xPostTime(p.url!) }))
           .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
         const main = posts[0];
-        if (!main) return [];
+        if (!main) return [{ origin: 'aihot' as const, url: '', title: (e.title ?? '').slice(0, 300), raw: '', aihotEvent: e }];
         const when = main.at != null ? new Date(main.at).toISOString().slice(0, 16) + 'Z' : (e.occurredOn ?? e.createdAt ?? '');
         return [{
           origin: 'aihot' as const, url: main.url!,
