@@ -70,7 +70,7 @@ for (const [code, patch] of Object.entries({
   official_page_missing: { verdict: 'new', officialUrl: null },
   snippets_missing: { verdict: 'new', snippets: [] },
   category_missing: { verdict: 'reject' },
-  public_text: { verdict: 'new', fields: { ...terms, title: '微信' } },
+  public_text: { verdict: 'new', fields: { ...terms, title: '加微信' } },
 }))
   it(code, () => expect(check(patch, code.startsWith('new_facts') ? { text: '20K' } : {})).toContain(code));
 it('blocks both new models', () =>
@@ -119,3 +119,47 @@ it('orders page, perk, unrelated', () =>
       ] as any,
     ).map((e) => e.id),
   ).toEqual([entry.id, 'perk', 'other']));
+it('filters unrelated article counts only for leads', () => {
+  const lead = { kind: 'lead', text: '900 users. Free 10K credits.' };
+  expect(check({}, lead)).toEqual([]);
+  expect(check({}, { ...lead, text: '900 users. Free 20K credits.' })).toEqual(['new_facts:20000']);
+});
+function listing(quote: string, valueText: string, claimEnd: string | null = null, steps: string[] = []) {
+  return checkAnswer({
+    item,
+    entries: [],
+    today: '2026-12-27',
+    pages: [{ url, text: quote, official: true }],
+    answer: {
+      ...same,
+      verdict: 'new',
+      entryId: null,
+      snippets: [quote],
+      fields: { ...terms, valueText, claimEnd, steps, models: [], endKind: claimEnd ? 'date' : 'standing' },
+    },
+  } as any);
+}
+it.each([
+  ['1 亿', '100000000'],
+  ['1 千万', '10000000'],
+  ['2.5 billion', '2500000000'],
+  ['百万', '1000000'],
+])('large unit %s', (unit, n) => expect(listing(n + ' tokens', unit + ' tokens')).toEqual([]));
+it('localized clock', () => expect(listing('January 3, 2027 at 4pm PT', '1 月 3 日 16:00')).toEqual([]));
+it.each(['2026.12.28', '截止12.28', 'December 28th', '28th December', 'December 21–28', '12 月 21 日至 28 日'])('date %s', (q) =>
+  expect(listing(q, '福利', '2026-12-28')).toEqual([]),
+);
+it('allows only official bare hosts', () => {
+  expect(listing(text, '打开 app.kiro.dev')).toEqual([]);
+  for (const link of ['https://kiro.dev', 'evil.dev', 'kiro.dev.evil.com']) expect(listing(text, link)).toContain('public_text');
+});
+it('keeps normal login steps and dates but blocks solicitation', () => {
+  expect(listing(text, '2026-12-28 16:00', null, ['关注微信公众号', '用微信扫码登录', '输入兑换码'])).toEqual([]);
+  for (const word of ['加 QQ', 'QQ 12345', '进群', '兑换码 TEST123']) expect(listing(text, word)).toContain('public_text');
+});
+it('normalizes official URL', () =>
+  expect(check({ verdict: 'update', officialUrl: url + '/#abc', aspects: { ...aspects, amount: changed } })).toEqual([]));
+it('realistic Chinese listing', () =>
+  expect(
+    listing('100 million tokens until Jan 31, 2027', '1 亿 Token，1 月 31 日截止', '2027-01-31', ['用微信扫码登录']),
+  ).toEqual([]));
