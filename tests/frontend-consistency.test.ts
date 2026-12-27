@@ -176,4 +176,24 @@ describe('reset clock by product', () => {
     pick('all');
     expect(plotted(f)).toBe(7);
   });
+  it('disposes the previous chart on every switch', () => {
+    const f = fixture(() => ({}), '#insights'); resets(f);
+    for (const name of ['Codex', 'Antigravity', 'all', 'Codex']) {
+      click(f, f.document.querySelector(`[data-reset-product="${name}"]`)!);
+      expect(f.liveCharts.size).toBe(1);
+      expect(f.run('CHARTS.size')).toBe(1);
+    }
+  });
+  it('counts resets without an exact time but keeps them out of gaps, latest and the chart', () => {
+    const f = fixture(() => ({}), '#insights'); resets(f);
+    f.run(`OFFERS.push({...OFFERS[0],id:'none',publishedAt:null},{...OFFERS[0],id:'day',publishedAt:ymd(NOW)},
+      {...OFFERS[3],id:'k1',p:'moonshot',plat:PMAP.moonshot,publishedAt:null},{...OFFERS[3],id:'k2',p:'moonshot',plat:PMAP.moonshot,publishedAt:'2026-10-01'});$('#resetBody').innerHTML=resetBlock();bindResetProducts();`);
+    const row = (name: string) => [...f.document.querySelectorAll('#resetBody tbody tr')].map(r => [...r.querySelectorAll('td')].map(c => c.textContent)).find(r => r[0] === name);
+    expect(row('Codex')).toEqual(['Codex', '5 次', '5.0 天', '2 天前']);
+    expect(row('Kimi')).toEqual(['Kimi', '2 次', '—', '—']);
+    click(f, f.document.querySelector('[data-reset-product="Codex"]')!);
+    expect(plotted(f)).toBe(3);
+    click(f, f.document.querySelector('[data-reset-product="Kimi"]')!);
+    expect(f.document.querySelector('#resetBody')!.textContent).toContain('缺少精确时间');
+  });
 });
