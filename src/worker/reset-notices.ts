@@ -1,3 +1,5 @@
+import {AIHOT_RESET_PROFILES,resetPacificDay} from '../shared/aihot-reset';
+import {officialStatusKey} from '../shared/dedupe';
 import type {ResetEventReport} from '../shared/reset-ledger';
 import type {Env} from './index';
 
@@ -20,6 +22,36 @@ export async function recordResets(db:D1Database,product:keyof typeof products,e
  offer_id=coalesce(excluded.offer_id,offer_id)`).bind(JSON.stringify(rows),now),
  db.prepare(`INSERT INTO reset_heartbeats(product,ok_at,last_error) VALUES(?,?,?)
  ON CONFLICT(product) DO UPDATE SET ok_at=coalesce(excluded.ok_at,ok_at),last_error=excluded.last_error`).bind(product,error?null:now,error)]);
+ // A manually approved listing may predate the reset lane. Only reconcile this batch.
+ const pending=rows.filter(r=>r.lane!=='published');
+ if(!pending.length)return;
+ const unlisted=await db.prepare(`SELECT event_id,official_url,use_before FROM reset_events
+ WHERE product=? AND event_id IN (SELECT value FROM json_each(?)) AND lane<>'published' AND official_url IS NOT NULL`)
+ .bind(product,JSON.stringify(pending.map(r=>r.eventId))).all<{event_id:string;official_url:string;use_before:string|null}>();
+ if(!unlisted.results.length)return;
+ const offers=await db.prepare(`SELECT id,claim_end,evidence->>'url' url FROM offers
+ WHERE platform_id=? AND review_state='approved' AND evidence->>'url' LIKE '%/status/%'`)
+ .bind(AIHOT_RESET_PROFILES[product].platformId).all<{id:string;claim_end:string|null;url:string}>();
+ const byPost=new Map<string,typeof offers.results>();
+ for(const offer of offers.results){
+  const key=officialStatusKey(offer.url);
+  if(!key)continue;
+  const group=byPost.get(key)??[];
+  group.push(offer);byPost.set(key,group);
+ }
+ const updates:D1PreparedStatement[]=[];
+ for(const row of unlisted.results){
+  const key=officialStatusKey(row.official_url);
+  if(!key)continue;
+  const matches=byPost.get(key)??[];
+  const day=row.use_before&&resetPacificDay(new Date(row.use_before));
+  const eligible=matches.filter(o=>day&&o.claim_end?day===o.claim_end:matches.length===1);
+  if(eligible.length!==1)continue;
+  updates.push(db.prepare(`UPDATE reset_events SET lane='published',offer_id=?,reason=NULL
+   WHERE product=? AND event_id=? AND lane<>'published' AND official_url=? AND use_before IS ?`)
+   .bind(eligible[0].id,product,row.event_id,row.official_url,row.use_before));
+ }
+ if(updates.length)await db.batch(updates);
 }
 
 const eastern=new Intl.DateTimeFormat('zh-CN',{timeZone:'America/New_York',weekday:'short',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});

@@ -134,3 +134,11 @@ it('posts empty filtered windows and surfaces rejected report IDs',async()=>{
  vi.mocked(api).mockResolvedValueOnce({count:0,rejected:['bad']});
  await expect(uploadResetEvents(source('claude'),[])).rejects.toThrow('bad');
 });
+it('uses the post deadline ahead of multi-plan terms and holds a conflicting sibling',async()=>{
+ vi.mocked(fetchPage).mockClear();
+ const [march,november]=pair;
+ expect(await run(march)).toMatchObject({published:1});
+ expect(await run(november)).toMatchObject({events:[{lane:'held',reason:expect.stringContaining('冲突')}]});
+ expect(fetchPage).not.toHaveBeenCalledWith(march.event.presentation.termsUrl);
+ expect(buildAiHotReset({...sent[0],terms:{sourceText:'The reset expires on November 16, 2026.',sourceFetch:sent[0].sourceFetch}}).claimEnd).toBe('2027-03-08');
+});
