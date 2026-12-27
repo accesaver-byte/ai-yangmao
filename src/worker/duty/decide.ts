@@ -1,3 +1,6 @@
+import { terms } from '../fast-track';
+import { withMembershipFacts } from '../../shared/identity/membership';
+import { membershipSchema } from '../../shared/membership';
 import { dutyStage } from './stage';
 import { settle } from './settle';
 import { z } from 'zod';
@@ -152,7 +155,11 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
       if (!r.task_id) r.decision_id = d.sourceDecision ?? null;
       delete d.step;
     } else if (d.step === 'resolve') {
+      const base = terms(item.platformId!, String(d.fields!.type));
+      const membership = membershipSchema.nullish().parse(d.fields!.membershipRequirement ?? w.membership);
+      const facts = membership ? withMembershipFacts(base, membership, ['benefit']) : base;
       const result = await service.resolveIdentityTask(id, {
+        facts,
         requestId: r.id,
         actor,
         expectedRevision: Number(item.revision),

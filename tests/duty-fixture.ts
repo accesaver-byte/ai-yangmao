@@ -25,13 +25,19 @@ export function fixture() {
     expect(count).toBeLessThanOrEqual(50);
     return { status: r.status, body: (await r.json()) as any, count };
   }
-  async function seed(id: string, state = 'identity', patch = {}) {
+  async function seed(id: string, state = 'identity', patch = {}, shape: 'v1' | 'v2' | 'legacy' = 'v1') {
     const text = id + ' Campaign lifecycle grants 10 USD.';
+    const unknown = unknownIdentityTerms();
+    const known = auditTerms(id);
     const c = await f.candidate(
       id,
       await f.observation(id, text),
       text,
-      state === 'identity' ? unknownIdentityTerms() : { ...auditTerms(id), benefitPools: [] },
+      state === 'identity'
+        ? shape === 'v2'
+          ? { ...unknown, schemaVersion: 'terms-v2', membership: { state: 'unknown' } }
+          : unknown
+        : { ...unknown, issuerProductId: known.issuerProductId, mechanism: known.mechanism },
       { id: 'vendor-' + id, ...patch },
     );
     const r = await service.resolveCandidate(c.candidateId, id);
@@ -45,12 +51,16 @@ export function fixture() {
         actor: 'owner',
         role: 'admin',
       });
+    if (state === 'live' && shape === 'legacy')
+      f.sqlite
+        .prepare('update benefit_versions set facts_json=?,terms_hash=? where id=?')
+        .run(JSON.stringify(unknown), await hashTerms(unknown), r.versionId!);
     return r;
   }
   return { ...f, call, seed, service };
 }
 import { ASPECTS } from '../src/shared/duty';
-import { sha256 } from '../src/shared/identity/normalize';
+import { hashTerms, sha256 } from '../src/shared/identity/normalize';
 export const url = 'https://vendor.example/rewards',
   quote = 'Campaign grants 10 USD, model-v1 Alpha Beta Gamma Delta Claude Haiku MiniMax-M2.5 for new accounts.';
 export async function request(f: ReturnType<typeof fixture>, kind = 'card', patch: any = {}, address = url) {

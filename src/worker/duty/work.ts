@@ -8,7 +8,12 @@ import { leadReviewVersion } from '../../shared/lead-review';
 import { shortCode } from '../admin';
 import { readMembershipCatalog } from '../membership';
 export const resetSources = new Set(Object.values(AIHOT_RESET_PROFILES).map((x) => x.source));
-type Display = Partial<DutyTerms> & { platformId?: string; evidence?: Evidence; sourceId?: string | null };
+type Display = Partial<DutyTerms> & {
+  membershipRequirement?: unknown;
+  platformId?: string;
+  evidence?: Evidence;
+  sourceId?: string | null;
+};
 function terms(o: Display): DutyTerms {
   return {
     title: o.title ?? '',
@@ -80,7 +85,14 @@ export async function vendor(db: D1Database, id: string) {
       .where(and(eq(sources.platformId, id), eq(sources.enabled, true))),
   };
 }
-export type Work = { item: DutyItem; candidateId?: string; taskKind?: string; offerId?: string; entityId?: string };
+export type Work = {
+  membership?: unknown;
+  item: DutyItem;
+  candidateId?: string;
+  taskKind?: string;
+  offerId?: string;
+  entityId?: string;
+};
 type Card = {
   id: string;
   revision: number;
@@ -118,6 +130,7 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
       continue;
     }
     result.set(r.id, {
+      membership: o.membershipRequirement,
       candidateId: r.candidate,
       taskKind: r.kind,
       offerId: r.offer,
