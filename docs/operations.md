@@ -171,7 +171,28 @@ OpenRouter默认备用为`openrouter/free`；404须检查模型可用性，不�
 
 待审页紧急区及核实队列的排序偏好使用 `0051_review_urgency_preferences.sql`（PR #90 原 0049 已重编号，避免与主线迁移冲突）。发布负责人须先核对目标环境迁移台账、备份相关数据，应用迁移后再部署。未应用时队列仍可读，只有偏好写入明确返回 503；其他数据库错误仍上报。偏好只随权益内容或材料版本变化失效，领取核实租约不会清除；管理员调整时清理已结束且超过 30 天的旧偏好，保留活跃对象。回滚 Worker 不需要删除此独立表，不能由回滚代码推断数据库已回滚。2026-10-28 生产已登记并应用 0051（同时补登已生效未记账的 0050），随 PR #140 部署。
 
-里程碑 1（2026-10-13 上线）在身份系统之前为每条新线索记录筛选判定与紧急度（P0–P3），**不关闭、不关联、不重排、不发布**（管理员批准的入口过滤规则除外，见下）。开关为 Worker 与 GitHub 变量 `SCREENING_MODE=off|shadow|suggest|auto`（现为 `shadow`）；`SCREENING_MODELS` 为固定的 OpenRouter `:free` 模型（逗号分隔，校准前按顺序兜底）；可选 `SCREENING_PAID_MODEL` 与 `SCREENING_PAID_PRICE_IN/OUT` 仅供 P0 兜底。每次调用经预算台账预留/结算：筛选单独记账（`SCREENING_MONTHLY_CAP_CNY`，默认 72），免费池每日 1000 次（P0/P1 预留 200、非紧急 ≤800、回填 ≤400）。后续阶段与门槛见[实施计划](superpowers/plans/2026-10-12-lead-screening-redesign.md)。
+里程碑 1（2026-10-13 上线）在身份系统之前为每条新线索记录筛选判定与紧急度（P0–P3），**不关闭、不关联、不重排、不发布**（管理员批准的入口过滤规则除外，见下）。开关为 Worker 与 GitHub 变量 `SCREENING_MODE=off|shadow|suggest|auto`（现为 `shadow`）；`SCREENING_MODELS` 为固定的 OpenRouter `:free` 模型（逗号分隔，校准前按顺序兜底）。每次调用经预算台账预留/结算：筛选单独记账（`SCREENING_MONTHLY_CAP_CNY`，默认 72），免费池每日 1000 次（P0/P1 预留 200、非紧急 ≤800、回填 ≤400）。后续阶段与门槛见[实施计划](superpowers/plans/2026-10-12-lead-screening-redesign.md)。
+
+### 筛选模型兜底与预算
+
+先部署 Worker，再启用 GitHub Actions 变量。沿用现有 GitHub Secrets `OPENROUTER_API_KEY` 和可选的 `GEMINI_API_KEY`。以下是单一固定模型的配置，已有其他批准模型时保留原名单并用逗号分隔。
+
+| 位置 | 名称 | 建议值 |
+|---|---|---|
+| GitHub Variables 和 Worker | `SCREENING_MODE` | `shadow` |
+| GitHub Variables | `SCREENING_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| GitHub Variables | `SCREENING_PAID_MODEL` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| GitHub Variables | `SCREENING_PAID_PRICE_IN` | `2.16` |
+| GitHub Variables | `SCREENING_PAID_PRICE_OUT` | `8.64` |
+| GitHub Variables | `SCREENING_PAID_DAILY_CNY` | `2` |
+| Worker Secret | `SCREENING_MONTHLY_CAP_CNY` | `72` |
+| Worker Secret | `SCREENING_DUPLICATE_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| Worker Secret | `SCREENING_LEAD_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+
+- 按校准精度降序的免费模型 → 固定免费模型 → 付费备用（普通和紧急，回填跳过）→ Gemini → `openrouter/free`。免费名单只填 `:free`，去重后调用。任一单价缺失、非正或日限额为 0 时停用付费。单价均为**人民币元/百万 token**，按输入 $0.30、输出 $1.20、假设汇率 7.20 换算，价格或汇率变化时同步调整。
+- 每次付费尝试（含纠错）在 Worker 同一条 SQL 中检查 UTC 日限额和筛选月限额并预留，余额不足则继续下一个模型。按实际用量结算，付费超时或缺用量时保守按预留额结算。测试 `tests/screening-model.test.ts` 的 60 条同平台历史样本，系统和用户提示词合计 29,790 字节，用 cl100k_base 估算 9,024 输入 token。每次按 100 输出 token、每天 25 条、30 天、每条付费一次，约为 `750 × (9024 × 2.16 + 100 × 8.64) / 1000000 = ¥15.27`。实际费用取决于供应商分词、上下文、兜底比例和重试次数。
+- 每个模型遇到解析或校验失败时带原因重试一次，仍失败则换模型。连续 3 条失败后本轮跳过。查看 `stats.screening.byModel` 每个请求端点的成功、无效、不可用次数和费用（`ok`、`invalid`、`unavailable`、`paidCny`）。随机路由记在 `openrouter/free`，判定以 `routed:` 标注实际返回名，永不参与自动结案。固定模型按返回名精确匹配，仅允许末尾的 `:free` 和版本日期 `-YYYY-MM-DD`（日期在 `:free` 前），其他后缀均不认可。既有置信度和业务守卫照旧。
+- 全链无有效答案才将无效输出记作 `unsure / model_output_invalid`。后续轮次共用每轮 50 条限额，按紧急度、临近截止时间、发现时间排序，最多再筛两次。人工处理或已结案的对象跳过，写入时再次检查。全链未实际调用不消耗次数。首次全不可用仍按原策略推迟或升级 P0。
 
 ### 里程碑 2：gate0 自动生效（2026-10-21）
 

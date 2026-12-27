@@ -103,6 +103,16 @@ function mapItem(row: SqlRow): ItemRow {
   };
 }
 
+// Shared by queue selection and the conditional insert. A delayed response must still own this exact retry.
+export const retryableScreening = `i.state='awaiting_screen' AND i.tier_by<>'owner'
+  AND EXISTS (SELECT 1 FROM screening_decisions d WHERE d.id=i.latest_decision_id AND d.item_id=i.id
+    AND d.verdict='unsure' AND EXISTS (SELECT 1 FROM json_each(d.downgrade_json) WHERE value='model_output_invalid'))
+  AND NOT EXISTS (SELECT 1 FROM screening_decisions d WHERE d.item_id=i.id AND (d.owner_outcome IS NOT NULL OR d.applied_at IS NOT NULL))
+  AND (SELECT count(*) FROM screening_decisions d WHERE d.item_id=i.id
+    AND EXISTS (SELECT 1 FROM json_each(d.downgrade_json) WHERE value='model_output_invalid')) < 3
+  AND ((i.subject_kind='lead' AND EXISTS (SELECT 1 FROM leads WHERE id=CAST(i.subject_id AS INTEGER) AND status IN ('new','reviewing')))
+    OR (i.subject_kind='task' AND EXISTS (SELECT 1 FROM review_tasks WHERE id=i.subject_id AND state IN ('open','manual'))))`;
+
 export class ScreeningStore {
   constructor(private readonly db: D1Database) {}
 
@@ -175,21 +185,25 @@ export class ScreeningStore {
     return (result.meta?.changes ?? 0) > 0;
   }
 
-  async recordDecision(input: DecisionInsert): Promise<{ id: string; duplicate: boolean }> {
+  async recordDecision(input: DecisionInsert, retryOf?: string): Promise<{ id: string; duplicate: boolean }> {
     const existing = await this.db.prepare('SELECT id FROM screening_decisions WHERE request_id=?').bind(input.requestId).first<{ id: string }>();
     if (existing) return { id: existing.id, duplicate: true };
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
-    await this.db.prepare(`INSERT INTO screening_decisions(
+    const insert = this.db.prepare(`INSERT INTO screening_decisions(
       id, item_id, verdict, match_ref, rule_id, reason_category, occurrence_check, confidence, evidence_quote, explanation,
       urgency_json, model, calibrated, prompt_version, context_hash, downgrade_json, mode, request_id, created_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+    ) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+    ${retryOf ? `FROM screening_items i WHERE i.id=? AND i.latest_decision_id=? AND ${retryableScreening}` : ''}
+    ON CONFLICT(request_id) DO NOTHING RETURNING id`).bind(
       id, input.itemId, input.verdict, input.matchRef ?? null, input.ruleId ?? null, input.reasonCategory ?? null,
       input.occurrenceCheck ?? null, input.confidence, input.evidenceQuote, input.explanation, JSON.stringify(input.urgency),
       input.model, input.calibrated ? 1 : 0, input.promptVersion, input.contextHash, JSON.stringify(input.downgrade ?? []),
-      input.mode, input.requestId, now,
-    ).run();
-    await this.db.prepare('UPDATE screening_items SET latest_decision_id=? WHERE id=?').bind(id, input.itemId).run();
+      input.mode, input.requestId, now, ...(retryOf ? [input.itemId, retryOf] : []),
+    );
+    const [written] = await this.db.batch([insert, this.db.prepare(`UPDATE screening_items SET latest_decision_id=?
+      WHERE id=? AND EXISTS (SELECT 1 FROM screening_decisions WHERE id=?)`).bind(id, input.itemId, id)]);
+    if (!written.results.length) return { id: retryOf ?? input.requestId, duplicate: true };
     return { id, duplicate: false };
   }
 
