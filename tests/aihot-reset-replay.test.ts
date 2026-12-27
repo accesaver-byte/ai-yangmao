@@ -31,7 +31,7 @@ it('replays all 118 events, preserving every baseline template and reporting eac
    expect(`PUBLISH ${offer.title} | ${offer.claimStart}→${offer.claimEnd}`).toBe(r.current);continue;
   }
   const result=await run(r);
-  expect(resetEventReports.parse({events:result.events}).events,r.event.id).toHaveLength(1);
+  expect(resetEventReports.parse({product:r.product,events:result.events}).events,r.event.id).toHaveLength(1);
   if(result.published){
    const o=buildAiHotReset(sent.at(-1)!);
    if(r.current.startsWith('PUBLISH'))expect(`PUBLISH ${o.title} | ${o.claimStart}→${o.claimEnd}`).toBe(r.current);
@@ -93,4 +93,44 @@ it('keeps the event day and original lead when the fetcher flags truncation',asy
  expect(await run(r)).toMatchObject({published:1});
  expect(sent[0].leadUrl).toBe(r.mainUrl);
  expect(sent[0].url).toBe(r.event.posts[0].url);
+});
+it.each([{}, {events:[]}])('rejects missing upstream history %j',async body=>{
+ vi.mocked(fetchRetry).mockResolvedValue(new Response(JSON.stringify(body)));
+ await expect(aihot(source('claude'))).rejects.toThrow(/events/);
+});
+it('delivers the Dec 21 Claude replay twice through real report ingest and acknowledgements',async()=>{
+ const {identityDb}=await import('./fixtures/identity/db');
+ const {default:worker}=await import('../src/worker/index');
+ const {uploadResetEvents}=await import('../pipeline/aihot-resets');
+ const f=identityDb(),env={DB:f.db,INGEST_TOKEN:'test-ingest-token-123',ADMIN_TOKEN:'test-admin-token-123',IDENTITY_MODE:'enforce'} as any;
+ const post=async(path:string,body:unknown)=>{
+  const r=await worker.fetch(new Request('https://local.test/api/'+path,{method:'POST',headers:{Authorization:'Bearer '+(path.startsWith('admin')?env.ADMIN_TOKEN:env.INGEST_TOKEN)},body:JSON.stringify(body)}),env,{} as any);
+  expect(r.status).toBe(200);return await r.json() as any;
+ };
+ vi.useFakeTimers({toFake:['Date']});
+ try{
+  vi.setSystemTime(new Date('2026-12-21T21:00:00Z'));
+  vi.mocked(fetchRetry).mockResolvedValue(new Response(JSON.stringify({events:[holiday.event]})));
+  const src=source('claude'),reports=await publishAiHotResets(src,await aihot(src),options);
+  vi.mocked(api).mockImplementation(async(path,body)=>post('ingest'+path,body));
+  await uploadResetEvents(src,reports.events);
+  const sentAt:number[]=[];
+  for(let h=0;h<=84;h++){
+   const n=await post('admin/notify/claim',{kind:'reset',channel:'telegram'});
+   if(n.deliveryId){
+    expect(n.resetAlerts[0].line).toContain('Claude 重置卡');sentAt.push(Date.now());
+    await post('admin/notify/'+n.deliveryId+'/ack',{status:'sent'});
+   }
+   vi.setSystemTime(Date.now()+3600000);
+  }
+  expect(sentAt).toHaveLength(2);expect(sentAt[1]-sentAt[0]).toBeGreaterThanOrEqual(6*3600000);
+ }finally{vi.useRealTimers();f.sqlite.close();}
+});
+it('posts empty filtered windows and surfaces rejected report IDs',async()=>{
+ const {uploadResetEvents}=await import('../pipeline/aihot-resets');
+ vi.mocked(api).mockResolvedValueOnce({count:0,rejected:[]});
+ await uploadResetEvents(source('claude'),[]);
+ expect(api).toHaveBeenCalledWith('/reset-events',{product:'claude',events:[]});
+ vi.mocked(api).mockResolvedValueOnce({count:0,rejected:['bad']});
+ await expect(uploadResetEvents(source('claude'),[])).rejects.toThrow('bad');
 });

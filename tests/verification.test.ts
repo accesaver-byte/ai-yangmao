@@ -740,7 +740,7 @@ describe('notification delivery receipts', () => {
     const ack = await call(`admin/notify/${first.body.deliveryId}/ack`, { status: 'sent' }, 'admin');
     expect(ack.status).toBe(200);
     expect((sqlite.prepare("SELECT status FROM notifications WHERE offer_id='vendor-free' AND stage='new'").get() as { status: string }).status).toBe('sent');
-    expect((await call('admin/notify?kind=digest', undefined, 'admin')).body.empty).toBe(true);
+    expect((await call('admin/notify?kind=digest', undefined, 'admin')).body).toMatchObject({empty:false,marks:[]});
   });
 
   it('keeps unknown outcomes for human reconciliation and excludes admin edits from public change alerts', async () => {
@@ -794,7 +794,7 @@ describe('notification delivery receipts', () => {
     await call(`admin/notify/${first.body.deliveryId}/ack`, { status: 'sent' }, 'admin');
     const next = await call('admin/notify?kind=digest', undefined, 'admin');
     expect((next.body.items as { changed: unknown[] }).changed).toEqual([]);
-    expect(next.body.empty).toBe(true);
+    expect(next.body).toMatchObject({empty:false,noChanges:true});
   });
 
   it('keeps an approved expiring offer eligible for an urgent preview despite an old verification date', async () => {
@@ -879,7 +879,7 @@ describe('lead to review workflow', () => {
     const concurrent = await call('admin/notify/claim',{kind:'digest',channel:'telegram'},'admin');
     expect(concurrent.body.empty).toBe(true);
     await call(`admin/notify/${first.body.deliveryId}/ack`,{status:'sent'},'admin');
-    expect((await call('admin/notify?kind=digest',undefined,'admin')).body.empty).toBe(true);
+    expect((await call('admin/notify?kind=digest',undefined,'admin')).body).toMatchObject({empty:false,reviewAlerts:[]});
     sqlite.prepare("INSERT INTO leads(origin,url,title) VALUES ('aihot','https://example.org/reset2','Codex 第二次重置卡发放')").run();
     expect((await call('admin/notify?kind=digest',undefined,'admin')).body.reviewAlerts).toHaveLength(1);
   });

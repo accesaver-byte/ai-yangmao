@@ -61,3 +61,14 @@ it('uses the identity task candidate without a version and routes undated work t
  const n=await buildNotice(env(),'urgent','telegram',new Date('2026-12-22T12:00Z'));
  expect(n.reviewAlerts.find(x=>x.taskId===a.taskId)?.title).toBe('Vendor｜注册 API 赠额｜截止 12/24');
 });
+it('allows withdrawn entries only under ended, preserving the rest of the identity guard',async()=>{
+ const a=await intake('withdrawn');
+ await service.decideTask(a.taskId!,{requestId:'approve',expectedRevision:0,action:'approve',actor:'admin',role:'admin'});
+ const initial=await claimNotice(env(),'digest','telegram');await ackDelivery(env(),initial.deliveryId!,'sent');
+ f.sqlite.prepare('UPDATE offers SET withdrawn_at=?').run(new Date().toISOString());
+ const digest=await buildNotice(env(),'digest','telegram');expect(digest.items.ended).toHaveLength(1);
+ const wrong=structuredClone(digest);wrong.items.new=wrong.items.ended;wrong.items.ended=[];
+ expect((await claimNotice(env(),'digest','telegram',wrong)).deliveryId).toBeUndefined();
+ const claim=await claimNotice(env(),'digest','telegram',digest);expect(claim.deliveryId).toBeTruthy();
+ expect((await ackDelivery(env(),claim.deliveryId!,'sent')).ok).toBe(true);
+});

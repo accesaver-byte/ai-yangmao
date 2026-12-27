@@ -112,19 +112,21 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 
 ### 管理员提醒和故障恢复（2026-12-27）
 
-- Hermes 每小时 :07 继续执行 `ym dispatch urgent` 和 `ym health`。加急消息最前面逐条列出 AIHOT 重置，随后是故障与恢复、未来 72 小时内截止的待办和新上架。飞书仍按原来的 48 小时窗口。常规审核、查重积压和 D1 读取预警进入 09:00 日报。审核按对象版本去重，按截止时间从早到晚显示总数、最多 10 条和余数，未展示的保留到下一批。
-- 采集端以原采集密钥向 `POST /api/ingest/reset-events` 提交 `{events:[…]}`，每批最多 100 条。以产品和事件 ID 区分同帖不同套餐。首次提醒覆盖过去 72 小时内公告的未过期事件，包括待核实和失败事件。截止按美东时间显示，补充或改变截止时间另报一次，剩余不超过 24 小时再报一次。已过期不发。已绑定的条目不重复发普通加急上架提醒。
-- Worker 变量 `RESET_NOTICE_PRODUCTS` 可选，默认 `codex,antigravity,claude,grok`，例如仅关注 Claude 和 Codex 可设 `claude,codex`。只影响重置提醒，保留采集、上架和故障监测。
-- `GET /api/admin/health` 的 `alarms` 返回当前告警的 `key`、`since`、`textZh`。`reset_lane` 表示重置信源连续失败满 2 小时或公告已满 2 小时且仍为 failed。`screening_invalid` 表示近 24 小时至少 10 次筛选，至少一半记录了 model_output_invalid。`no_auto_decisions` 表示同期新增至少 10 张身份审核卡，且没有已应用筛选、policy: 开头的决策或已应用自动条款更新。管线同页重读和拒绝记忆不计。`collect_stale` 表示从未完整采集成功或上次成功已超过 8 小时。
-- 原有覆盖、复核、线索、快速研判、失效信源、投递异常分别以 `health_` 开头的键追踪。每类故障首次通知，持续时距上次确认至少 24 小时才再报，恢复发一次“已恢复”。`ym health` 默认仅在接口不可用时输出一行，`ym health --verbose` 显示活动告警和诊断详情。当前 Mac 的 watch 脚本无需重装。
-- `ym digest`、`ym urgent` 只预览。`ym dispatch digest|urgent` 需发送授权，先占位，送达确认后才记账。明确未发送释放后下轮重试。超时、部分送达及其他 pending/unknown 禁止换批重发，人工核对后用 `ym delivery-delivered <ID> <理由>` 或 `ym delivery-unsent <ID> <理由>` 结案。
+- Mac 仍在每小时 :07 运行 `ym dispatch urgent` 和 `ym health`。客户端先单独占位并发送 `reset`，再独立处理 `urgent`。任一路失败仍尝试另一路，有内容却占位失败时输出一行并退出 1，已确认的同一内容静默跳过。`ym urgent` 预览两路。只有 `telegram` 支持 `reset`，该通道也包含经 Hermes 转发到 Discord 的管理员消息。占位超时为 60 秒，其他管理请求为 12 秒。飞书临期窗口仍为 48 小时。
+- 每次成功读取 AIHOT 重置历史，采集器用采集密钥向 `POST /api/ingest/reset-events` 提交 `{product,events:[…]}`，每批最多 100 条。上游历史缺失或为空按信源失败处理，过滤后无新事件则上报空数组。逐条验证，合格事件落库，拒绝 ID 写入采集错误。全部合格才更新 `reset_heartbeats.ok_at`，否则保留上次时间并记录原因。
+- 按产品和事件 ID 区分同帖不同套餐。已公告且尚未到期的事件无论多久都发首次提醒，无截止事件仅限最近 72 小时。待核实和失败事件也通知。按美东显示截止，新增或改变截止时间另报一次。距首次确认至少 6 小时且还剩不超过 24 小时时再提醒一次。已过期不发。绑定条目不重复走普通加急上架提醒。
+- `urgent` 只发 72 小时内截止的新上架与待办，以及故障和恢复。Worker 变量 `RESET_NOTICE_PRODUCTS` 默认 `codex,antigravity,claude,grok`，控制重置提醒及心跳监测。首次检查按产品开始 3 小时宽限，不伪造成功心跳。`reset_lane` 表示超过 3 小时未收到成功心跳，或公告满 2 小时仍为 failed。`digest_missing` 表示管理员日报超过 26 小时未确认送达或从未确认。
+- `GET /api/admin/health` 的 `alarms` 返回当前告警的 `key`、`since`、`textZh`。`screening_invalid` 表示近 24 小时至少 10 次筛选且至少半数输出无效。`no_auto_decisions` 表示同期新增至少 10 张身份审核卡，且没有已应用筛选、policy: 开头的决策或已应用自动条款更新。管线同页重读和拒绝记忆不计。`collect_stale` 表示从未完整采集成功或已超过 8 小时。五类故障首次提醒，持续时至少间隔 24 小时，恢复报一次。`ym health` 默认仅在接口不可用时输出一行，`--verbose` 展示详情。
+- 09:00 日报即使没有变化也发“今天没有新变化”。新上架、3 天内结束、条款变化、已结束各显示最多 10 行及余数，确认覆盖全部条目。撤回条目仅可出现在已结束栏。常规审核按截止时间列总数、前 10 条和余数，未列出的待办保留给下一批。覆盖、复核、线索、快速研判、信源及投递异常合并为“采集状况”。
+- `D1_DAILY_READ_LIMIT` 为每日读取行数阈值，默认 5000000。超过 70% 在日报提醒。付费账号请根据实际监控预算设正整数，配置后按自设阈值表述，不能据此推断停服。
+- `ym digest`、`ym urgent` 只预览，首次告警检查可登记宽限起点。`ym dispatch digest|urgent` 须发送授权，成功确认才记账。明确失败立即释放。每次管理员通道占位前，pending 超过 15 分钟、unknown 超过 2 小时自动释放，可能重复，迟到确认返回 409。飞书继续人工核对。人工结案用 `ym delivery-delivered <ID> <理由>` 或 `ym delivery-unsent <ID> <理由>`。
 
 **发布顺序**（须另获生产授权）
 
 1. 先检查待执行迁移，按序执行 `npx wrangler d1 migrations apply ai-yangmao --remote`，确认 `0053_reset_events.sql` 成功且回填完成。
-2. 在两次调度之间先将 Mac 实际运行目录的 `scripts/ym.ts` 更新到本版，避免旧客户端看不到新字段却确认已送达。核对可选变量，默认全开无需配置。
+2. 在两次调度之间先将 Mac 实际运行目录的 `scripts/ym.ts`、`scripts/notice-client.ts` 和 `scripts/admin-http.ts` 一起更新到本版，避免旧客户端看不到新字段却确认已送达。核对重置产品列表和付费账号的 D1 读取阈值。
 3. 部署配套 Worker（`npx wrangler deploy --keep-vars --tag <Git短SHA> --message <说明>`），再启用发送报告的采集版本。不要让旧客户端跨版本运行。
-4. 核对首轮采集入账、`ym urgent` 预览和 `ym health --verbose`，等授权定时任务投递后检查 deliveries、reset_events 和 notice_incidents。预览不会确认发送。
+4. 核对首轮采集入账、`ym urgent` 预览和 `ym health --verbose`，等授权定时任务投递后检查 deliveries、reset_heartbeats、reset_events 和 notice_incidents。预览不会确认发送。
 
 飞书日报选常驻5、新星3、末班车3，跨榜去重。新星为近14天未通知，末班车为3天内截止；不含待审、独立变更或已结束榜。webhook未配置或未验证时不能声称送达。
 
@@ -140,7 +142,7 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 
 Agent 数据缓存按公开 generation 失效，同实例冷并发合并读取；边缘缓存故障可回退数据库，额度失败使用网站共用熔断，后续跳过 D1。搜索只输出有体积预算的摘要与详情地址，groups 引用 ID，客户端按 nextOffset 翻页。会员非空清单默认不完整，只有显式 subscriptionsComplete 才作闭合匹配。安装器校验全部独立文件、使用互斥锁，最终替换失败时恢复原技能。
 
-健康页展示最近全量尝试与coverageDegraded、快速任务、重要线索积压，以及官方补证的待处理/退避/耗尽/超时。抓取成功不等于核验成功，sweep不冒充完整collect成功。D1用量依赖`CF_ANALYTICS_TOKEN`；代码门槛读500万、写10万行/UTC日，读取超过70%按日去重提醒。未配置/读取失败不报零，实际配额以账户为准。
+健康页展示最近全量尝试与coverageDegraded、快速任务、重要线索积压，以及官方补证的待处理/退避/耗尽/超时。抓取成功不等于核验成功，sweep不冒充完整collect成功。D1用量依赖`CF_ANALYTICS_TOKEN`；代码门槛读500万、写10万行/UTC日，读取阈值可由 D1_DAILY_READ_LIMIT 覆盖，超过70%按日去重提醒。未配置/读取失败不报零，实际配额以账户为准。
 
 本机管理HTTP凭据经curl stdin传入；只重试尚未发出HTTP的DNS、连接、TLS握手失败。写请求超时或空响应不能盲目重试，须读回业务状态或投递台账。
 

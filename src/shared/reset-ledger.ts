@@ -1,7 +1,8 @@
 import {z} from 'zod';
 /** One AIHOT reset event as the collector last saw it, whatever the publishing lane decided (2026-12-27). */
+const product=z.enum(['codex','antigravity','claude','grok']);
 export const resetEventReport=z.object({
- product:z.enum(['codex','antigravity','claude','grok']),
+ product,
  eventId:z.string().min(1).max(200),
  kind:z.enum(['reset_credit','direct_reset','other']),
  titleZh:z.string().max(300),
@@ -15,4 +16,5 @@ export const resetEventReport=z.object({
  offerId:z.string().max(200).nullable(),
 });
 export type ResetEventReport=z.infer<typeof resetEventReport>;
-export const resetEventReports=z.object({events:z.array(resetEventReport).max(100)}).strict();
+export const resetEventReports=z.object({product,events:z.array(resetEventReport).max(100)}).strict();
+export const resetEnvelope=resetEventReports.extend({events:z.array(z.unknown()).max(100)});

@@ -1,3 +1,4 @@
+import {dispatchNotices} from './notice-client';
 import { adminHttp } from './admin-http';
 import { botConfig, sendTelegram } from './telegram-send';
 // ym：AI 羊毛牧场的命令行工具，给 Hermes Agent 的技能调用（也可以自己在终端用）。
@@ -140,30 +141,11 @@ ${revisions.length ? `修订：${revisions.map((r: any) => r.diff.map((x: any) =
   case 'digest': case 'urgent': case 'dispatch': {
     const kind = cmd === 'dispatch' ? rest[0] : cmd;
     if (kind !== 'digest' && kind !== 'urgent') { console.error('dispatch 只接受 digest 或 urgent'); process.exitCode = 2; break; }
-    const r = cmd === 'dispatch'
-      ? await call('/notify/claim', { kind, channel: 'telegram' })
-      : await call(`/notify?kind=${kind}&channel=telegram`);
-    if (r.empty) break; // 没有变化不输出 → Hermes 定时任务不发空消息
-    const d = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric' }).format(new Date());
-    const sec = (t: string, a: any[]) => a.length ? `\n${t}（${a.length}）\n${a.map(line).join('\n')}\n` : '';
-    const alert = r.d1Alert ? `🚨 数据库读取已用 ${Math.round(r.d1Alert.rowsRead / 10000)} 万 / ${r.d1Alert.limit / 10000} 万行（免费额度 ${Math.round(r.d1Alert.rowsRead / r.d1Alert.limit * 100)}%）。用满后全站无法加载，到东京 9 点才恢复。先停手动采集和批量操作，或在 Cloudflare 升级 Workers 付费版。\n` : '';
-    const resets = (r.resetAlerts??[]).map((a:any)=>a.line+'\n').join('');
-    const alarms = (r.alarmAlerts??[]).map((a:any)=>(a.active?'🚨 ':'✅ ')+a.textZh+'\n').join('');
-    const restCount=(r.reviewCount??0)-(r.reviewAlerts?.length??0);
-    const review = r.reviewAlerts?.length ? `\n📝 审核提醒（${r.reviewCount??r.reviewAlerts.length} 条）\n${r.reviewAlerts.map((a: any)=>`${a.state}｜${a.title} ${a.url}`).join('\n')}${restCount>0?`\n另有 ${restCount} 条待审`:''}\n请在后台“待审 / 线索”核验；这些内容尚未批准上架。\n` : '';
-    const message = resets + alarms + review + alert + (kind === 'urgent'
-      ? (r.items.urgent.length ? `⚡ 加急：72 小时内截止\n${r.items.urgent.map(line).join('\n')}` : '')
-      : `🐑 AI 羊毛牧场日报 · ${d}\n${sec('🆕 新上架', r.items.new)}${sec('⏰ 3 天内结束', r.items.ending)}${sec('🔄 条款变化', r.items.changed)}${sec('❌ 已结束', r.items.ended)}${r.pendingCount ? `\n📝 待审 ${r.pendingCount} 条，回复"看待审"处理` : ''}${r.needsVerificationCount ? `\n⚠️ ${r.needsVerificationCount} 条权益证据待核验，回复"看待审"处理` : ''}${r.coverageDegraded ? '\n⚠️ 部分抓取、抽取或官方核验未完成；请查看采集健康，自动任务会继续重试' : ''}${r.suggestAutoPublish?.length ? `\n🔓 建议审核自动上架信源：${r.suggestAutoPublish.join('、')}` : ''}\n\n网页：https://ai-yangmao.com`);
-    if (cmd !== 'dispatch') { console.log(message); break; }
-    const sent = await sendTelegram(env, message);
-    if (sent.status !== 'sent') {
-      // 部分成功或超时仍是 unknown，只有明确未发送才能释放。
-      await call(`/notify/${r.deliveryId}/ack`, { status: sent.status, error: `${sent.status === 'failed' ? '确定未送达：' : ''}${sent.via === 'bot' ? '仓库机器人' : 'Hermes'} ${sent.error ?? ''}`.slice(0, 500) });
-      console.error(sent.status==='failed'?'投递失败，下次调度重试。':'Telegram 投递结果不明，已留待人工核对，未自动重发。');
-      process.exitCode = 1;
-      break;
-    }
-    await call(`/notify/${r.deliveryId}/ack`, { status: 'sent' });
+    process.exitCode=await dispatchNotices(kind,cmd==='dispatch',async(path,body)=>{
+      const result=adminHttp(BASE+'/api/admin'+path,env.ADMIN_TOKEN??'',body);
+      if(result.status<200||result.status>=300)throw Error('管理接口 HTTP '+result.status);
+      return result.data;
+    },message=>sendTelegram(env,message),console.log,console.error);
     break;
   }
   case 'send': {

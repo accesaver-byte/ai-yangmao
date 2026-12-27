@@ -8,10 +8,11 @@ export function adminHttp(url: string, token: string, body?: unknown): { status:
     'header = "Content-Type: application/json"',
     ...(body === undefined ? [] : [`request = "POST"`, `data-binary = ${quote(JSON.stringify(body))}`]),
   ].join('\n');
+  const claim=url.endsWith('/notify/claim');
   let result;
   for (let attempt=0;attempt<3;attempt++) {
-    result = spawnSync('curl', ['--silent','--show-error','--connect-timeout','8','--max-time','12','--config','-','--write-out','\n%{http_code}'],
-      { input: config, encoding: 'utf8', timeout: 15_000, maxBuffer: 8*1024*1024 });
+    result = spawnSync('curl', ['--silent','--show-error','--connect-timeout','8','--max-time',claim?'60':'12','--config','-','--write-out','\n%{http_code}'],
+      { input: config, encoding: 'utf8', timeout: claim?60_000:15_000, maxBuffer: 8*1024*1024 });
     // DNS/连接/TLS 握手失败发生在 HTTP 请求发送前，可安全重试；超时/空响应不能重试写入。
     if (![6,7,35].includes(result.status ?? -1)) break;
   }

@@ -97,3 +97,11 @@ export async function publishAiHotResets(source:Source,leads:AiHotLead[],options
  }
  return stats;
 }
+
+/** An empty discovery window still proves that the upstream history was readable. */
+export async function uploadResetEvents(source:Source,events:ResetEventReport[]){
+ const profile=aiHotResetProfileForSource(source);
+ if(!profile)return;
+ const result=await api<{rejected:string[];count:number}>('/reset-events',{product:profile.product,events});
+ if(result.rejected?.length||result.count!==events.length)throw Error('重置事件被拒绝：'+(result.rejected?.join('、')||'回执数量不符'));
+}

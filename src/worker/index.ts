@@ -1,4 +1,4 @@
-import {resetEventReports} from '../shared/reset-ledger';
+import {resetEnvelope,resetEventReport,type ResetEventReport} from '../shared/reset-ledger';
 import {recordResets} from './reset-notices';
 import {aiHotResetRoutes} from './aihot-resets';
 import { sourceUnhealthy } from '../shared/source-health';
@@ -53,6 +53,7 @@ import { fastTrackReviewInput, advanceFastTrack, claimFastTrack, FastTrackError,
 
 export interface Env {
   RESET_NOTICE_PRODUCTS?: string;
+  D1_DAILY_READ_LIMIT?: string;
   DB: D1Database;
   AGENT_FORCE_SNAPSHOT?:boolean;
   AGENT_READ_KEY?:D1Database;
@@ -252,10 +253,18 @@ ingest.post('/reset-events',async c=>{
  if(Array.isArray(body?.events))for(const event of body.events)for(const field of ['announcedAt','useBefore']){
   if(typeof event?.[field]==='string')event[field]=event[field].replace(/(T\d\d:\d\d)(Z|[+-]\d\d:\d\d)$/, '$1:00$2');
  }
- const parsed=resetEventReports.safeParse(body);
+ const parsed=resetEnvelope.safeParse(body);
  if(!parsed.success)return c.json({error:'重置事件格式不正确'},400);
- await recordResets(c.env.DB,parsed.data.events);
- return c.json({ok:true,count:parsed.data.events.length});
+ const {product,events}=parsed.data,valid:ResetEventReport[]=[],rejected:string[]=[],errors:string[]=[];
+ for(const [i,event] of events.entries()){
+  const r=resetEventReport.safeParse(event);
+  if(r.success&&r.data.product===product){valid.push(r.data);continue;}
+  const id=String((event as {eventId?:unknown}|null)?.eventId||'#'+i).slice(0,200);
+  rejected.push(id);
+  errors.push(id+' '+(r.success?'产品不一致':r.error.issues.map(issue=>issue.path.join('.')).join('、')+' 格式错误'));
+ }
+ await recordResets(c.env.DB,product,valid,errors.join('；').slice(0,500)||null);
+ return c.json({ok:!rejected.length,count:valid.length,rejected});
 });
 ingest.route('/screening', screeningIngestRoutes);
 ingest.route('/official-reviews', officialReviewRoutes);

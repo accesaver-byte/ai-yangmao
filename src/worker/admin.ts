@@ -1,4 +1,4 @@
-import {resetNotices} from './reset-notices';
+import {resetPreview,claimReset} from './reset-notices';
 import {noticeAlarms} from './notice-alarms';
 import {aiHotResetProfileForSource} from '../shared/aihot-reset';
 import { parseDiscordChannelLink, registerDiscordPublisher, unmappedDiscordOrigins } from './discord-publishers';
@@ -696,7 +696,14 @@ type NoticeMark = { offerId: string; stage: NoticeStage; messageId?: string;even
 const FIELD_NAME: Record<string, string> = { title: '标题', type: '类型', modalities: '模态', claimMethod: '领取方式', requirements: '门槛', audience: '适用对象', valueText: '额度', usdEstimate: '价值估算', usdMax: '价值上限', models: '免费模型', tags: '标签', publishedAt: '发布时间', claimStart: '领取开始', claimEnd: '领取截止', endKind: '截止方式', creditValidity: '额度有效期', sourceTz: '官方时区', steps: '领取步骤', evidence: '官方证据' };
 const showValue = (value: unknown) => value == null ? '未写明' : Array.isArray(value) ? value.join('、') : typeof value === 'object' ? '已更新' : String(value);
 
-export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeChannel, now = new Date()) {
+type ResetPreview=Awaited<ReturnType<typeof resetPreview>>;
+type RegularNotice=Awaited<ReturnType<typeof buildRegularNotice>>;
+export function buildNotice(env:Env,kind:'reset',channel:'telegram',now?:Date):Promise<ResetPreview>;
+export function buildNotice(env:Env,kind:NoticeKind,channel:NoticeChannel,now?:Date):Promise<RegularNotice>;
+export function buildNotice(env:Env,kind:NoticeKind|'reset',channel:NoticeChannel,now=new Date()){
+ return kind==='reset'?resetPreview(env,now):buildRegularNotice(env,kind,channel,now);
+}
+async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeChannel, now:Date) {
   const d = db(env);
   // Coarse indexed date range covers all source time zones. Exact checks follow below.
   const from=new Date(+now-86400000).toISOString().slice(0,10),to=new Date(+now+4*86400000).toISOString().slice(0,10);
@@ -718,26 +725,27 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   for(const id of inherited.blocked)blockedItems.add(id);
   const identities=await noticeIdentities(env.DB,approved.map(o=>o.id)),identityEvents=kind==='urgent'?[]:await pendingIdentityNotices(env.DB,channel,approved.filter(o=>isClaimable(liveStatus(o,now))&&!blockedItems.has(o.id)).map(o=>o.id),[...inherited.sent.entries()].filter(([,stages])=>stages.has('new')||stages.has('urgent')).map(([id])=>id),[...inherited.sent.entries()].filter(([,stages])=>stages.has('changed')).map(([id])=>id));
   const sent = await d.select().from(s.notifications).where(and(eq(s.notifications.channel, channel),kind==='urgent'?sql`offer_id IN (SELECT value FROM json_each(${JSON.stringify(approved.map(o=>o.id))}))`:undefined));
-  const has = (id: string, stage: string) => sent.find(n => n.offerId === id && n.stage === stage)??(inherited.sent.get(id)?.has(stage)?{sentAt:null,messageId:null}:undefined);
+  const sentByKey=new Map(sent.map(n=>[n.offerId+':'+n.stage,n]));
+  const has = (id: string, stage: string) => sentByKey.get(id+':'+stage)??(inherited.sent.get(id)?.has(stage)?{sentAt:null,messageId:null}:undefined);
   const out: Record<string, (ReturnType<typeof view> & { score?: number })[]> = { new: [], changed: [], ending: [], ended: [], urgent: [], standing: [], rising: [], lastcall: [] };
   let marks: NoticeMark[] = [];
   const revs = kind==='digest' && approved.length ? await d.select().from(s.offerRevisions).where(and(inArray(s.offerRevisions.offerId, d.select({ id: s.offers.id }).from(s.offers).where(eq(s.offers.reviewState, 'approved'))), eq(s.offerRevisions.author, 'pipeline'))) : [];
   for (const o of approved) {
-    const st = liveStatus(o, now), v = view(o, names[o.platformId] ?? o.platformId, now), end = claimEndAt(o);
+    const st = liveStatus(o, now), v = () => view(o, names[o.platformId] ?? o.platformId, now), end = claimEndAt(o);
     if (kind === 'urgent') {
       // 快速上架的权益等次日飞书日报，不走即时推送
-      if (st === 'ending' && end && end > now && end.getTime() - now.getTime() <= (channel==='telegram'?72:48) * 3600_000 && !has(o.id, 'urgent') && !has(o.id, 'new') && !fastTrackHeld(o.fastTrackedAt, now)) { out.urgent.push(v); marks.push({ offerId: o.id, stage: 'urgent' }); }
+      if (st === 'ending' && end && end > now && end.getTime() - now.getTime() <= (channel==='telegram'?72:48) * 3600_000 && !has(o.id, 'urgent') && !has(o.id, 'new') && !fastTrackHeld(o.fastTrackedAt, now)) { out.urgent.push(v()); marks.push({ offerId: o.id, stage: 'urgent' }); }
       continue;
     }
     if(identities.has(o.id)&&channel==='telegram'){
       const event=identityEvents.find(e=>e.entity_id===identities.get(o.id)!.id);
-      if(event&&!inherited.sent.get(o.id)?.has(event.kind)&&isClaimable(st)&&(event.kind==='changed'||(!has(o.id,'new')&&!has(o.id,'urgent')))){out[event.kind].push(v);marks.push({offerId:o.id,stage:event.kind,eventId:event.id,eventKey:event.event_key});}
-      if(st==='ending'&&!has(o.id,'ending')&&!has(o.id,'urgent')){out.ending.push(v);marks.push({offerId:o.id,stage:'ending'});}
-      if(st==='ended'&&!has(o.id,'ended')&&(has(o.id,'new')||has(o.id,'urgent'))){out.ended.push(v);marks.push({offerId:o.id,stage:'ended'});}
+      if(event&&!inherited.sent.get(o.id)?.has(event.kind)&&isClaimable(st)&&(event.kind==='changed'||(!has(o.id,'new')&&!has(o.id,'urgent')))){out[event.kind].push(v());marks.push({offerId:o.id,stage:event.kind,eventId:event.id,eventKey:event.event_key});}
+      if(st==='ending'&&!has(o.id,'ending')&&!has(o.id,'urgent')){out.ending.push(v());marks.push({offerId:o.id,stage:'ending'});}
+      if(st==='ended'&&!has(o.id,'ended')&&(has(o.id,'new')||has(o.id,'urgent'))){out.ended.push(v());marks.push({offerId:o.id,stage:'ended'});}
       continue;
     }
     if (!has(o.id, 'new') && !has(o.id, 'urgent') && isClaimable(st)) {
-      out.new.push(v); marks.push({ offerId: o.id, stage: 'new' });
+      out.new.push(v()); marks.push({ offerId: o.id, stage: 'new' });
       // 新上架时已经临期的，这次就算"临期"也通知过了，避免同一天再以"3 天内结束"重复推送
       if (st === 'ending' && !has(o.id, 'ending')) marks.push({ offerId: o.id, stage: 'ending' });
       continue;
@@ -746,12 +754,12 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
     const ch = has(o.id, 'changed');
     const firstAnnouncedAt = has(o.id, 'new')?.sentAt ?? has(o.id, 'urgent')?.sentAt;
     if (lastRev && firstAnnouncedAt && Date.parse(lastRev.at) > Date.parse(firstAnnouncedAt) && (!ch || Number(ch.messageId ?? 0) < lastRev.id)) {
-      out.changed.push({ ...v, value: lastRev.diff.map(x => `${FIELD_NAME[x.field] ?? x.field}：${showValue(x.from)} → ${showValue(x.to)}`).join('；') });
+      out.changed.push({ ...v(), value: lastRev.diff.map(x => `${FIELD_NAME[x.field] ?? x.field}：${showValue(x.from)} → ${showValue(x.to)}`).join('；') });
       marks.push({ offerId: o.id, stage: 'changed', messageId: String(lastRev.id) });
     }
-    if (st === 'ending' && !has(o.id, 'ending') && !has(o.id, 'urgent')) { out.ending.push(v); marks.push({ offerId: o.id, stage: 'ending' }); }
+    if (st === 'ending' && !has(o.id, 'ending') && !has(o.id, 'urgent')) { out.ending.push(v()); marks.push({ offerId: o.id, stage: 'ending' }); }
     // 只通知推送过“上架”的条目；作为历史数据补录的已结束活动不推送
-    if (st === 'ended' && !has(o.id, 'ended') && (has(o.id, 'new') || has(o.id, 'urgent')) && (!end || now.getTime() - end.getTime() < 7 * 86400_000)) { out.ended.push(v); marks.push({ offerId: o.id, stage: 'ended' }); }
+    if (st === 'ended' && !has(o.id, 'ended') && (has(o.id, 'new') || has(o.id, 'urgent')) && (!end || now.getTime() - end.getTime() < 7 * 86400_000)) { out.ended.push(v()); marks.push({ offerId: o.id, stage: 'ended' }); }
   }
   const key = (mark: NoticeMark) => `${mark.offerId}\u0000${mark.stage}\u0000${mark.messageId ?? ''}`;
   const blocked = new Set(inFlight.flatMap(delivery => ((delivery.payload as { marks?: NoticeMark[] }).marks ?? []).map(key)));
@@ -805,7 +813,7 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
     ? await d.select({ stats: s.runs.stats }).from(s.runs).where(eq(s.runs.kind, 'collect')).orderBy(desc(s.runs.startedAt)).limit(1) : [];
   const coverageDegraded = !!lastCollect?.stats?.coverageDegraded || (Array.isArray(lastCollect?.stats?.errors) && lastCollect.stats.errors.length > 0);
   // D1 读取超过免费额度 70%：推给 Telegram（日报检查，UTC 同一天只推一次）
-  let d1Alert: { rowsRead: number; limit: number } | null = null;
+  let d1Alert: { rowsRead: number; limit: number;custom:boolean } | null = null;
   if (channel === 'telegram' && kind==='digest') {
     const u = await d1Usage(env);
     if (u.rowsRead != null && u.rowsRead > u.limits.rowsRead * 0.7) {
@@ -813,7 +821,7 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
       const sentToday = (await d.select({ payload: s.deliveries.payload, createdAt: s.deliveries.createdAt }).from(s.deliveries)
         .where(and(eq(s.deliveries.channel, 'telegram'), inArray(s.deliveries.status, ['sent', 'pending', 'unknown']))).orderBy(desc(s.deliveries.createdAt)).limit(60))
         .filter(x => x.createdAt.slice(0, 10) === today && (x.payload as { d1Alert?: unknown }).d1Alert);
-      if (!sentToday.length) d1Alert = { rowsRead: u.rowsRead, limit: u.limits.rowsRead };
+      if (!sentToday.length) d1Alert = { rowsRead: u.rowsRead, limit: u.limits.rowsRead, custom: !!env.D1_DAILY_READ_LIMIT };
     }
   }
   // 审核提醒按对象身份去重，不能用“待审总数没增加”吞掉替换进来的新条目。
@@ -855,32 +863,48 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
     reviewAlerts=reviewAlerts.slice(0,10);
   }
   const urgent=kind==='urgent'&&channel==='telegram';
-  const busy=inFlight.map(r=>r.payload as {resetAlerts?:{product:string;eventId:string}[];alarmAlerts?:{key:string}[]});
-  const resetAlerts=urgent?(await resetNotices(env,now)).filter(a=>!busy.some(b=>b.resetAlerts?.some(x=>x.product===a.product&&x.eventId===a.eventId))):[];
-  const alarmAlerts=urgent?(await healthReport(env,now,true)).alarmAlerts.filter(a=>!busy.some(b=>b.alarmAlerts?.some(x=>x.key===a.key))):[];
+  const busy=inFlight.map(r=>r.payload as {alarmAlerts?:{key:string}[]});
+  const alarmAlerts=urgent?(await noticeAlarms(env,now)).alarmAlerts.filter(a=>!busy.some(b=>b.alarmAlerts?.some(x=>x.key===a.key))):[];
+  const healthSummary=channel==='telegram'&&kind==='digest'?(await healthReport(env,now,true)).healthSummary:'';
   marks=marks.map(mark=>{const e=identities.get(mark.offerId);return e?{...mark,...identityGuard(e),eventKey:mark.eventKey??`offer:${e.id}:${e.publication_revision}:${mark.stage}:${channel}`}:mark;});
   const itemIds=new Set(Object.values(out).flat().map(o=>o.id));const identityGuards=[...identities.values()].filter(e=>itemIds.has(e.canonical_offer_id)).map(identityGuard);
-  const empty = !resetAlerts.length && !alarmAlerts.length && !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
-  return { kind, channel, resetAlerts, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
+  const noChanges = !alarmAlerts.length && !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
+  const empty=noChanges&&!(kind==='digest'&&channel==='telegram');
+  return { kind, channel, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
 }
 
 const wechatHandoff=(l:{resolution?:{status?:string;reason?:string}|null})=>l.resolution?.status==='manual'&&!!l.resolution.reason?.startsWith(WECHAT_FAST_TRACK_REASON);
-/** 预览是纯读取，不能仅凭获取消息就把内容记为已发送。 */
+/** 预览不确认发送。首次故障检查登记心跳宽限起点。 */
 admin.get('/notify', async c => {
   const channel = c.req.query('channel') === 'feishu' ? 'feishu' : 'telegram';
+  if(c.req.query('kind')==='reset')return channel==='telegram'?c.json(await buildNotice(c.env,'reset',channel)):c.json({error:'重置仅限管理员通道'},400);
   const kind = c.req.query('kind') === 'urgent' ? 'urgent' : 'digest';
   return c.json(await buildNotice(c.env, kind, channel));
 });
 
-/** 原子占位避免并发重复；失败或结果不明时不会自动重发。Telegram（经 Hermes）与飞书（Worker 定时任务）共用。 */
-export type ClaimedNotice = Awaited<ReturnType<typeof buildNotice>> & { deliveryId?: string; alreadyClaimed?: boolean; staleContent?:boolean; editionChanged?:boolean };
-export async function claimNotice(env: Env, kind: NoticeKind, channel: NoticeChannel, frozen?: Awaited<ReturnType<typeof buildNotice>>): Promise<ClaimedNotice> {
-  const notice = frozen ?? await buildNotice(env, kind, channel);
-  if (notice.empty) return { ...notice, alreadyClaimed: notice.blockedCount > 0 };
+/** Telegram 超时可重试，飞书仍由管理员确认。 */
+type ClaimResult={deliveryId?:string;alreadyClaimed?:boolean;staleContent?:boolean;editionChanged?:boolean;alreadySent?:boolean;refused?:boolean};
+export type ClaimedNotice=RegularNotice & ClaimResult;
+export function claimNotice(env:Env,kind:'reset',channel:'telegram',frozen?:ResetPreview):Promise<ResetPreview & ClaimResult>;
+export function claimNotice(env:Env,kind:NoticeKind,channel:NoticeChannel,frozen?:RegularNotice):Promise<ClaimedNotice>;
+export async function claimNotice(env:Env,kind:NoticeKind|'reset',channel:NoticeChannel,frozen?:RegularNotice|ResetPreview):Promise<ClaimedNotice|(ResetPreview&ClaimResult)>{
+  const now=new Date();
+  if(channel==='telegram')await env.DB.prepare(`UPDATE deliveries SET status='released',fingerprint=fingerprint||':released:'||id,
+    error='超时自动释放：'||status,updated_at=?1 WHERE channel='telegram'
+    AND ((status='pending' AND created_at<?2) OR (status='unknown' AND updated_at<?3))`)
+    .bind(now.toISOString(),new Date(+now-15*60000).toISOString(),new Date(+now-7200000).toISOString()).run();
+  if(kind==='reset')return claimReset(env,(frozen as ResetPreview|undefined)??await resetPreview(env,now),now.toISOString());
+  const notice=(frozen as RegularNotice|undefined)??await buildNotice(env,kind,channel,now);
+  if (notice.empty) return { ...notice, alreadyClaimed: notice.blockedCount > 0,refused:false };
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  if(channel==='telegram'&&kind==='digest'&&notice.noChanges){
+    const start=new Date(day+'T00:00:00+09:00').toISOString();
+    const prior=await env.DB.prepare(`SELECT status FROM deliveries WHERE channel='telegram' AND kind='digest'
+      AND status IN ('sent','pending','unknown') AND created_at>=? ORDER BY status='sent' DESC LIMIT 1`).bind(start).first<{status:string}>();
+    if(prior)return {...notice,empty:true,alreadyClaimed:true,alreadySent:prior.status==='sent',refused:prior.status!=='sent'};
+  }
   const content = JSON.stringify({ kind: notice.kind, channel: notice.channel,
     ...(frozen?{digestDay:(frozen as {digestDay?:string}).digestDay,digestRevision:(frozen as {digestRevision?:number}).digestRevision}:{}),
-    resetKeys:notice.resetAlerts?.map(a=>[a.product,a.eventId,a.revision,a.deadline]),
     alarmKeys:notice.alarmAlerts?.map(a=>[a.key,a.revision]),marks: notice.marks, reviewKeys: notice.reviewAlerts.map(a=>a.key),
     ...(!notice.marks.length && !notice.reviewAlerts.length ? { day, pendingCount: notice.pendingCount,
       suggestAutoPublish: notice.suggestAutoPublish, needsVerificationCount: notice.needsVerificationCount, coverageDegraded: notice.coverageDegraded } : {}) });
@@ -889,40 +913,37 @@ export async function claimNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const id = crypto.randomUUID();
   const editionGuard=frozen?"(json_extract(?5,'$.digestRevision') IS NULL OR EXISTS(SELECT 1 FROM daily_digest WHERE id=1 AND day=json_extract(?5,'$.digestDay') AND json_extract(payload,'$.public.revision')=json_extract(?5,'$.digestRevision')))":'1';
   const created = await env.DB.prepare(`
-    INSERT INTO deliveries(id,fingerprint,channel,kind,payload)
-    SELECT ?1,?2,?3,?4,?5 WHERE ${deliveryIdentityGuard} AND ${editionGuard}
+    INSERT INTO deliveries(id,fingerprint,channel,kind,payload,created_at,updated_at)
+    SELECT ?1,?2,?3,?4,?5,?6,?6 WHERE ${deliveryIdentityGuard} AND ${editionGuard}
     AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.reviewAlerts') a JOIN review_notice_keys k ON k.key=a.value->>'key')
-    AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.resetAlerts') a WHERE NOT EXISTS(
-      SELECT 1 FROM reset_events r WHERE r.product=a.value->>'product' AND r.event_id=a.value->>'eventId'
-      AND r.notice_revision=a.value->>'revision' AND r.use_before IS (a.value->>'deadline')))
     AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.alarmAlerts') a WHERE
       coalesce((SELECT revision FROM notice_incidents WHERE key=a.value->>'key'),0)<>a.value->>'revision')
     AND NOT EXISTS (
       SELECT 1 FROM deliveries prior WHERE prior.channel=?3 AND prior.status IN ('pending','unknown') AND (
-        EXISTS (SELECT 1 FROM json_each(prior.payload,'$.resetAlerts') a,json_each(?5,'$.resetAlerts') b
-          WHERE a.value->>'product'=b.value->>'product' AND a.value->>'eventId'=b.value->>'eventId')
-        OR EXISTS (SELECT 1 FROM json_each(prior.payload,'$.alarmAlerts') a,json_each(?5,'$.alarmAlerts') b WHERE a.value->>'key'=b.value->>'key')
+        EXISTS (SELECT 1 FROM json_each(prior.payload,'$.alarmAlerts') a,json_each(?5,'$.alarmAlerts') b WHERE a.value->>'key'=b.value->>'key')
         OR EXISTS (SELECT 1 FROM json_tree(prior.payload,'$.items') old_item, json_tree(?5,'$.items') new_item
           WHERE old_item.key='id' AND new_item.key='id' AND coalesce((SELECT root.canonical_offer_id FROM benefit_entities old JOIN benefit_entities root ON root.id=old.merged_into WHERE old.canonical_offer_id=old_item.value AND old.state='merged'),old_item.value)=new_item.value)
         OR EXISTS (SELECT 1 FROM json_each(prior.payload,'$.marks') old_mark,json_tree(?5,'$.items') new_item WHERE new_item.key='id' AND coalesce((SELECT root.canonical_offer_id FROM benefit_entities old JOIN benefit_entities root ON root.id=old.merged_into WHERE old.canonical_offer_id=json_extract(old_mark.value,'$.offerId') AND old.state='merged'),json_extract(old_mark.value,'$.offerId'))=new_item.value)
         OR EXISTS (SELECT 1 FROM json_each(prior.payload,'$.reviewAlerts') old_alert, json_each(?5,'$.reviewAlerts') new_alert
           WHERE (json_extract(old_alert.value,'$.key')=json_extract(new_alert.value,'$.key') OR EXISTS(SELECT 1 FROM merge_task_sources m WHERE m.status='active' AND m.source_task_id=json_extract(old_alert.value,'$.taskId') AND m.canonical_task_id=json_extract(new_alert.value,'$.taskId')) OR ${reviewAlertOverlap('old_alert.value',"json_extract(new_alert.value,'$.taskId')")}))
       )) ON CONFLICT(fingerprint) DO NOTHING RETURNING id`)
-    .bind(id,fingerprint,channel,kind,JSON.stringify(notice)).all<{id:string}>();
+    .bind(id,fingerprint,channel,kind,JSON.stringify(notice),now.toISOString()).all<{id:string}>();
   if(created.results.length)return {...notice,deliveryId:id};
   if(frozen){const edition=await env.DB.prepare(`SELECT (${editionGuard.replaceAll('?5','?1')}) AS valid`).bind(JSON.stringify(notice)).first<{valid:number}>();if(!edition?.valid)return {...notice,empty:true,editionChanged:true};}
   if(frozen){const validity=await env.DB.prepare(`SELECT (${deliveryIdentityGuard.replaceAll('?5','?1')}) AS valid`).bind(JSON.stringify(notice)).first<{valid:number}>();
     if(!validity?.valid)return {...notice,empty:true,staleContent:true};}
-  return { ...notice, empty: true, alreadyClaimed: true };
+  const sent=await env.DB.prepare("SELECT id FROM deliveries WHERE fingerprint=? AND status='sent'").bind(fingerprint).first();
+  return { ...notice, empty: true, alreadyClaimed: true,alreadySent:!!sent,refused:!sent };
 }
 admin.post('/notify/claim', async c => {
-  const parsed = z.object({ kind: z.enum(['digest', 'urgent']), channel: z.enum(['telegram', 'feishu']) }).safeParse(await c.req.json().catch(() => null));
+  const parsed = z.object({ kind: z.enum(['digest', 'urgent','reset']), channel: z.enum(['telegram', 'feishu']) }).safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: '发送参数不正确' }, 400);
+  if(parsed.data.kind==='reset')return parsed.data.channel==='telegram'?c.json(await claimNotice(c.env,'reset','telegram')):c.json({error:'重置仅限管理员通道'},400);
   return c.json(await claimNotice(c.env, parsed.data.kind, parsed.data.channel));
 });
 
 async function recordDeliveryResult(env:Env,delivery:typeof s.deliveries.$inferSelect,status:'sent'|'unknown',error?:string,manual=false) {
- const notice=delivery.payload as unknown as Awaited<ReturnType<typeof buildNotice>>,now=new Date().toISOString();
+ const notice=delivery.payload as unknown as Partial<RegularNotice & ResetPreview>,now=new Date().toISOString();
  const eligible=manual?"status IN ('pending','unknown')":"status='pending'";
  const gate=`EXISTS(SELECT 1 FROM deliveries WHERE id=? AND ${eligible})`,statements:D1PreparedStatement[]=[];
  if(status==='sent'){
@@ -945,7 +966,7 @@ async function recordDeliveryResult(env:Env,delivery:typeof s.deliveries.$inferS
  statements.push(env.DB.prepare(`UPDATE deliveries SET status=?,error=?,updated_at=? WHERE id=? AND ${eligible}`).bind(status,error??null,now,delivery.id));
  await env.DB.batch(statements);
 }
-/** Unknown delivery stays blocked until an explicit administrator resolution. */
+/** Unknown blocks another ack. Only Telegram claims may auto-release a stale row. */
 export async function ackDelivery(env: Env, id: string, status: 'sent' | 'unknown' | 'failed', error?: string): Promise<{ ok: boolean; code?: number; error?: string; alreadyAcknowledged?: boolean; status?: string }> {
  const [delivery]=await db(env).select().from(s.deliveries).where(eq(s.deliveries.id,id));
  if(!delivery)return {ok:false,code:404,error:'没有这次发送'};
@@ -968,7 +989,7 @@ admin.post('/notify/:id/ack', async c => {
   return r.ok ? c.json(r) : c.json({ error: r.error }, (r.code ?? 400) as 404 | 409);
 });
 
-/** 结果不明的通知必须由管理员核对收件端后才能结案或释放重发。 */
+/** 超时释放前可人工核对，飞书始终需要人工处理。 */
 admin.post('/notify/:id/resolve', async c => {
   const body = z.object({ outcome: z.enum(['delivered', 'not_delivered']), reason: z.string().min(4).max(500) })
     .safeParse(await c.req.json().catch(() => null));
@@ -1005,16 +1026,18 @@ admin.get('/quality', async c => {
 /** 今天（UTC）整个账号的 D1 读写行数；D1 免费版每天读 500 万行、写 10 万行，超了全站查询都会失败。需要 CF_ANALYTICS_TOKEN（账户分析只读）。 */
 export const D1_LIMITS = { rowsRead: 5_000_000, rowsWritten: 100_000 };
 async function d1Usage(env: Env): Promise<{ configured: boolean; rowsRead?: number; rowsWritten?: number; limits: typeof D1_LIMITS; error?: string }> {
-  if (!env.CF_ANALYTICS_TOKEN) return { configured: false, limits: D1_LIMITS };
+  const configuredLimit=Number(env.D1_DAILY_READ_LIMIT);
+  const limits={...D1_LIMITS,rowsRead:Number.isSafeInteger(configuredLimit)&&configuredLimit>0?configuredLimit:D1_LIMITS.rowsRead};
+  if (!env.CF_ANALYTICS_TOKEN) return { configured: false, limits };
   const day = new Date().toISOString().slice(0, 10);
   try {
     const r = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers: { Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){d1AnalyticsAdaptiveGroups(limit:10000,filter:{date_geq:$d,date_leq:$d}){sum{rowsRead rowsWritten}}}}}', variables: { a: env.CF_ACCOUNT_ID ?? '25c6294320af71adb8ec4b3a90427ce9', d: day } }) });
     const j = await r.json() as { data?: { viewer: { accounts: { d1AnalyticsAdaptiveGroups: { sum: { rowsRead: number; rowsWritten: number } }[] }[] } }; errors?: { message: string }[] };
-    if (!j.data) return { configured: true, limits: D1_LIMITS, error: j.errors?.[0]?.message ?? `HTTP ${r.status}` };
+    if (!j.data) return { configured: true, limits, error: j.errors?.[0]?.message ?? `HTTP ${r.status}` };
     const groups = j.data.viewer.accounts[0]?.d1AnalyticsAdaptiveGroups ?? [];
-    return { configured: true, limits: D1_LIMITS, rowsRead: groups.reduce((a, g) => a + g.sum.rowsRead, 0), rowsWritten: groups.reduce((a, g) => a + g.sum.rowsWritten, 0) };
-  } catch (e) { return { configured: true, limits: D1_LIMITS, error: String(e) }; }
+    return { configured: true, limits, rowsRead: groups.reduce((a, g) => a + g.sum.rowsRead, 0), rowsWritten: groups.reduce((a, g) => a + g.sum.rowsWritten, 0) };
+  } catch (e) { return { configured: true, limits, error: String(e) }; }
 }
 
 async function healthReport(env:Env,now:Date,brief=false) {
@@ -1070,8 +1093,8 @@ async function healthReport(env:Env,now:Date,brief=false) {
     sources:failing.length?'失效信源：'+failing.slice(0,5).map(x=>x.id).join('、'):'',
     delivery:uncertain.length?'需人工核对推送：'+uncertain.slice(0,5).map(x=>x.id).join('、'):'',
   };
-  const incidents=await noticeAlarms(env.DB,now,lastOk?.finishedAt??null,legacy);
-  return { ...incidents, officialReviewCounts, leadWorkflow, tokensToday: b?.t ?? 0, tokenCap: Number(env.DAILY_TOKEN_CAP ?? 0), costMonthCny: b?.c ?? 0, coverageDegraded: !!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length > 0), lastCollectAttempt: lastAttempt ? {startedAt:lastAttempt.startedAt,ok:lastAttempt.ok,stats:lastAttempt.stats}:null, sources: allSources, lastSuccessfulCollect: lastOk?.finishedAt ?? null,
+  const healthSummary=Object.values(legacy).filter(Boolean).join('；');
+  return { healthSummary, officialReviewCounts, leadWorkflow, tokensToday: b?.t ?? 0, tokenCap: Number(env.DAILY_TOKEN_CAP ?? 0), costMonthCny: b?.c ?? 0, coverageDegraded: !!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length > 0), lastCollectAttempt: lastAttempt ? {startedAt:lastAttempt.startedAt,ok:lastAttempt.ok,stats:lastAttempt.stats}:null, sources: allSources, lastSuccessfulCollect: lastOk?.finishedAt ?? null,
     hoursSince: hours, collectStale: hours === null || hours > 8, failingSources: failing, uncertainDeliveries, needsVerification, dispatchFailures, d1Usage: brief?undefined:await d1Usage(env) };
 }
 admin.get('/health', async c => {
@@ -1079,8 +1102,9 @@ admin.get('/health', async c => {
   await c.env.DB.prepare('SELECT key FROM notice_incidents LIMIT 1').first();
   return c.json({ok:true});
  }
- const {alarmAlerts,...report}=await healthReport(c.env,new Date());
- return c.json(report);
+ const now=new Date();
+ const {alarms}=await noticeAlarms(c.env,now);
+ return c.json({...await healthReport(c.env,now),alarms});
 });
 
 export const offerIsClaimable = (o: OfferRow) => isClaimable(liveStatus(o));
