@@ -44,6 +44,7 @@ import { reasonCodeForCategory, screeningMode } from '../shared/screening/types'
 import type { ScreeningRule } from '../shared/screening/types';
 import { classifyUrgency, systemDueAt } from '../shared/screening/urgency';
 import { ScreeningStore } from './screening/store';
+import { trustedModelSql } from './screening/model-duplicate';
 import { screeningIngestRoutes, applyModelLead, trustedLeadModels } from './screening/routes';
 import { activeOnDate, isClaimable, liveStatus, missingEvidence } from '../shared/lifecycle';
 import { admin } from './admin';
@@ -659,7 +660,7 @@ ingest.post('/leads/:id/status', async c => {
   // 2026-10-29：未准入厂商的线索会留给人工发现平台；但固定筛选模型已判“不是 AI 羊毛”（≥0.9）时按同一守卫结案（农行返现、库库ai 网盘会员）。
   if(b.data.status==='reviewing'&&b.data.note?.startsWith('白名单外的平台')){
     const models=trustedLeadModels(c.env);
-    const verdict=models.length?await c.env.DB.prepare(`SELECT verdict,match_ref,confidence,explanation,model FROM screening_decisions WHERE item_id=? AND model IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC LIMIT 1`).bind('lead:'+lead.id,JSON.stringify(models)).first<{verdict:string;match_ref:string|null;confidence:number;explanation:string;model:string}>():null;
+    const verdict=models.length?await c.env.DB.prepare(`SELECT verdict,match_ref,confidence,explanation,model FROM screening_decisions WHERE item_id=? AND ${trustedModelSql('model')} ORDER BY created_at DESC LIMIT 1`).bind('lead:'+lead.id,JSON.stringify(models)).first<{verdict:string;match_ref:string|null;confidence:number;explanation:string;model:string}>():null;
     if(verdict?.verdict==='not_a_perk'&&await applyModelLead(c.env.DB,lead.id,{verdict:verdict.verdict,matchId:verdict.match_ref,confidence:verdict.confidence,explanation:verdict.explanation??''},verdict.model))return c.json({ok:true,closedByScreening:true});
   }
   const originOfferId=b.data.offerId;
@@ -752,7 +753,7 @@ ingest.get('/offers-index', async c => {
 ingest.post('/model-budget/reserve', async c => {
   const body = z.object({
     provider: z.string().max(40), tokens: z.number().int().positive().max(400000), costCny: z.number().nonnegative().max(1000),
-    line: z.enum(['extraction', 'screening']).optional(), pool: z.enum(['openrouter-free']).optional(), purpose: z.enum(['urgent', 'normal', 'backfill']).optional(),
+    dailyCny: z.number().nonnegative().optional(), line: z.enum(['extraction', 'screening']).optional(), pool: z.enum(['openrouter-free']).optional(), purpose: z.enum(['urgent', 'normal', 'backfill']).optional(),
   }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: '预算预留参数不正确' }, 400);
   const line = body.data.line ?? 'extraction';
@@ -775,12 +776,14 @@ ingest.post('/model-budget/reserve', async c => {
         (?9 = 'screening' AND json_extract(stats,'$.line')='screening')
         OR (?9 <> 'screening' AND (json_extract(stats,'$.line') IS NULL OR json_extract(stats,'$.line')='extraction'))
       )) + ?4 <= ?8
+      AND (?9 <> 'screening' OR ?4 = 0 OR (SELECT COALESCE(SUM(cost_cny),0) FROM runs
+        WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.line')='screening') + ?4 <= ?15)
       AND (?10 IS NULL OR (
         (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free') + 1 <= ?11
         AND (?12 = 'urgent' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose') IN ('normal','backfill')) + 1 <= ?13)
         AND (?12 <> 'backfill' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose')='backfill') + 1 <= ?14)
       ))
-    RETURNING id`).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily).first<{ id: number }>();
+    RETURNING id`).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily, body.data.dailyCny ?? 2).first<{ id: number }>();
   if (reserved) return c.json({ id: reserved.id });
   const poolFull = body.data.pool === 'openrouter-free';
   return c.json({ error: '模型预算不足，本次调用已推迟', quota: poolFull ? 'pool_exhausted' : 'cost_exhausted' }, 429);

@@ -16,7 +16,27 @@ const RESET = /重置|reset/i, RECURRING = /每月|每日|每周|monthly|daily|w
 
 /** Only the pinned models listed here may close; the free router's fallbacks never do. Empty keeps shadow mode. */
 export function trustedDuplicateModels(env: Pick<Env, 'SCREENING_DUPLICATE_MODELS'>): string[] {
-  return (env.SCREENING_DUPLICATE_MODELS ?? '').split(',').map(model => model.trim()).filter(Boolean);
+  return trustedModels(env.SCREENING_DUPLICATE_MODELS);
+}
+
+export function trustedModels(list?: string): string[] {
+  const names = (list ?? '').split(',').map(value => value.trim().replace(/:free$/, ''))
+    .filter(name => name && name !== 'openrouter/free' && !name.startsWith('routed:') && name !== 'unknown');
+  return [...new Set(names.flatMap(name => [name, name + ':free']))];
+}
+
+export function isTrustedModel(models: string[], actual: string): boolean {
+  return models.includes(actual) || models.includes(actual.replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})(:free)?$/, '$1'));
+}
+
+// SQL equivalent for replay. Only the suffix is a pattern; configured names remain literal.
+export function trustedModelSql(column: 'model' | 'd.model' | 'd2.model'): string {
+  const base = `(CASE WHEN substr(${column},-5)=':free' THEN substr(${column},1,length(${column})-5) ELSE ${column} END)`;
+  return `EXISTS (SELECT 1 FROM json_each(?) trusted WHERE trusted.value=${column}
+    OR (substr(${base},-11) GLOB '-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+      AND trusted.value=substr(${base},1,length(${base})-11))
+    OR (substr(${base},-9) GLOB '-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+      AND trusted.value=substr(${base},1,length(${base})-9)))`;
 }
 
 type Verdict = { verdict: string; matchId: string | null; confidence: number };
@@ -129,7 +149,7 @@ export async function applyRecordedModelDuplicates(db: D1Database, env: Pick<Env
   if (!models.length) throw new IdentityError(409, 'SCREENING_DUPLICATE_MODELS 未设置，模型查重仍为影子模式');
   const limit = input.dryRun ? 10 : 2, [afterAt, afterId] = (input.cursor ?? '').split('|');
   const rows = await db.prepare(`SELECT d.id, d.verdict, d.match_ref, d.confidence, d.model, t.id task_id, t.created_at FROM review_tasks t JOIN screening_items i ON i.subject_kind='task' AND i.subject_id=t.id
-    JOIN screening_decisions d ON d.id=i.latest_decision_id WHERE t.kind='identity' AND t.state IN ('open','manual') AND d.applied_action IS NULL AND d.model IN (SELECT value FROM json_each(?))
+    JOIN screening_decisions d ON d.id=i.latest_decision_id WHERE t.kind='identity' AND t.state IN ('open','manual') AND d.applied_action IS NULL AND ${trustedModelSql('d.model')}
     AND (t.created_at>? OR (t.created_at=? AND t.id>?)) ORDER BY t.created_at, t.id LIMIT ?`).bind(JSON.stringify(models), afterAt ?? '', afterAt ?? '', afterId ?? '', limit)
     .all<{ id: string; verdict: string; match_ref: string | null; confidence: number; model: string; task_id: string; created_at: string }>();
   const results: { taskId: string; offerId: string | null; outcome: string }[] = [];
