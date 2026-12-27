@@ -1,3 +1,5 @@
+import {resetNotices} from './reset-notices';
+import {noticeAlarms} from './notice-alarms';
 import {aiHotResetProfileForSource} from '../shared/aihot-reset';
 import { parseDiscordChannelLink, registerDiscordPublisher, unmappedDiscordOrigins } from './discord-publishers';
 import { learnWechatAccount } from './wechat-accounts';
@@ -9,7 +11,7 @@ import {ownerRejectInput,recordOwnerLabel} from './screening/labels';
 import {visibilityState,visibilityView} from './identity/visibility';
 import {canonicalLeadProjection} from './identity/lead-projection';
 import {notificationInheritance} from './identity/notification-inheritance';
-import {noticeIdentities,pendingIdentityNotices,identityReviewAlerts,identityGuard,deliveryIdentityGuard,reviewAlertOverlap} from './identity/notifications';
+import {noticeIdentities,pendingIdentityNotices,identityReviewAlerts,reviewDeadline,identityGuard,deliveryIdentityGuard,reviewAlertOverlap} from './identity/notifications';
 import {canonicalOffers,resolveCanonicalOffer,entityOfferVersion} from './identity/canonical';
 import { identityAdminRoutes } from './identity/routes';
 import { screeningAdminRoutes } from './screening/routes';
@@ -359,7 +361,7 @@ admin.post('/offers/:ref/:action{approve|reject}', async c => {
     }
   }
   const end = claimEndAt(proposal ? proposalOffer(o, proposal.candidate) : o);
-  const urgent = action === 'approve' && !!end && end.getTime() - Date.now() <= 48 * 3600_000 && end.getTime() > Date.now();
+  const urgent = action === 'approve' && !!end && end.getTime() - Date.now() <= 72 * 3600_000 && end.getTime() > Date.now();
   if (ownerLabel) await recordOwnerLabel(c.env.DB, { subjectKind: 'offer', subjectId: o.id, category: ownerLabel.category, actor: c.get('who'), justification: body.reason });
   if (action === 'approve') await learnWechatAccount(c.env.DB, o.platformId, o.evidence?.url);
   return c.json({ ok: true, code: shortCode(o.id), title: o.title, reviewState: action === 'approve' ? 'approved' : 'rejected', sourceCleanStreak: streak, urgent });
@@ -695,24 +697,36 @@ const FIELD_NAME: Record<string, string> = { title: '标题', type: '类型', mo
 const showValue = (value: unknown) => value == null ? '未写明' : Array.isArray(value) ? value.join('、') : typeof value === 'object' ? '已更新' : String(value);
 
 export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeChannel, now = new Date()) {
-  const d = db(env), names = await platformNames(env);
-  const approvedPlatforms = new Set((await d.select({ id: s.platforms.id }).from(s.platforms).where(eq(s.platforms.status, 'approved'))).map(p => p.id));
-  const approved = (await d.select().from(s.offers).where(and(eq(s.offers.reviewState, 'approved'),canonicalOffers))).filter(o => approvedPlatforms.has(o.platformId));
-  const inherited=await notificationInheritance(env.DB,approved.map(o=>o.id),channel);
+  const d = db(env);
+  // Coarse indexed date range covers all source time zones. Exact checks follow below.
+  const from=new Date(+now-86400000).toISOString().slice(0,10),to=new Date(+now+4*86400000).toISOString().slice(0,10);
+  const window=kind==='urgent'?sql`claim_end BETWEEN ${from} AND ${to}`:undefined;
+  const ledgerOnly=kind==='urgent'&&channel==='telegram'?sql`NOT EXISTS(SELECT 1 FROM reset_events r WHERE r.offer_id=offers.id)`:undefined;
+  const candidates=await d.select().from(s.offers).where(and(eq(s.offers.reviewState,'approved'),canonicalOffers,window,ledgerOnly));
+  const platforms=await d.select({id:s.platforms.id,name:s.platforms.name}).from(s.platforms).where(and(eq(s.platforms.status,'approved'),
+    kind==='urgent'?sql`id IN (SELECT value FROM json_each(${JSON.stringify([...new Set(candidates.map(o=>o.platformId))])}))`:undefined));
+  const names=Object.fromEntries(platforms.map(p=>[p.id,p.name]));
+  const approvedPlatforms=new Set(platforms.map(p=>p.id));
+  const approved=candidates.filter(o=>approvedPlatforms.has(o.platformId));
+  // Include merged review routes even if the approved parent itself has no deadline.
+  const reviewRoots=kind==='urgent'&&channel==='telegram'?(await env.DB.prepare(`SELECT DISTINCT e.canonical_offer_id id FROM merge_task_sources m
+    JOIN review_tasks t ON t.id=m.canonical_task_id JOIN benefit_entities e ON e.id=t.entity_id
+    WHERE m.status='active' AND t.state IN ('open','checking','manual') AND e.state='active' AND e.canonical_offer_id IS NOT NULL`).all<{id:string}>()).results:[];
+  const inherited=await notificationInheritance(env.DB,[...approved,...reviewRoots].map(o=>o.id),channel);
   const inFlight = (await d.select({ payload: s.deliveries.payload, channel: s.deliveries.channel, status: s.deliveries.status }).from(s.deliveries).where(and(eq(s.deliveries.channel,channel),inArray(s.deliveries.status, ['pending', 'unknown']))));
   const blockedItems = new Set(inFlight.flatMap(delivery => Object.values((delivery.payload as {items?:Record<string,{id:string}[]>}).items ?? {}).flat().map(item=>item.id)));
   for(const id of inherited.blocked)blockedItems.add(id);
-  const identities=await noticeIdentities(env.DB,approved.map(o=>o.id)),identityEvents=await pendingIdentityNotices(env.DB,channel,approved.filter(o=>isClaimable(liveStatus(o,now))&&!blockedItems.has(o.id)).map(o=>o.id),[...inherited.sent.entries()].filter(([,stages])=>stages.has('new')||stages.has('urgent')).map(([id])=>id),[...inherited.sent.entries()].filter(([,stages])=>stages.has('changed')).map(([id])=>id));
-  const sent = await d.select().from(s.notifications).where(eq(s.notifications.channel, channel));
+  const identities=await noticeIdentities(env.DB,approved.map(o=>o.id)),identityEvents=kind==='urgent'?[]:await pendingIdentityNotices(env.DB,channel,approved.filter(o=>isClaimable(liveStatus(o,now))&&!blockedItems.has(o.id)).map(o=>o.id),[...inherited.sent.entries()].filter(([,stages])=>stages.has('new')||stages.has('urgent')).map(([id])=>id),[...inherited.sent.entries()].filter(([,stages])=>stages.has('changed')).map(([id])=>id));
+  const sent = await d.select().from(s.notifications).where(and(eq(s.notifications.channel, channel),kind==='urgent'?sql`offer_id IN (SELECT value FROM json_each(${JSON.stringify(approved.map(o=>o.id))}))`:undefined));
   const has = (id: string, stage: string) => sent.find(n => n.offerId === id && n.stage === stage)??(inherited.sent.get(id)?.has(stage)?{sentAt:null,messageId:null}:undefined);
   const out: Record<string, (ReturnType<typeof view> & { score?: number })[]> = { new: [], changed: [], ending: [], ended: [], urgent: [], standing: [], rising: [], lastcall: [] };
   let marks: NoticeMark[] = [];
-  const revs = approved.length ? await d.select().from(s.offerRevisions).where(and(inArray(s.offerRevisions.offerId, d.select({ id: s.offers.id }).from(s.offers).where(eq(s.offers.reviewState, 'approved'))), eq(s.offerRevisions.author, 'pipeline'))) : [];
+  const revs = kind==='digest' && approved.length ? await d.select().from(s.offerRevisions).where(and(inArray(s.offerRevisions.offerId, d.select({ id: s.offers.id }).from(s.offers).where(eq(s.offers.reviewState, 'approved'))), eq(s.offerRevisions.author, 'pipeline'))) : [];
   for (const o of approved) {
     const st = liveStatus(o, now), v = view(o, names[o.platformId] ?? o.platformId, now), end = claimEndAt(o);
     if (kind === 'urgent') {
       // 快速上架的权益等次日飞书日报，不走即时推送
-      if (st === 'ending' && end && end > now && end.getTime() - now.getTime() <= 48 * 3600_000 && !has(o.id, 'urgent') && !has(o.id, 'new') && !fastTrackHeld(o.fastTrackedAt, now)) { out.urgent.push(v); marks.push({ offerId: o.id, stage: 'urgent' }); }
+      if (st === 'ending' && end && end > now && end.getTime() - now.getTime() <= (channel==='telegram'?72:48) * 3600_000 && !has(o.id, 'urgent') && !has(o.id, 'new') && !fastTrackHeld(o.fastTrackedAt, now)) { out.urgent.push(v); marks.push({ offerId: o.id, stage: 'urgent' }); }
       continue;
     }
     if(identities.has(o.id)&&channel==='telegram'){
@@ -768,8 +782,8 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
       ...[...rising, ...lastcall].filter(x => x.st === 'ending' && !has(x.o.id, 'ending')).map(x => ({ offerId: x.o.id, stage: 'ending' as const })),
     ].filter(mark => !blocked.has(key(mark)));
   }
-  const pendingOffers = (await d.select({ n: sql<number>`count(*)` }).from(s.offers).where(and(eq(s.offers.reviewState, 'pending'),sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offers.id)`)))[0].n;
-  const pendingProposals = (await d.select({ diff: s.offerProposals.diff }).from(s.offerProposals).where(sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offer_proposals.offer_id)`))
+  const pendingOffers = kind==='urgent'?0:(await d.select({ n: sql<number>`count(*)` }).from(s.offers).where(and(eq(s.offers.reviewState, 'pending'),sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offers.id)`)))[0].n;
+  const pendingProposals = kind==='urgent'?0:(await d.select({ diff: s.offerProposals.diff }).from(s.offerProposals).where(sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offer_proposals.offer_id)`))
     .filter(proposal => proposal.diff.some(change => isReviewField(change.field))).length;
   let pendingCount = pendingOffers + pendingProposals;
   let needsVerificationCount = 0; // 自动核验故障由健康监控处理，不要求管理员每天确认。
@@ -779,7 +793,7 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   if (kind === 'digest' && channel === 'telegram') {
     const tokyoDay = (date: Date) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
     const sentToday = (await d.select({ payload: s.deliveries.payload, createdAt: s.deliveries.createdAt }).from(s.deliveries)
-      .where(and(eq(s.deliveries.kind, 'digest'), eq(s.deliveries.channel, 'telegram'), eq(s.deliveries.status, 'sent')))
+      .where(and(eq(s.deliveries.kind, 'digest'), eq(s.deliveries.channel, 'telegram'), inArray(s.deliveries.status, ['sent','pending','unknown'])))
       .orderBy(desc(s.deliveries.createdAt)).limit(40)).filter(delivery => tokyoDay(new Date(delivery.createdAt)) === tokyoDay(now));
     const summaries = sentToday.map(delivery => delivery.payload as { pendingCount?: number; needsVerificationCount?: number; suggestAutoPublish?: string[] });
     if (pendingCount <= Math.max(0, ...summaries.map(summary => summary.pendingCount ?? 0))) pendingCount = 0;
@@ -790,9 +804,9 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const [lastCollect] = kind === 'digest' && channel === 'telegram'
     ? await d.select({ stats: s.runs.stats }).from(s.runs).where(eq(s.runs.kind, 'collect')).orderBy(desc(s.runs.startedAt)).limit(1) : [];
   const coverageDegraded = !!lastCollect?.stats?.coverageDegraded || (Array.isArray(lastCollect?.stats?.errors) && lastCollect.stats.errors.length > 0);
-  // D1 读取超过免费额度 70%：推给 Telegram（每小时检查，UTC 同一天只推一次）
+  // D1 读取超过免费额度 70%：推给 Telegram（日报检查，UTC 同一天只推一次）
   let d1Alert: { rowsRead: number; limit: number } | null = null;
-  if (channel === 'telegram') {
+  if (channel === 'telegram' && kind==='digest') {
     const u = await d1Usage(env);
     if (u.rowsRead != null && u.rowsRead > u.limits.rowsRead * 0.7) {
       const today = now.toISOString().slice(0, 10);
@@ -803,49 +817,51 @@ export async function buildNotice(env: Env, kind: NoticeKind, channel: NoticeCha
     }
   }
   // 审核提醒按对象身份去重，不能用“待审总数没增加”吞掉替换进来的新条目。
-  type ReviewAlert = { key: string; title: string; state: string; url: string; priority?: number;eventId?:string;taskId?:string;materialRevision?:number };
+  type ReviewAlert = { key: string; title: string; state: string; url: string; deadline?:string|null; priority?: number;eventId?:string;taskId?:string;materialRevision?:number };
   let reviewAlerts: ReviewAlert[] = [];
-  let leadBacklog = 0;
+  let leadBacklog = 0, reviewCount=0;
   if (channel === 'telegram') {
-    const receipts = await d.select({ payload: s.deliveries.payload }).from(s.deliveries)
-      .where(and(eq(s.deliveries.channel, 'telegram'), inArray(s.deliveries.status, ['sent', 'pending', 'unknown'])));
-    const announced = new Set(receipts.flatMap(r => ((r.payload as { reviewAlerts?: ReviewAlert[] }).reviewAlerts ?? []).map(a=>a.key)));
-    const awaiting = await d.select().from(s.offers).where(and(eq(s.offers.reviewState, 'pending'),sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offers.id)`)).orderBy(s.offers.discoveredAt);
+    const announced = new Set(inFlight.flatMap(r => ((r.payload as { reviewAlerts?: ReviewAlert[] }).reviewAlerts ?? []).map(a=>a.key)));
+    const awaiting = await d.select().from(s.offers).where(and(eq(s.offers.reviewState, 'pending'),window,sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offers.id)`)).orderBy(s.offers.discoveredAt);
     const reviewRank = (o: OfferRow) => {
       const end = claimEndAt(o);
-      if (end && end > now && end.getTime()-now.getTime() <= 48*3600_000) return 0;
+      if (end && end > now && end.getTime()-now.getTime() <= 72*3600_000) return 0;
       return leadPriority({id:0,origin:'aihot',title:o.title,raw:o.valueText}) <= 1 ? 1 : 2;
     };
     awaiting.sort((a,b)=>reviewRank(a)-reviewRank(b));
-    const proposals = await d.select().from(s.offerProposals).where(sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offer_proposals.offer_id)`);
+    const proposals = await d.select().from(s.offerProposals).where(and(kind==='urgent'?sql`json_extract(candidate,'$.claimEnd') BETWEEN ${from} AND ${to}`:undefined,
+      sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offer_proposals.offer_id)`));
     const unresolved = await d.select().from(s.leads).where(inArray(s.leads.status,['new','reviewing']));
     leadBacklog = unresolved.length;
+    const leadEnds=new Map((await env.DB.prepare("SELECT subject_id,deadline FROM screening_items WHERE subject_kind='lead' AND subject_id IN (SELECT value FROM json_each(?)) AND deadline IS NOT NULL").bind(JSON.stringify(unresolved.map(l=>String(l.id)))).all<{subject_id:string;deadline:string}>()).results.map(r=>[r.subject_id,r.deadline]));
     // Identity backlog (2026-10-16): warn on day one of a pile-up, not at 90 open cards. Once a day at most.
-    const identityBacklog = await env.DB.prepare("SELECT count(*) n, min(created_at) oldest FROM review_tasks WHERE state IN ('open','checking','manual')").first<{ n: number; oldest: string | null }>();
+    const identityBacklog = kind==='urgent'?null:await env.DB.prepare("SELECT count(*) n, min(created_at) oldest FROM review_tasks WHERE state IN ('open','checking','manual')").first<{ n: number; oldest: string | null }>();
     const oldestHours = identityBacklog?.oldest ? Math.floor((now.getTime() - Date.parse(identityBacklog.oldest)) / 3600_000) : 0;
     const backlogAlert: ReviewAlert[] = identityBacklog && (identityBacklog.n > IDENTITY_BACKLOG_MAX || oldestHours > IDENTITY_BACKLOG_MAX_HOURS)
       ? [{ key: `backlog:identity:${now.toISOString().slice(0, 10)}`, priority: 0, title: `🚨 查重积压：${identityBacklog.n} 张卡待处理，最久已等 ${oldestHours} 小时`, state: '积压提醒：先处理有截止日期的卡', url: 'https://ai-yangmao.com/#admin' }] : [];
     reviewAlerts = [
       ...backlogAlert,
       ...await identityReviewAlerts(env.DB,[...announced,...inherited.announcedReviewKeys]),
-      ...awaiting.map(o=>({ key: o.officialReview && (o.officialReview.status === 'matched' || (o.officialReview.status!=='checking'&&!o.officialReview.nextAttemptAt)) ? `offer:${o.id}:official:${o.officialReview.jobId}` : `offer:${o.id}`, priority: reviewRank(o), title: `[${shortCode(o.id)}] ${o.title}`, state: o.officialReview?.status==='unresolved'&&!o.officialReview.nextAttemptAt?'官方复核待人工核对':'待审', url: `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(o.id)}` })),
-      ...proposals.filter(p=>p.diff.some(x=>isReviewField(x.field))).map(p=>({ key: `proposal:${p.offerId}:${JSON.stringify(p.diff)}`, priority: 2, title: String(p.candidate.title ?? p.offerId), state: '条款更新待审', url: `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(p.offerId)}` })),
-      ...unresolved.filter(l=>!l.resolution?.identityTaskIds?.length&&(leadPriority(l)<=1||l.resolution?.status==='manual')).sort((a,b)=>leadPriority(a)-leadPriority(b)||b.id-a.id).map(l=>({ key: `lead:${l.id}:${l.resolution?.status==='manual'?'manual:'+l.resolution.jobId:l.status}`, priority: wechatHandoff(l) ? 0 : 1, title: `#${l.id} ${l.title ?? ''}`, state: wechatHandoff(l) ? '⚡ 公众号福利：点开一键快速上架' : l.status==='reviewing' ? (l.resolution?.status==='manual'?'线索待你判断':'线索正在自动复核') : '重要线索，尚未研判', url: 'https://ai-yangmao.com/#admin' })),
+      ...awaiting.map(o=>({ deadline:reviewDeadline(o), key: o.officialReview && (o.officialReview.status === 'matched' || (o.officialReview.status!=='checking'&&!o.officialReview.nextAttemptAt)) ? `offer:${o.id}:official:${o.officialReview.jobId}` : `offer:${o.id}`, priority: reviewRank(o), title: `[${shortCode(o.id)}] ${o.title}`, state: o.officialReview?.status==='unresolved'&&!o.officialReview.nextAttemptAt?'官方复核待人工核对':'待审', url: `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(o.id)}` })),
+      ...proposals.filter(p=>p.diff.some(x=>isReviewField(x.field))).map(p=>({ deadline:reviewDeadline(p.candidate), key: `proposal:${p.offerId}:${JSON.stringify(p.diff)}`, priority: 2, title: String(p.candidate.title ?? p.offerId), state: '条款更新待审', url: `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(p.offerId)}` })),
+      ...unresolved.filter(l=>!l.resolution?.identityTaskIds?.length&&(leadEnds.has(String(l.id))||leadPriority(l)<=1||l.resolution?.status==='manual')).sort((a,b)=>leadPriority(a)-leadPriority(b)||b.id-a.id).map(l=>({ deadline:leadEnds.get(String(l.id)), key: `lead:${l.id}:${l.resolution?.status==='manual'?'manual:'+l.resolution.jobId:l.status}`, priority: wechatHandoff(l) ? 0 : 1, title: `#${l.id} ${l.title ?? ''}`, state: wechatHandoff(l) ? '⚡ 公众号福利：点开一键快速上架' : l.status==='reviewing' ? (l.resolution?.status==='manual'?'线索待你判断':'线索正在自动复核') : '重要线索，尚未研判', url: 'https://ai-yangmao.com/#admin' })),
     ].filter(a=>!announced.has(a.key));
-    // 重要线索先提醒，余下待审分批发完；单条失败不堵住其他审核提醒。
-    reviewAlerts.sort((a,b)=>(a.priority ?? 2)-(b.priority ?? 2));
-    const alertPool = reviewAlerts;
-    const primary = reviewAlerts.slice(0,8);
-    const selected = new Set(primary.map(a=>a.key));
-    const backlog = reviewAlerts.filter(a=>!selected.has(a.key) && !a.key.startsWith('lead:')).slice(0,2);
-    reviewAlerts = [...primary,...backlog];
-    const chosen = new Set(reviewAlerts.map(a=>a.key));
-    reviewAlerts.push(...alertPool.filter(a=>!chosen.has(a.key)).slice(0,10-reviewAlerts.length));
+    const end=(a:ReviewAlert)=>a.deadline?Date.parse(a.deadline):Infinity;
+    if(kind==='urgent')reviewAlerts=reviewAlerts.filter(a=>end(a)>+now&&end(a)<=+now+72*3600_000);
+    const sentKeys=await env.DB.prepare('SELECT key FROM review_notice_keys WHERE key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(reviewAlerts.map(a=>a.key))).all<{key:string}>();
+    for(const row of sentKeys.results)announced.add(row.key);
+    reviewAlerts=reviewAlerts.filter(a=>!announced.has(a.key)).sort((a,b)=>end(a)-end(b)||(a.priority??2)-(b.priority??2));
+    reviewCount=reviewAlerts.length;
+    reviewAlerts=reviewAlerts.slice(0,10);
   }
+  const urgent=kind==='urgent'&&channel==='telegram';
+  const busy=inFlight.map(r=>r.payload as {resetAlerts?:{product:string;eventId:string}[];alarmAlerts?:{key:string}[]});
+  const resetAlerts=urgent?(await resetNotices(env,now)).filter(a=>!busy.some(b=>b.resetAlerts?.some(x=>x.product===a.product&&x.eventId===a.eventId))):[];
+  const alarmAlerts=urgent?(await healthReport(env,now,true)).alarmAlerts.filter(a=>!busy.some(b=>b.alarmAlerts?.some(x=>x.key===a.key))):[];
   marks=marks.map(mark=>{const e=identities.get(mark.offerId);return e?{...mark,...identityGuard(e),eventKey:mark.eventKey??`offer:${e.id}:${e.publication_revision}:${mark.stage}:${channel}`}:mark;});
   const itemIds=new Set(Object.values(out).flat().map(o=>o.id));const identityGuards=[...identities.values()].filter(e=>itemIds.has(e.canonical_offer_id)).map(identityGuard);
-  const empty = !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
-  return { kind, channel, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
+  const empty = !resetAlerts.length && !alarmAlerts.length && !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
+  return { kind, channel, resetAlerts, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
 }
 
 const wechatHandoff=(l:{resolution?:{status?:string;reason?:string}|null})=>l.resolution?.status==='manual'&&!!l.resolution.reason?.startsWith(WECHAT_FAST_TRACK_REASON);
@@ -864,7 +880,8 @@ export async function claimNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const content = JSON.stringify({ kind: notice.kind, channel: notice.channel,
     ...(frozen?{digestDay:(frozen as {digestDay?:string}).digestDay,digestRevision:(frozen as {digestRevision?:number}).digestRevision}:{}),
-    marks: notice.marks, reviewKeys: notice.reviewAlerts.map(a=>a.key),
+    resetKeys:notice.resetAlerts?.map(a=>[a.product,a.eventId,a.revision,a.deadline]),
+    alarmKeys:notice.alarmAlerts?.map(a=>[a.key,a.revision]),marks: notice.marks, reviewKeys: notice.reviewAlerts.map(a=>a.key),
     ...(!notice.marks.length && !notice.reviewAlerts.length ? { day, pendingCount: notice.pendingCount,
       suggestAutoPublish: notice.suggestAutoPublish, needsVerificationCount: notice.needsVerificationCount, coverageDegraded: notice.coverageDegraded } : {}) });
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
@@ -873,9 +890,19 @@ export async function claimNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const editionGuard=frozen?"(json_extract(?5,'$.digestRevision') IS NULL OR EXISTS(SELECT 1 FROM daily_digest WHERE id=1 AND day=json_extract(?5,'$.digestDay') AND json_extract(payload,'$.public.revision')=json_extract(?5,'$.digestRevision')))":'1';
   const created = await env.DB.prepare(`
     INSERT INTO deliveries(id,fingerprint,channel,kind,payload)
-    SELECT ?1,?2,?3,?4,?5 WHERE ${deliveryIdentityGuard} AND ${editionGuard} AND NOT EXISTS (
+    SELECT ?1,?2,?3,?4,?5 WHERE ${deliveryIdentityGuard} AND ${editionGuard}
+    AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.reviewAlerts') a JOIN review_notice_keys k ON k.key=a.value->>'key')
+    AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.resetAlerts') a WHERE NOT EXISTS(
+      SELECT 1 FROM reset_events r WHERE r.product=a.value->>'product' AND r.event_id=a.value->>'eventId'
+      AND r.notice_revision=a.value->>'revision' AND r.use_before IS (a.value->>'deadline')))
+    AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.alarmAlerts') a WHERE
+      coalesce((SELECT revision FROM notice_incidents WHERE key=a.value->>'key'),0)<>a.value->>'revision')
+    AND NOT EXISTS (
       SELECT 1 FROM deliveries prior WHERE prior.channel=?3 AND prior.status IN ('pending','unknown') AND (
-        EXISTS (SELECT 1 FROM json_tree(prior.payload,'$.items') old_item, json_tree(?5,'$.items') new_item
+        EXISTS (SELECT 1 FROM json_each(prior.payload,'$.resetAlerts') a,json_each(?5,'$.resetAlerts') b
+          WHERE a.value->>'product'=b.value->>'product' AND a.value->>'eventId'=b.value->>'eventId')
+        OR EXISTS (SELECT 1 FROM json_each(prior.payload,'$.alarmAlerts') a,json_each(?5,'$.alarmAlerts') b WHERE a.value->>'key'=b.value->>'key')
+        OR EXISTS (SELECT 1 FROM json_tree(prior.payload,'$.items') old_item, json_tree(?5,'$.items') new_item
           WHERE old_item.key='id' AND new_item.key='id' AND coalesce((SELECT root.canonical_offer_id FROM benefit_entities old JOIN benefit_entities root ON root.id=old.merged_into WHERE old.canonical_offer_id=old_item.value AND old.state='merged'),old_item.value)=new_item.value)
         OR EXISTS (SELECT 1 FROM json_each(prior.payload,'$.marks') old_mark,json_tree(?5,'$.items') new_item WHERE new_item.key='id' AND coalesce((SELECT root.canonical_offer_id FROM benefit_entities old JOIN benefit_entities root ON root.id=old.merged_into WHERE old.canonical_offer_id=json_extract(old_mark.value,'$.offerId') AND old.state='merged'),json_extract(old_mark.value,'$.offerId'))=new_item.value)
         OR EXISTS (SELECT 1 FROM json_each(prior.payload,'$.reviewAlerts') old_alert, json_each(?5,'$.reviewAlerts') new_alert
@@ -899,6 +926,15 @@ async function recordDeliveryResult(env:Env,delivery:typeof s.deliveries.$inferS
  const eligible=manual?"status IN ('pending','unknown')":"status='pending'";
  const gate=`EXISTS(SELECT 1 FROM deliveries WHERE id=? AND ${eligible})`,statements:D1PreparedStatement[]=[];
  if(status==='sent'){
+  if(notice.resetAlerts?.length)statements.push(env.DB.prepare(`UPDATE reset_events AS r SET
+    announced_notice_at=coalesce(announced_notice_at,?1),notified_deadline=a.value->>'deadline',
+    expiry_notice_at=CASE WHEN a.value->>'expiry' THEN ?1 END,notice_revision=notice_revision+1
+    FROM json_each(?2) a WHERE r.product=a.value->>'product' AND r.event_id=a.value->>'eventId' AND ${gate}`)
+    .bind(now,JSON.stringify(notice.resetAlerts),delivery.id));
+  if(notice.alarmAlerts?.length)statements.push(env.DB.prepare(`INSERT INTO notice_incidents(key,since,text_zh,sent_at,active,revision)
+    SELECT value->>'key',value->>'since',value->>'textZh',?1,value->>'active',(value->>'revision')+1 FROM json_each(?2) WHERE ${gate}
+    ON CONFLICT(key) DO UPDATE SET since=excluded.since,text_zh=excluded.text_zh,sent_at=excluded.sent_at,active=excluded.active,revision=excluded.revision`)
+    .bind(now,JSON.stringify(notice.alarmAlerts),delivery.id));
   // One statement for all marks: a digest can carry 100+ items and admin requests share a 50-statement budget
   // (2026-10-22: the 10-08 digest with 117 marks could never be confirmed — 500 「服务暂不可用」).
   const marks=(notice.marks??[]).map(m=>({offerId:m.offerId,stage:m.stage,messageId:m.messageId??null}));
@@ -910,18 +946,23 @@ async function recordDeliveryResult(env:Env,delivery:typeof s.deliveries.$inferS
  await env.DB.batch(statements);
 }
 /** Unknown delivery stays blocked until an explicit administrator resolution. */
-export async function ackDelivery(env: Env, id: string, status: 'sent' | 'unknown', error?: string): Promise<{ ok: boolean; code?: number; error?: string; alreadyAcknowledged?: boolean; status?: string }> {
+export async function ackDelivery(env: Env, id: string, status: 'sent' | 'unknown' | 'failed', error?: string): Promise<{ ok: boolean; code?: number; error?: string; alreadyAcknowledged?: boolean; status?: string }> {
  const [delivery]=await db(env).select().from(s.deliveries).where(eq(s.deliveries.id,id));
  if(!delivery)return {ok:false,code:404,error:'没有这次发送'};
  if(delivery.status==='sent')return {ok:true,alreadyAcknowledged:true};
  if(delivery.status==='unknown'&&status==='unknown')return {ok:true,alreadyAcknowledged:true,status:'unknown'};
  if(delivery.status!=='pending')return {ok:false,code:409,error:'结果不明或已释放的消息需要先人工核对'};
+ if(status==='failed'){
+  const released=await env.DB.prepare("UPDATE deliveries SET status='released',fingerprint=fingerprint||':released:'||id,error=?,updated_at=? WHERE id=? AND status='pending' RETURNING id")
+   .bind(error??null,new Date().toISOString(),id).first();
+  return released?{ok:true,status:'released'}:{ok:false,code:409,error:'发送状态已改变'};
+ }
  await recordDeliveryResult(env,delivery,status,error);
  const current=await env.DB.prepare('SELECT status FROM deliveries WHERE id=?').bind(id).first<{status:string}>();
  return current?.status===status?{ok:true,status}:{ok:false,code:409,error:'发送状态已改变'};
 }
 admin.post('/notify/:id/ack', async c => {
-  const body = z.object({ status: z.enum(['sent', 'unknown']), error: z.string().max(500).optional() }).safeParse(await c.req.json().catch(() => null));
+  const body = z.object({ status: z.enum(['sent', 'unknown','failed']), error: z.string().max(500).optional() }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: '发送结果不正确' }, 400);
   const r = await ackDelivery(c.env, c.req.param('id'), body.data.status, body.data.error);
   return r.ok ? c.json(r) : c.json({ error: r.error }, (r.code ?? 400) as 404 | 409);
@@ -976,22 +1017,25 @@ async function d1Usage(env: Env): Promise<{ configured: boolean; rowsRead?: numb
   } catch (e) { return { configured: true, limits: D1_LIMITS, error: String(e) }; }
 }
 
-admin.get('/health', async c => {
-  const d = db(c.env);
+async function healthReport(env:Env,now:Date,brief=false) {
+  const d = db(env);
   const [lastOk] = await d.select().from(s.runs).where(and(eq(s.runs.kind, 'collect'), eq(s.runs.ok, true))).orderBy(desc(s.runs.finishedAt)).limit(1);
   const [lastAttempt] = await d.select().from(s.runs).where(eq(s.runs.kind, 'collect')).orderBy(desc(s.runs.startedAt)).limit(1);
+  const staleBefore=new Date(+now-12*3600_000).toISOString();
   const allSources = await d.select({ id: s.sources.id, failStreak: s.sources.failStreak, lastError: s.sources.lastError, lastOkAt: s.sources.lastOkAt,
-    kind: s.sources.kind, url: s.sources.url, autoPublish: s.sources.autoPublish, cleanStreak: s.sources.cleanStreak, enabled: s.sources.enabled, createdAt: s.sources.createdAt }).from(s.sources);
-  const failing = allSources.filter(source => source.enabled && sourceUnhealthy(source)).map(source => ({ ...source, reason: sourceHealthReason(source) }));
-  const hours = lastOk?.finishedAt ? (Date.now() - Date.parse(lastOk.finishedAt)) / 3600_000 : null;
-  const today = new Date().toISOString().slice(0, 10);
-  const b = await c.env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN substr(started_at,1,10)=?1 THEN tokens END),0) AS t, COALESCE(SUM(CASE WHEN substr(started_at,1,7)=?2 THEN cost_cny END),0) AS c FROM runs").bind(today, today.slice(0, 7)).first<{ t: number; c: number }>();
+    kind: s.sources.kind, url: s.sources.url, autoPublish: s.sources.autoPublish, cleanStreak: s.sources.cleanStreak, enabled: s.sources.enabled, createdAt: s.sources.createdAt }).from(s.sources)
+    .where(brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
+      (enabled=1 AND last_ok_at IS NULL AND created_at<${staleBefore})`:undefined);
+  const failing = allSources.filter(source => source.enabled && sourceUnhealthy(source,+now)).map(source => ({ ...source, reason: sourceHealthReason(source,+now) }));
+  const hours = lastOk?.finishedAt ? (now.getTime() - Date.parse(lastOk.finishedAt)) / 3600_000 : null;
+  const today = now.toISOString().slice(0, 10);
+  const b = brief?null:await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN substr(started_at,1,10)=?1 THEN tokens END),0) AS t, COALESCE(SUM(CASE WHEN substr(started_at,1,7)=?2 THEN cost_cny END),0) AS c FROM runs WHERE started_at>=?2").bind(today, today.slice(0, 7)).first<{ t: number; c: number }>();
   const uncertainDeliveries = await d.select({ id: s.deliveries.id, kind: s.deliveries.kind, channel: s.deliveries.channel, status: s.deliveries.status, createdAt: s.deliveries.createdAt, error: s.deliveries.error })
     .from(s.deliveries).where(inArray(s.deliveries.status, ['unknown', 'pending']));
-  const needsVerification = (await d.select().from(s.offers).where(eq(s.offers.reviewState, 'approved')))
+  const needsVerification = brief?[]:(await d.select().from(s.offers).where(eq(s.offers.reviewState, 'approved')))
     .filter(offer => liveStatus(offer) === 'stale').map(offer => ({ id: offer.id, title: offer.title, evidenceUrl: offer.evidence.url }));
-  const dispatchFailures = (await c.env.DB.prepare("SELECT started_at AS at, stats FROM runs WHERE kind='collect' AND ok=0 AND started_at >= ?1 ORDER BY started_at DESC LIMIT 5")
-    .bind(new Date(Date.now() - 48 * 3600_000).toISOString()).all<{ at: string; stats: string }>()).results
+  const dispatchFailures = brief?[]:(await env.DB.prepare("SELECT started_at AS at, stats FROM runs WHERE kind='collect' AND ok=0 AND started_at >= ?1 ORDER BY started_at DESC LIMIT 5")
+    .bind(new Date(now.getTime() - 48 * 3600_000).toISOString()).all<{ at: string; stats: string }>()).results
     .map(r => ({ at: r.at, ...(JSON.parse(r.stats || '{}') as { stage?: string; error?: string }) })).filter(r => r.stage === 'dispatch');
   const [lastLeadRun] = await d.select().from(s.runs).where(eq(s.runs.kind,'sweep')).orderBy(desc(s.runs.startedAt)).limit(1);
   const backlog = await d.select().from(s.leads).where(inArray(s.leads.status,['new','reviewing']));
@@ -999,21 +1043,44 @@ admin.get('/health', async c => {
   const leadWorkflow = { rescueQueued:backlog.filter(l=>leadReviewDue(l)).length, rescueChecking:backlog.filter(l=>l.resolution?.status==='checking').length, rescueManual:backlog.filter(l=>l.resolution?.status==='manual').length, rescueRetrying:backlog.filter(l=>l.resolution?.status==='retry'&&!leadReviewDue(l)).length, new: backlog.filter(l=>l.status==='new').length, reviewing: backlog.filter(l=>l.status==='reviewing').length,
     important: important.length, oldestImportantNewAt: important.filter(l=>l.status==='new').map(l=>l.createdAt).sort()[0] ?? null, oldestAt: backlog.map(l=>l.createdAt).sort()[0] ?? null,
     lastRun: lastLeadRun ? { startedAt:lastLeadRun.startedAt,finishedAt:lastLeadRun.finishedAt,ok:lastLeadRun.ok,stats:lastLeadRun.stats } : null };
-  const officialReviewRows = await d.select().from(s.offers).where(inArray(s.offers.reviewState,['pending','approved']));
+  const officialReviewRows = await d.select().from(s.offers).where(brief?sql`id IN (
+    SELECT id FROM offers WHERE review_state='pending'
+    UNION SELECT offer_id FROM offer_proposals
+    UNION SELECT id FROM offers WHERE json_extract(official_review,'$.status')='checking'
+  ) AND review_state IN ('pending','approved')`:inArray(s.offers.reviewState,['pending','approved']));
   const officialProposals=new Map((await d.select().from(s.offerProposals)).map(p=>[p.offerId,p]));
   const officialReviewCounts = {checking:0,matched:0,unresolved:0,failed:0,waiting:0,retrying:0,exhausted:0,stalled:0};
   for(const row of officialReviewRows){
     const r=row.officialReview,p=officialProposals.get(row.id),target=p?proposalOffer(row,p.candidate):row;
     if(r)officialReviewCounts[r.status]++;
-    if(r?.status==='checking'&&Date.now()-Date.parse(r.checkedAt)>=20*60_000)officialReviewCounts.stalled++;
+    if(r?.status==='checking'&&now.getTime()-Date.parse(r.checkedAt)>=20*60_000)officialReviewCounts.stalled++;
     if((row.reviewState==='pending'||p)&&target.evidence.tier==='media'){
-      if(officialReviewDue(r,Date.now(),`${row.updatedAt}|${p?.updatedAt??''}`))officialReviewCounts.waiting++;
+      if(officialReviewDue(r,now.getTime(),`${row.updatedAt}|${p?.updatedAt??''}`))officialReviewCounts.waiting++;
       else if(r?.nextAttemptAt)officialReviewCounts.retrying++;
       else if(r&&r.status!=='checking')officialReviewCounts.exhausted++;
     }
   }
-  return c.json({ officialReviewCounts, leadWorkflow, tokensToday: b?.t ?? 0, tokenCap: Number(c.env.DAILY_TOKEN_CAP ?? 0), costMonthCny: b?.c ?? 0, coverageDegraded: !!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length > 0), lastCollectAttempt: lastAttempt ? {startedAt:lastAttempt.startedAt,ok:lastAttempt.ok,stats:lastAttempt.stats}:null, sources: allSources, lastSuccessfulCollect: lastOk?.finishedAt ?? null,
-    hoursSince: hours, collectStale: hours === null || hours > 8, failingSources: failing, uncertainDeliveries, needsVerification, dispatchFailures, d1Usage: await d1Usage(c.env) });
+  const degraded=!!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length>0);
+  const uncertain=uncertainDeliveries.filter(r=>r.status==='unknown'||+now-Date.parse(r.createdAt)>600000);
+  const legacy={
+    coverage:degraded?'最近采集覆盖不完整':'',
+    official:officialReviewCounts.stalled||officialReviewCounts.exhausted?`官方复核超时 ${officialReviewCounts.stalled}、耗尽 ${officialReviewCounts.exhausted}`:'',
+    leads:leadWorkflow.oldestImportantNewAt&&+now-Date.parse(leadWorkflow.oldestImportantNewAt)>7200000?'重要线索积压超过 2 小时':'',
+    sweep:lastLeadRun?.ok===false?'快速研判最近一次失败':'',
+    sources:failing.length?'失效信源：'+failing.slice(0,5).map(x=>x.id).join('、'):'',
+    delivery:uncertain.length?'需人工核对推送：'+uncertain.slice(0,5).map(x=>x.id).join('、'):'',
+  };
+  const incidents=await noticeAlarms(env.DB,now,lastOk?.finishedAt??null,legacy);
+  return { ...incidents, officialReviewCounts, leadWorkflow, tokensToday: b?.t ?? 0, tokenCap: Number(env.DAILY_TOKEN_CAP ?? 0), costMonthCny: b?.c ?? 0, coverageDegraded: !!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length > 0), lastCollectAttempt: lastAttempt ? {startedAt:lastAttempt.startedAt,ok:lastAttempt.ok,stats:lastAttempt.stats}:null, sources: allSources, lastSuccessfulCollect: lastOk?.finishedAt ?? null,
+    hoursSince: hours, collectStale: hours === null || hours > 8, failingSources: failing, uncertainDeliveries, needsVerification, dispatchFailures, d1Usage: brief?undefined:await d1Usage(env) };
+}
+admin.get('/health', async c => {
+ if(c.req.query('ping')==='1'){
+  await c.env.DB.prepare('SELECT key FROM notice_incidents LIMIT 1').first();
+  return c.json({ok:true});
+ }
+ const {alarmAlerts,...report}=await healthReport(c.env,new Date());
+ return c.json(report);
 });
 
 export const offerIsClaimable = (o: OfferRow) => isClaimable(liveStatus(o));

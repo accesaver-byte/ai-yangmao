@@ -51,3 +51,13 @@ it('A27/A31 forty expired publication events cannot starve a later claimable off
  for(let i=0;i<40;i++){const offer='old-'+i,e='e-'+i,v='v-'+i;f.sqlite.prepare(`INSERT INTO offers(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>k==='id'?offer:k==='end_kind'?'date':k==='claim_end'?'2020-01-01':original[k]));f.sqlite.prepare("INSERT INTO benefit_entities(id,platform_id,canonical_offer_id,publication_revision) VALUES(?,'vendor',?,1)").run(e,offer);f.sqlite.prepare("INSERT INTO benefit_versions(id,entity_id,terms_schema,terms_hash,facts_json,display_candidate_json,state) VALUES(?,?,'terms-v1',?,'{}','{}','approved')").run(v,e,v);f.sqlite.prepare('UPDATE benefit_entities SET current_approved_version_id=? WHERE id=?').run(v,e);f.sqlite.prepare("INSERT INTO identity_events(id,event_key,entity_id,version_id,kind,payload_json,created_at) VALUES(?,?,?,?,'new',?,'2020-01-01')").run('ev-'+i,'old:'+i,e,v,JSON.stringify({entityId:e,versionId:v,publicationRevision:1,decisionId:'d',channel:'telegram'}));}
  expect((await buildNotice(env(),'digest','telegram')).marks.some(m=>m.offerId===a.canonicalOfferId&&m.stage==='new')).toBe(true);
 });
+
+it('uses the identity task candidate without a version and routes undated work to digest',async()=>{
+ const a=await intake('a');
+ f.sqlite.exec("UPDATE review_tasks SET kind='identity', version_id=NULL");
+ expect((await buildNotice(env(),'urgent','telegram')).reviewAlerts).toHaveLength(0);
+ expect((await buildNotice(env(),'digest','telegram')).reviewAlerts.find(x=>x.taskId===a.taskId)?.title).toBe('Vendor｜注册 API 赠额');
+ f.sqlite.exec("UPDATE intake_candidates SET raw_candidate_json=json_set(raw_candidate_json,'$.candidate.claimEnd','2026-12-24','$.candidate.endKind','date')");
+ const n=await buildNotice(env(),'urgent','telegram',new Date('2026-12-22T12:00Z'));
+ expect(n.reviewAlerts.find(x=>x.taskId===a.taskId)?.title).toBe('Vendor｜注册 API 赠额｜截止 12/24');
+});

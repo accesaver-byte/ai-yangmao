@@ -1,3 +1,5 @@
+import {resetEventReports} from '../shared/reset-ledger';
+import {recordResets} from './reset-notices';
 import {aiHotResetRoutes} from './aihot-resets';
 import { sourceUnhealthy } from '../shared/source-health';
 import {readCollectionStatus} from './collection-status';
@@ -49,6 +51,7 @@ import { feishuAdmin, runScheduled } from './feishu';
 import { fastTrackReviewInput, advanceFastTrack, claimFastTrack, FastTrackError, fastTrackQueue, submitFastTrackResult } from './fast-track';
 
 export interface Env {
+  RESET_NOTICE_PRODUCTS?: string;
   DB: D1Database;
   AGENT_FORCE_SNAPSHOT?:boolean;
   AGENT_READ_KEY?:D1Database;
@@ -242,6 +245,17 @@ ingest.use('*', async (c, next) => {
 
 ingest.route('/', identityIngestRoutes);
 ingest.route('/aihot-resets',aiHotResetRoutes);
+ingest.post('/reset-events',async c=>{
+ // AIHOT 也提供精确到分钟的 ISO 时间；补零秒后仍由共享合同校验。
+ const body=await c.req.json().catch(()=>null);
+ if(Array.isArray(body?.events))for(const event of body.events)for(const field of ['announcedAt','useBefore']){
+  if(typeof event?.[field]==='string')event[field]=event[field].replace(/(T\d\d:\d\d)(Z|[+-]\d\d:\d\d)$/, '$1:00$2');
+ }
+ const parsed=resetEventReports.safeParse(body);
+ if(!parsed.success)return c.json({error:'重置事件格式不正确'},400);
+ await recordResets(c.env.DB,parsed.data.events);
+ return c.json({ok:true,count:parsed.data.events.length});
+});
 ingest.route('/screening', screeningIngestRoutes);
 ingest.route('/official-reviews', officialReviewRoutes);
 ingest.route('/lead-reviews', leadReviewRoutes);
