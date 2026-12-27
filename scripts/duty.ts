@@ -1,0 +1,70 @@
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { fetchPage } from '../pipeline/lib';
+import { dutyApi, DutyHttpError } from './duty/api';
+import { codexJudge, selftest, JudgeBreach, JudgeUnavailable } from './duty/judge';
+import { pageReader } from './duty/pages';
+import { runDuty, workQueue } from './duty/run';
+
+function client() {
+  const source = readFileSync(new URL('../.prod.secrets', import.meta.url), 'utf8');
+  const value = (key: string) => source.match(new RegExp('^' + key + '=([^#\\r\\n]*)', 'm'))?.[1].trim();
+  const token = value('DUTY_TOKEN');
+  if (!token || token.length < 32) throw new Error('token');
+  return dutyApi(process.env.API_BASE ?? value('API_BASE') ?? 'https://ai-yangmao.com', token);
+}
+async function main() {
+  const [command, ...args] = process.argv.slice(2);
+  if (command === 'selftest' && !args.length) {
+    await selftest();
+    console.log('selftest_ok');
+    return;
+  }
+  if (command === 'status' && !args.length) {
+    const api = client();
+    const counts: Record<string, number> = {};
+    for (const kind of ['offer', 'card', 'lead'] as const) counts[kind] = (await workQueue(api, kind)).length;
+    console.log(JSON.stringify(counts));
+    return;
+  }
+  if (command !== 'run') throw new Error('args');
+  const { values } = parseArgs({
+    args,
+    options: {
+      'max-calls': { type: 'string', default: '60' },
+      minutes: { type: 'string', default: '75' },
+      backfill: { type: 'string', default: '40' },
+    },
+  });
+  const opts = {
+    maxCalls: Number(values['max-calls']),
+    minutes: Number(values.minutes),
+    backfill: Number(values.backfill),
+  };
+  if (Object.values(opts).some((n) => !Number.isSafeInteger(n) || n < 0) || !opts.minutes || opts.minutes >= 90)
+    throw new Error('args');
+  const deadline = Date.now() + opts.minutes * 60000;
+  const read = pageReader((url, options) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('time_limit');
+    return fetchPage(url, { ...options, timeoutMs: Math.min(30000, remaining), tries: 1 });
+  });
+  const result = await runDuty({ api: client(), read, judge: codexJudge(), now: Date.now, log: console.log }, opts);
+  if (!result.ok) process.exitCode = 1;
+}
+main().catch((error) => {
+  const code =
+    error instanceof DutyHttpError
+      ? 'http_' + error.status
+      : error instanceof JudgeBreach
+        ? 'judge_breach'
+        : error instanceof JudgeUnavailable
+          ? 'judge_unavailable'
+          : error?.message === 'token'
+            ? 'missing_token'
+            : error?.message === 'args'
+              ? 'invalid_args'
+              : 'duty_failed';
+  console.error(code);
+  process.exitCode = 1;
+});

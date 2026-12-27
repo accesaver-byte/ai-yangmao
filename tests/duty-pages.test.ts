@@ -1,0 +1,53 @@
+import {expect,it,vi} from 'vitest';
+import {pageReader,pageState,pageForModel} from '../scripts/duty/pages';
+import {dutyApi} from '../scripts/duty/api';
+
+const text='free credits '.repeat(30);
+const page=(url:string)=>({text,via:'direct' as const,originalUrl:url,finalUrl:url,fetchedUrl:url,sourceVerified:true});
+it('uses stored passages only after a readable baseline',async()=>{
+ const p=await pageReader(async url=>page(url))('https://example.org');
+ expect(pageState(p,null,['free'])).toBe('no_baseline');
+ expect(pageState(p,['free credits','credits'],[])).toBe('same');
+ expect(pageState(p,['free credits','forever'],[])).toBe('changed');
+ expect(pageState({url:'',error:'failed'},[],[])).toBe('unreadable');
+ for(const body of ['short','Sign in to continue '+text,'403 Forbidden '+text,'Verify you are human '+text,'请先登录'+text]){
+  expect(pageState({...p,text:body} as typeof p,['free'],[])).toBe('unreadable');
+ }
+});
+it('shares downloads and bounds concurrency by hostname and globally',async()=>{
+ const active=new Set<string>();let peak=0,collision=false;
+ const fetcher=vi.fn(async(url:string)=>{
+  const host=new URL(url).hostname;
+  if(active.has(host))collision=true;
+  active.add(host);peak=Math.max(peak,active.size);
+  await new Promise(resolve=>setTimeout(resolve,5));active.delete(host);return page(url);
+ });
+ const read=pageReader(fetcher,{total:2});
+ await Promise.all(['a.org','a.org','a.org/b','b.org','c.org'].map(x=>read('https://'+x)));
+ expect(fetcher).toHaveBeenCalledTimes(4);expect(peak).toBe(2);expect(collision).toBe(false);
+});
+it('keeps context around distant passages',()=>{
+ const pad='x'.repeat(16000);
+ const result=pageForModel(pad+'first'+pad+'last'+pad,['first','last']);
+ expect(result.length).toBeLessThanOrEqual(14000);
+ for(const word of ['first','last'])expect(result).toContain('x'.repeat(600)+word+'x'.repeat(600));
+});
+it('retries only network failures on GET and never follows redirects',async()=>{
+ const request=vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValueOnce(Response.json({ok:true}))
+ .mockRejectedValueOnce(new Error()).mockResolvedValueOnce(new Response(null,{status:409}));
+ vi.stubGlobal('fetch',request);
+ try{
+  const api=dutyApi('https://example.org','a'.repeat(32));
+  await expect(api('/vendors')).resolves.toEqual({ok:true});
+  expect(request.mock.calls[0][1].redirect).toBe('error');
+  await expect(api('/runs',{})).rejects.toThrow();
+  await expect(api('/vendors')).rejects.toThrow('409');
+  expect(request).toHaveBeenCalledTimes(4);
+ }finally{vi.unstubAllGlobals();}
+});
+it('does not mistake navigation on long pages for a wall',async()=>{
+ for(const [label,length] of [['Log In',13411],['Page Not Found',33149],['403 Forbidden',3000]] as const){
+  const p=await pageReader(async url=>({...page(url),text:(label+'\n').padEnd(length,'x')}))('https://example.org');
+  expect(pageState(p,['old passage'],[])).toBe('changed');
+ }
+});
