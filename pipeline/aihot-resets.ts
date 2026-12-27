@@ -61,13 +61,14 @@ export async function publishAiHotResets(source:Source,leads:AiHotLead[],options
    const input:AiHotResetInput={...await load(lead.url),capturedAt:new Date().toISOString(),...(data?{aihotEvent:data}:{}),...product};
    const others=data?.posts.filter(post=>post.url!==lead.url&&profile.handles.includes(officialStatusKey(post.url)?.split('/')[1]??''))??[];
    if(profile.product==='claude'&&data?.type==='reset_credit'&&p?.redeemBefore){
-    if(p.termsUrl&&/^https:\/\/(?:[\w-]+\.)*(?:claude|anthropic)\.com\//i.test(p.termsUrl)){
-     try{const {sourceText,sourceFetch}=await load(p.termsUrl);if(!sourceFetch.truncated)input.terms={sourceText,sourceFetch};}
-     catch{options.log('Claude 官方条款未读到',p.termsUrl);}
-    }
     for(const other of others){
      if(!useByDays(other.fullOriginalText||other.originalText||'',data.createdAt.slice(0,10)).length)continue;
      (input.supportingPosts??=[]).push(await load(other.url));
+    }
+    const hasPostDate=[input,...input.supportingPosts??[]].some(post=>useByDays(post.sourceText,data.createdAt.slice(0,10)).length>0);
+    if(!hasPostDate&&p.termsUrl&&/^https:\/\/(?:[\w-]+\.)*(?:claude|anthropic)\.com\//i.test(p.termsUrl)){
+     try{const {sourceText,sourceFetch}=await load(p.termsUrl);if(!sourceFetch.truncated)input.terms={sourceText,sourceFetch};}
+     catch{options.log('Claude 官方条款未读到',p.termsUrl);}
     }
    }
    try{

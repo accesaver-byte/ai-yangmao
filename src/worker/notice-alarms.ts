@@ -20,8 +20,9 @@ export async function noticeAlarms(env:Env,now:Date){
  FROM reset_monitor_start m LEFT JOIN reset_heartbeats h USING(product)
  WHERE m.product IN (SELECT value FROM json_each(?1)) AND coalesce(h.ok_at,m.checked_at)<?2
  UNION ALL SELECT product,announced_at,coalesce(reason,'事件上架失败')||' ('||event_id||')',2
- FROM reset_events WHERE lane='failed' AND announced_at<=?3 ORDER BY since`)
- .bind(selected,new Date(+now-3*hour).toISOString(),cut).all<{product:keyof typeof products;since:string;reason:string;hours:number}>();
+ FROM reset_events WHERE lane='failed' AND announced_at<=?3 AND last_seen_at BETWEEN ?4 AND ?5
+ AND product IN (SELECT value FROM json_each(?1)) ORDER BY since`)
+ .bind(selected,new Date(+now-3*hour).toISOString(),cut,day,iso).all<{product:keyof typeof products;since:string;reason:string;hours:number}>();
  if(failed.results.length){
   const reasons=new Map<string,string>();
   for(const r of failed.results)if(!reasons.has(r.product+':'+r.hours))reasons.set(r.product+':'+r.hours,products[r.product]+' '+r.reason.slice(0,120));

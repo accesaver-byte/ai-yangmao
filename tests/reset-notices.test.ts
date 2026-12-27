@@ -49,7 +49,7 @@ it('alarms start, repeat after 24h, then recover once',async()=>{
  await ingest({...event,lane:'failed'});at(22,10);
  const first=await claim();expect(first.alarmAlerts.some(x=>x.key==='reset_lane')).toBe(true);
  await ackDelivery(env(),first.deliveryId!,'sent');
- at(23,9);expect((await preview()).alarmAlerts.some(x=>x.key==='reset_lane')).toBe(false);
+ at(23,9);await ingest({...event,lane:'failed'});expect((await preview()).alarmAlerts.some(x=>x.key==='reset_lane')).toBe(false);
  at(23,10);const repeat=await claim();expect(repeat.alarmAlerts.some(x=>x.key==='reset_lane')).toBe(true);
  await ackDelivery(env(),repeat.deliveryId!,'sent');await ingest(event);
  const recovery=await claim();expect(recovery.alarmAlerts.find(x=>x.key==='reset_lane')?.textZh).toContain('已恢复');
@@ -163,4 +163,55 @@ it('rejects reset on Feishu and preserves every mark beyond the digest display c
  expect(n.marks).toHaveLength(12);
  await ackDelivery(env(),n.deliveryId!,'sent');
  expect(f.sqlite.prepare('SELECT count(*) n FROM notifications').get()?.n).toBe(12);
+});
+it('recovers once when a failed event drops out of reports for 25 hours despite healthy heartbeats',async()=>{
+ const selected={...env(),RESET_NOTICE_PRODUCTS:'claude'};
+ const urgent=()=>claimNotice(selected,'urgent','telegram');
+ await ingest({...event,lane:'failed'});at(22,10);
+ const first=await urgent();
+ expect(first.alarmAlerts.find(a=>a.key==='reset_lane')?.active).toBe(1);
+ await ackDelivery(env(),first.deliveryId!,'sent');
+ at(23,9);await ingest(); // Refresh the heartbeat only. The failed event was last seen yesterday at 08:00.
+ const recovery=await urgent();
+ expect(recovery.alarmAlerts.filter(a=>a.key==='reset_lane')).toEqual([expect.objectContaining({active:0,textZh:expect.stringContaining('已恢复')})]);
+ await ackDelivery(env(),recovery.deliveryId!,'sent');
+ expect((await urgent()).alarmAlerts.filter(a=>a.key==='reset_lane')).toEqual([]);
+});
+it('ignores recently failed events outside the selected products',async()=>{
+ await ingest({...event,product:'grok',lane:'failed'});at(22,10);
+ const n=await buildNotice({...env(),RESET_NOTICE_PRODUCTS:'claude'},'urgent','telegram');
+ expect(n.alarmAlerts.filter(a=>a.key==='reset_lane')).toEqual([]);
+});
+
+const post='https://x.com/ClaudeDevs/status/2119868704544711108';
+const march={...event,eventId:'banked-2119868704544711108-1-1',officialUrl:post,useBefore:'2027-03-09T15:59+08:00'};
+const november={...march,eventId:'banked-2119868704544711108-2-1',useBefore:'2026-11-17T15:59+08:00'};
+function listing(id:string,end:string|null,platform='anthropic',state='approved',url='https://twitter.com/claudedevs/status/2119868704544711108?s=20'){
+ f.sqlite.exec("INSERT OR IGNORE INTO platforms(id,name,type,status,site) VALUES('anthropic','Anthropic','lab','approved','https://claude.com')");
+ f.sqlite.prepare(`INSERT INTO offers(id,platform_id,title,type,modalities,claim_method,requirements,audience,value_text,end_kind,claim_end,evidence,steps,review_state)
+ VALUES(?,?,?,'perk','["text"]','auto','["net"]','all','重置','date',?,?,'[]',?)`).run(id,platform,id,end,JSON.stringify({url}),state);
+}
+const stored=()=>f.sqlite.prepare('SELECT lane,offer_id,reason FROM reset_events ORDER BY event_id').all();
+it('links only the matching Pacific deadline on an approved same-platform post',async()=>{
+ listing('manual','2027-03-08');listing('wrong','2026-11-16','vendor');listing('draft','2026-11-16','anthropic','pending');
+ listing('other','2026-11-16','anthropic','approved',post+'0');
+ await ingest(march,november);
+ expect(stored()).toEqual([{lane:'published',offer_id:'manual',reason:null},{lane:'held',offer_id:null,reason:'待确认'}]);
+ expect((await preview()).resetAlerts[0].line).toContain('已上架 https://ai-yangmao.com/#offer-manual');
+});
+it('uses dates to disambiguate listings and leaves missing or unmatched dates alone',async()=>{
+ listing('march','2027-03-08');listing('nov','2026-11-16');
+ await ingest({...march,lane:'failed'},november,{...march,eventId:'missing',useBefore:null},{...march,eventId:'unmatched',useBefore:event.useBefore});
+ expect(stored().map(r=>r.offer_id)).toEqual(['march','nov',null,null]);
+});
+it('allows a sole listing with one missing date, without changing older batches or published rows',async()=>{
+ await ingest(november);
+ listing('manual',null);
+ await ingest(march,{...march,eventId:'existing',lane:'published',offerId:'existing'});
+ expect(stored().map(r=>r.offer_id)).toEqual(['manual',null,'existing']);
+});
+it('skips the offer lookup for fully published batches',async()=>{
+ const queries:string[]=[];f.inject(sql=>queries.push(sql));
+ await ingest({...march,lane:'published',offerId:'listed'});
+ expect(queries.some(q=>/\boffers\b/i.test(q))).toBe(false);
 });

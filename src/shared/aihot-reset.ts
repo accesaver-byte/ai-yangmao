@@ -42,7 +42,7 @@ const page=z.object({sourceText:z.string().min(1).max(250000),sourceFetch:source
 const post=page.extend({url:z.url(),sourceText:z.string().min(1).max(20000)});
 export const aiHotResetInput=post.extend({leadUrl:z.url().optional(),terms:page.optional(),supportingPosts:z.array(post).max(29).optional(),capturedAt:z.iso.datetime({offset:true}),aihotEvent:aiHotEventSchema.optional(),product:z.enum(['codex','antigravity','claude','grok']).optional()}).strict();
 export type AiHotResetInput=z.infer<typeof aiHotResetInput>;
-const day=(date:Date)=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
+export const resetPacificDay=(date:Date)=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
 // X 的 syndication 接口返回 HTML 实体（Day 23：「iCloud Main &amp; Calendar」），AIHOT 记录的是解码后的「&」；比较前先解码，否则实体里的字母会让原文比对失败。
 const entities:Record<string,string>={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
 const decodeEntities=(text:string)=>text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,(m,e:string)=>e[0]==='#'?String.fromCodePoint(parseInt(e[1]==='x'||e[1]==='X'?e.slice(2):e.slice(1),e[1]==='x'||e[1]==='X'?16:10)):entities[e.toLowerCase()]??m);
@@ -92,7 +92,7 @@ function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHot
  // Announced but not yet confirmed, with a landing deadline: coming soon until it lands (2026-10-23).
  const landsBy=event.status==='announced'&&!event.confirmedAt&&s?.precision==='deadline'&&s.through?new Date(Date.parse(s.through)).toISOString():undefined;
  const scope=event.scope?.trim();
- return {banked,number,eventDay:day(new Date(at)),...(landsBy?{landsBy}:{}),...(scope?{scope}:{})};
+ return {banked,number,eventDay:resetPacificDay(new Date(at)),...(landsBy?{landsBy}:{}),...(scope?{scope}:{})};
 }
 /** Older candidates carry no AIHOT event; their English post is read as before. */
 function readStaffText(body:string,timestamp:number):ResetReading {
@@ -111,7 +111,7 @@ function readStaffText(body:string,timestamp:number):ResetReading {
  const schedule=body.replace(/\bsee you(?: again)? tomorrow\b/gi,'');
  const tomorrow=/(?:reset|land(?:ing)?|arriv(?:e|ing)|be there|available)[^.!?\n]{0,60}\btomorrow\b|\btomorrow\b[^.!?\n]{0,60}(?:reset|land(?:ing)?|arriv(?:e|ing))/i.test(schedule);
  const date=new Date(timestamp);if(tomorrow)date.setUTCDate(date.getUTCDate()+1);
- return {banked,number:numbered?.[1]??null,eventDay:day(date)};
+ return {banked,number:numbered?.[1]??null,eventDay:resetPacificDay(date)};
 }
 const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
 /** "Use it anytime before December 10 at 2:00PM PT" → the last day a banked reset can be used, on or after the issue day. */
@@ -161,9 +161,9 @@ export function readAiHotReset(input:AiHotResetInput):{offer:OfferIn;scope?:stri
   const dates=useByDays(body,eventDay);
   if(deadline){
    for(const other of input.supportingPosts??[])dates.push(...useByDays(readPost(other,profile,input.aihotEvent).body,eventDay));
-   const terms=input.terms?.sourceText??'';
+   const terms=dates.length?'':input.terms?.sourceText??'';
    dates.push(...useByDays(terms,eventDay));
-   useBy=day(new Date(deadline));
+   useBy=resetPacificDay(new Date(deadline));
    if(useBy<eventDay||dates.some(d=>d!==useBy))throw new AiHotResetReviewRequired('Claude 重置卡使用期限冲突，保留常规审核');
    if(!/\bresets?\b/i.test(body)){
     const excerpt=terms.match(/[^.!?\n]*\bresets?\b[^.!?\n]*[.!?]?/i)?.[0].trim();
