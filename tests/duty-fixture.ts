@@ -31,7 +31,7 @@ export function fixture() {
       id,
       await f.observation(id, text),
       text,
-      state === 'identity' ? unknownIdentityTerms() : auditTerms(id),
+      state === 'identity' ? unknownIdentityTerms() : { ...auditTerms(id), benefitPools: [] },
       { id: 'vendor-' + id, ...patch },
     );
     const r = await service.resolveCandidate(c.candidateId, id);
@@ -48,4 +48,67 @@ export function fixture() {
     return r;
   }
   return { ...f, call, seed, service };
+}
+import { ASPECTS } from '../src/shared/duty';
+import { sha256 } from '../src/shared/identity/normalize';
+export const url = 'https://vendor.example/rewards',
+  quote = 'Campaign grants 10 USD, model-v1 Alpha Beta Gamma Delta Claude Haiku MiniMax-M2.5 for new accounts.';
+export async function request(f: ReturnType<typeof fixture>, kind = 'card', patch: any = {}, address = url) {
+  const item = (await f.call('work?kind=' + kind)).body.items[0];
+  const aspects = Object.fromEntries(ASPECTS.map((k) => [k, { state: 'same', now: null, quote: null }]));
+  const answer = {
+    ref: item.ref,
+    verdict: 'park',
+    entryId: null,
+    aspects,
+    fields: null,
+    membership: null,
+    officialUrl: address,
+    snippets: [quote, 'fabricated text'],
+    differs: [],
+    rejectCategory: null,
+    reason: '核实官方条款',
+    ...patch,
+  };
+  return {
+    runId: 'run',
+    item: { ref: item.ref, revision: item.revision },
+    answer,
+    pages: [
+      {
+        sourceText: quote,
+        sourceFetch: {
+          originalUrl: address,
+          finalUrl: address,
+          fetchedUrl: address,
+          method: 'direct',
+          sourceVerified: true,
+          truncated: false,
+          contentHash: await sha256(quote),
+        },
+      },
+    ],
+  };
+}
+export async function submit(f: ReturnType<typeof fixture>, input: unknown) {
+  for (let i = 0; i < 3; i++) {
+    const r = await f.call('decisions', input);
+    if (!r.body.more) return r.body;
+  }
+  throw Error('too many rounds');
+}
+export const models = ['model-v1', 'Alpha', 'Beta', 'Gamma', 'Delta', 'Claude Haiku', 'MiniMax-M2.5'];
+export async function kiro(f: ReturnType<typeof fixture>, kind = 'card') {
+  const old = await f.seed('live', 'live', { models: models.slice(0, 5) });
+  if (kind === 'card') await f.seed('candidate', 'identity', { models });
+  const r = await request(f, kind, { entryId: old.canonicalOfferId, verdict: 'update' });
+  r.answer.aspects.models = { state: 'changed', now: '7', quote };
+  r.answer.fields = Object.fromEntries(
+    Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [k, k === 'models' ? models : null]),
+  );
+  return r;
+}
+export async function listing(f: ReturnType<typeof fixture>) {
+  await f.seed('draft', 'initial');
+  return request(f, 'card', { verdict: 'new', fields: (await f.call('work?kind=card')).body.items[0].terms });
 }

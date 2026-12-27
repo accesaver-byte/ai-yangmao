@@ -99,7 +99,9 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
       `select t.id,t.revision,t.kind,t.entity_id entity,e.canonical_offer_id offer,c.id candidate,c.raw_candidate_json raw,v.display_candidate_json display,json_extract(o.trust_json,'$.sourceId') source,o.final_url url
  from review_tasks t left join benefit_entities e on e.id=t.entity_id left join benefit_versions v on v.id=t.version_id
  left join task_candidates tc on tc.task_id=t.id left join intake_candidates c on c.id=tc.candidate_id left join source_observations o on o.id=c.observation_id
- where t.kind in ('identity','initial','evidence_reopen') and t.state in ('open','manual') and (? is null or t.id=?) order by t.id,c.id`,
+ where not exists(select 1 from task_candidates old join review_decisions r on r.candidate_id=old.candidate_id where old.task_id=t.id and r.actor='policy:duty-v1' and exists(select 1 from review_decisions n where n.supersedes_id=r.id))
+ and not exists(select 1 from task_candidates orig join task_candidates reopened on reopened.candidate_id=orig.candidate_id join duty_decisions d on d.ref='card:'||orig.task_id where reopened.task_id=t.id and d.state='undone')
+ and t.kind in ('identity','initial','evidence_reopen') and t.state in ('open','manual') and (? is null or t.id=?) order by t.id,c.id`,
     )
     .bind(id ?? null, id ?? null)
     .all<Card>();
@@ -219,7 +221,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
 export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string) {
   const excluded = await db
     .prepare(
-      `select ref,revision,state,count(*) n,max(created_at) last from duty_decisions where state in ('waiting','asked','parked') and (? is null or ref=?) group by ref,revision,state`,
+      `select ref,revision,state,count(*) n,max(created_at) last from duty_decisions where ((state='undone' and ref not like 'offer:%') or state='parked' or (state in ('waiting','asked') and (task_id is null or exists(select 1 from review_tasks t where t.id=duty_decisions.task_id and t.state in ('open','manual','checking'))))) and not (coalesce(json_extract(detail_json,'$.step'),'')='close' or json_extract(detail_json,'$.problems[0]') is 'source_changed') and (? is null or ref=?) group by ref,revision,state`,
     )
     .bind(ref ?? null, ref ?? null)
     .all<{ ref: string; revision: string; state: string; n: number; last: string }>();

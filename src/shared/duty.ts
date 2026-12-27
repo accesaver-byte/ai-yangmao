@@ -125,7 +125,7 @@ export function answerJsonSchema(): object {
   const { $schema, ...schema } = z.toJSONSchema(z.strictObject({ answers: z.array(dutyAnswer) }));
   return schema;
 }
-function page(url: string | null) {
+export function page(url: string | null) {
   if (!url) return null;
   try {
     const u = new URL(url);
@@ -264,6 +264,7 @@ export function checkAnswer({
   pages: DutyPage[];
   today: string;
 }): string[] {
+  if (a.verdict === 'park') return [];
   const errors: string[] = [],
     entry = entries.find((e) => e.id === a.entryId && e.status !== 'rejected'),
     fresh = a.verdict === 'new',

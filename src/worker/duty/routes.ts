@@ -95,3 +95,8 @@ duty.post('/runs/:id/finish', async (c) => {
     .run();
   return r.meta.changes ? c.json({ ok: true }) : c.json({ error: 'missing' }, 409);
 });
+import { decide, submission } from './decide';
+duty.post('/decisions', async (c) => {
+  const input = submission.safeParse(await c.req.json());
+  return c.json(input.success ? await decide(c.env.DB, input.data) : { state: 'refused', problems: ['invalid_answer'] });
+});
