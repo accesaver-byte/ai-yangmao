@@ -53,13 +53,18 @@ export async function sendViaBot(config: BotConfig, text: string, fetchImpl: typ
   return { status: 'sent', via: 'bot' };
 }
 
-export function sendViaHermes(text: string): SendResult {
-  const sent = spawnSync('hermes', ['send', '--to', 'telegram', '--quiet', '--file', '-'], { input: text, encoding: 'utf8', timeout: 30000 });
+export function sendViaHermes(text: string, target = 'telegram'): SendResult {
+  const sent = spawnSync('hermes', ['send', '--to', target, '--quiet', '--file', '-'], { input: text, encoding: 'utf8', timeout: 30000 });
   if (sent.error || sent.status !== 0) return { status: 'unknown', via: 'hermes', error: String(sent.error?.message ?? sent.stderr ?? `Hermes exit ${sent.status}`).slice(0, 500) };
   return { status: 'sent', via: 'hermes' };
 }
 
 export async function sendTelegram(env: Record<string, string | undefined>, text: string): Promise<SendResult> {
+  const channel = process.env.YM_HERMES_DISCORD_CHANNEL;
+  if (channel) {
+    if (!/^\d{17,20}$/.test(channel)) return { status: 'failed', via: 'hermes', error: 'Invalid Discord channel ID' };
+    return sendViaHermes(text, 'discord:' + channel);
+  }
   const config = botConfig(env);
   return config ? sendViaBot(config, text) : sendViaHermes(text);
 }

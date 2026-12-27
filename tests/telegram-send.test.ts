@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest';
-import { botConfig, chunks, sendViaBot } from '../scripts/telegram-send';
+import { expect, it, vi } from 'vitest';
+import { botConfig, chunks, sendTelegram, sendViaBot } from '../scripts/telegram-send';
 
 // 2026-11-26（管理员）：仓库通知改用独立机器人，与 Hermes 对话分开；台账语义不变。
 const config = { token: '123:abc', chatId: '-1001' };
@@ -35,4 +35,14 @@ it('a rejected first part is a definite failure; anything after a delivered part
   let n = 0;
   const partial = (async () => (n++ === 0 ? reply({ ok: true }) : reply({ ok: false, description: 'Too Many Requests' }, 429))) as typeof fetch;
   expect((await sendViaBot(config, 'z'.repeat(5000), partial)).status).toBe('unknown');
+});
+
+it('a malformed Discord channel fails without falling back to Telegram', async () => {
+  const fetchSpy = vi.fn();
+  vi.stubGlobal('fetch', fetchSpy);
+  vi.stubEnv('YM_HERMES_DISCORD_CHANNEL', 'not-a-channel');
+  try {
+    expect(await sendTelegram({ YM_TELEGRAM_BOT_TOKEN: '123:abc', YM_TELEGRAM_CHAT_ID: '-1001' }, 'x')).toMatchObject({ status: 'failed', via: 'hermes' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
 });
