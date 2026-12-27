@@ -1,3 +1,5 @@
+import { dutyStage } from './stage';
+import { settle } from './settle';
 import { z } from 'zod';
 import { drizzle } from 'drizzle-orm/d1';
 import { eq } from 'drizzle-orm';
@@ -125,7 +127,11 @@ async function save(db: D1Database, r: Row, d: Detail): Promise<Result> {
     )
     .bind(r.state, JSON.stringify(d), r.offer_id, r.task_id, r.task_revision, r.decision_id, r.due_at, r.id)
     .run();
-  return { state: r.state, problems: d.problems, ...(d.step ? { more: true as const } : {}) };
+  return {
+    state: r.state,
+    problems: d.problems,
+    ...(d.step || (r.state === 'waiting' && r.due_at && r.due_at <= new Date().toISOString()) ? { more: true as const } : {}),
+  };
 }
 async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
   const { answer: a, source: w, target } = d,
@@ -229,6 +235,11 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
   if (prior) {
     const d: Detail = JSON.parse(prior.detail_json);
     if (String(prior.state) === 'undone') return dropped;
+    if (!d.step && prior.state === 'waiting' && prior.due_at && prior.due_at <= new Date().toISOString()) {
+      const settled = await settle(db, runId, prior.id);
+      if (settled.published) return { state: 'done', problems: [] };
+      if (settled.dropped) return { state: 'dropped', problems: ['approval_guard'] };
+    }
     if (!d.step) return { state: prior.state, problems: d.problems ?? [] };
     if (!(await db.prepare('select 1 from duty_runs where id=? and finished_at is null').bind(runId).first())) return dropped;
     return apply(db, prior, d);
@@ -322,7 +333,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
             claimEnd: parsed.data.claimEnd ?? null,
             lastVerifiedAt: null,
           });
-          due = end && +end <= Date.now() + 48 * 3600000 ? now : new Date(Date.now() + 72000000).toISOString();
+          due =
+            (await dutyStage(db)).newWaitHours === 0 || (end && +end <= Date.now() + 48 * 3600000)
+              ? now
+              : new Date(Date.now() + 72000000).toISOString();
           if (w.taskKind === 'initial') {
             task = ref.slice(5);
             rev = Number(revision);
@@ -380,6 +394,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       }
     }
     if (same && target?.status === 'pending') return refuse('entry_unknown');
+  }
+  if (state === 'asked' && !d.reuse && (await dutyStage(db)).updates === 'wait') {
+    state = 'waiting';
+    due = new Date(Date.now() + 72000000).toISOString();
   }
   const lane = state === 'parked' ? null : fresh ? 'new' : edit ? 'update' : 'close';
   const id = crypto.randomUUID(),

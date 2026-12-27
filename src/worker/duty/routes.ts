@@ -30,7 +30,10 @@ duty.post('/runs', async (c) => {
     .bind(id, new Date().toISOString(), new Date(Date.now() - 5400000).toISOString())
     .run();
   if (!result.meta.changes) return c.json({ error: 'busy' }, 409);
-  return c.json({ stage: { newWaitHours: 20, updates: 'confirm' }, caps });
+  await refreshOutcomes(c.env.DB);
+  const stage = await dutyStage(c.env.DB);
+  await c.env.DB.prepare('update duty_runs set stats_json=? where id=?').bind(JSON.stringify({ stage }), id).run();
+  return c.json({ stage, caps });
 });
 duty.get('/vendors', async (c) => c.json({ platforms: await vendors(c.env.DB) }));
 duty.get('/vendors/:id', async (c) => {
@@ -89,7 +92,7 @@ duty.post('/runs/:id/finish', async (c) => {
     })
     .parse(await c.req.json());
   const r = await c.env.DB.prepare(
-    'update duty_runs set finished_at=?,ok=?,stats_json=?,note=? where id=? and finished_at is null',
+    'update duty_runs set finished_at=?,ok=?,stats_json=json_patch(stats_json,?),note=? where id=? and finished_at is null',
   )
     .bind(new Date().toISOString(), Number(ok), JSON.stringify(stats), note, c.req.param('id'))
     .run();
@@ -100,3 +103,7 @@ duty.post('/decisions', async (c) => {
   const input = submission.safeParse(await c.req.json());
   return c.json(input.success ? await decide(c.env.DB, input.data) : { state: 'refused', problems: ['invalid_answer'] });
 });
+
+import { dutyStage, refreshOutcomes } from './stage';
+import { settle } from './settle';
+duty.post('/settle', async (c) => c.json(await settle(c.env.DB, z.object({ runId }).parse(await c.req.json()).runId)));
