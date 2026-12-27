@@ -1,3 +1,4 @@
+import {dutyDigest} from './duty/owner';
 import {resetPreview,claimReset} from './reset-notices';
 import {noticeAlarms} from './notice-alarms';
 import {aiHotResetProfileForSource} from '../shared/aihot-reset';
@@ -839,17 +840,19 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
     awaiting.sort((a,b)=>reviewRank(a)-reviewRank(b));
     const proposals = await d.select().from(s.offerProposals).where(and(kind==='urgent'?sql`json_extract(candidate,'$.claimEnd') BETWEEN ${from} AND ${to}`:undefined,
       sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offer_proposals.offer_id)`));
-    const unresolved = await d.select().from(s.leads).where(inArray(s.leads.status,['new','reviewing']));
+    const covered=kind==='digest'?(await env.DB.prepare(`SELECT ref,task_id FROM duty_decisions d WHERE state IN ('waiting','asked','parked') AND (state!='parked' OR created_at>? OR (SELECT count(*) FROM duty_decisions x WHERE x.ref=d.ref AND x.revision=d.revision AND x.state='parked')>=3)`).bind(new Date(+now-72*3600_000).toISOString()).all<{ref:string;task_id:string|null}>()).results:[];
+    const hidden=new Set(covered.flatMap(x=>x.task_id?[x.ref,'card:'+x.task_id]:[x.ref]));
+    const unresolved = (await d.select().from(s.leads).where(inArray(s.leads.status,['new','reviewing']))).filter(l=>!hidden.has('lead:'+l.id));
     leadBacklog = unresolved.length;
     const leadEnds=new Map((await env.DB.prepare("SELECT subject_id,deadline FROM screening_items WHERE subject_kind='lead' AND subject_id IN (SELECT value FROM json_each(?)) AND deadline IS NOT NULL").bind(JSON.stringify(unresolved.map(l=>String(l.id)))).all<{subject_id:string;deadline:string}>()).results.map(r=>[r.subject_id,r.deadline]));
     // Identity backlog (2026-10-16): warn on day one of a pile-up, not at 90 open cards. Once a day at most.
-    const identityBacklog = kind==='urgent'?null:await env.DB.prepare("SELECT count(*) n, min(created_at) oldest FROM review_tasks WHERE state IN ('open','checking','manual')").first<{ n: number; oldest: string | null }>();
+    const identityBacklog = kind==='urgent'?null:await env.DB.prepare("SELECT count(*) n, min(created_at) oldest FROM review_tasks WHERE state IN ('open','checking','manual') AND 'card:'||id NOT IN (SELECT value FROM json_each(?))").bind(JSON.stringify([...hidden])).first<{ n: number; oldest: string | null }>();
     const oldestHours = identityBacklog?.oldest ? Math.floor((now.getTime() - Date.parse(identityBacklog.oldest)) / 3600_000) : 0;
     const backlogAlert: ReviewAlert[] = identityBacklog && (identityBacklog.n > IDENTITY_BACKLOG_MAX || oldestHours > IDENTITY_BACKLOG_MAX_HOURS)
       ? [{ key: `backlog:identity:${now.toISOString().slice(0, 10)}`, priority: 0, title: `🚨 查重积压：${identityBacklog.n} 张卡待处理，最久已等 ${oldestHours} 小时`, state: '积压提醒：先处理有截止日期的卡', url: 'https://ai-yangmao.com/#admin' }] : [];
     reviewAlerts = [
       ...backlogAlert,
-      ...await identityReviewAlerts(env.DB,[...announced,...inherited.announcedReviewKeys]),
+      ...(await identityReviewAlerts(env.DB,[...announced,...inherited.announcedReviewKeys])).filter(a=>!hidden.has('card:'+a.taskId)),
       ...awaiting.map(o=>({ deadline:reviewDeadline(o), key: o.officialReview && (o.officialReview.status === 'matched' || (o.officialReview.status!=='checking'&&!o.officialReview.nextAttemptAt)) ? `offer:${o.id}:official:${o.officialReview.jobId}` : `offer:${o.id}`, priority: reviewRank(o), title: `[${shortCode(o.id)}] ${o.title}`, state: o.officialReview?.status==='unresolved'&&!o.officialReview.nextAttemptAt?'官方复核待人工核对':'待审', url: `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(o.id)}` })),
       ...proposals.filter(p=>p.diff.some(x=>isReviewField(x.field))).map(p=>({ deadline:reviewDeadline(p.candidate), key: `proposal:${p.offerId}:${JSON.stringify(p.diff)}`, priority: 2, title: String(p.candidate.title ?? p.offerId), state: '条款更新待审', url: `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(p.offerId)}` })),
       ...unresolved.filter(l=>!l.resolution?.identityTaskIds?.length&&(leadEnds.has(String(l.id))||leadPriority(l)<=1||l.resolution?.status==='manual')).sort((a,b)=>leadPriority(a)-leadPriority(b)||b.id-a.id).map(l=>({ deadline:leadEnds.get(String(l.id)), key: `lead:${l.id}:${l.resolution?.status==='manual'?'manual:'+l.resolution.jobId:l.status}`, priority: wechatHandoff(l) ? 0 : 1, title: `#${l.id} ${l.title ?? ''}`, state: wechatHandoff(l) ? '⚡ 公众号福利：点开一键快速上架' : l.status==='reviewing' ? (l.resolution?.status==='manual'?'线索待你判断':'线索正在自动复核') : '重要线索，尚未研判', url: 'https://ai-yangmao.com/#admin' })),
@@ -870,7 +873,8 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const itemIds=new Set(Object.values(out).flat().map(o=>o.id));const identityGuards=[...identities.values()].filter(e=>itemIds.has(e.canonical_offer_id)).map(identityGuard);
   const noChanges = !alarmAlerts.length && !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
   const empty=noChanges&&!(kind==='digest'&&channel==='telegram');
-  return { kind, channel, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
+  const duty=channel==='telegram'&&kind==='digest'?await dutyDigest(env.DB,now):null;
+  return { kind, channel, duty, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
 }
 
 const wechatHandoff=(l:{resolution?:{status?:string;reason?:string}|null})=>l.resolution?.status==='manual'&&!!l.resolution.reason?.startsWith(WECHAT_FAST_TRACK_REASON);

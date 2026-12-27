@@ -160,7 +160,7 @@ export class IdentityService {
   return this.commit(builder,expected,{taskId,decisionId});
  }
 
- async editManagedOffer(offerId:string,raw:{requestId:string;taskId?:string;expectedTaskRevision?:number;expectedOfferVersion?:string;fields:Record<string,unknown>;identityFacts?:CanonicalTermsV1;actor:string}):Promise<{taskId:string|null;revision:number;pendingUpdate:boolean}> {
+ async editManagedOffer(offerId:string,raw:{requestId:string;taskId?:string;expectedTaskRevision?:number;expectedOfferVersion?:string;fields:Record<string,unknown>;identityFacts?:CanonicalTermsV1;actor:string},dutyUpdate?:{source?:Predicate}):Promise<{taskId:string|null;revision:number;pendingUpdate:boolean}> {
   const input=z.strictObject({requestId:z.string().min(1).max(200),taskId:z.string().optional(),expectedTaskRevision:z.number().int().nonnegative().optional(),expectedOfferVersion:z.string().optional(),fields:z.record(z.string(),z.unknown()),identityFacts:canonicalTermsSchema.optional(),actor:z.string().min(1)}).parse(raw);
   if(Object.keys(input.fields).some(key=>!(key in columns)||key==='platformId'))throw new IdentityError(400,'identity edit requires controlled fields; product corrections need explicit identity resolution');
   const command='edit:'+input.requestId,hash=await sha256(stableJson({offerId,...input}));
@@ -194,7 +194,7 @@ export class IdentityService {
   }
   if(membershipChanged&&selected&&!input.identityFacts)facts=withMembershipFacts(facts,selected,['admin-membership:'+input.requestId]);
   if(input.identityFacts&&!membershipFactConsistent(facts,selected))throw new IdentityError(400,'membership facts differ from selected eligibility');
-  if(!materialFields.length&&!input.identityFacts){
+  if(!materialFields.length&&!input.identityFacts&&!dutyUpdate){
    // This branch edits the public row immediately, without a later approval gate.
    if(!task&&!proposal&&original.reviewState==='approved'&&Object.keys(input.fields).some(key=>['valuation','usdEstimate','usdMax'].includes(key))){
     const issue=blocking(checkOffer(parsed.data)).find(issue=>issue.field==='valuation');
@@ -208,7 +208,7 @@ export class IdentityService {
    else builder.update('offers',{...offerValues(parsed.data),updated_at:new Date().toISOString()},'id=?',[offerId]);
    builder.update('benefit_versions',{display_candidate_json:JSON.stringify(parsed.data)},'id=?',[oldVersion.id]);
    builder.update('benefit_entities',{business_revision:entity.business_revision+1},'id=?',[entity.id]);
-   builder.insert('offer_revisions',{offer_id:offerId,diff:JSON.stringify(Object.entries(input.fields).map(([field,to])=>({field,from:(base as Record<string,unknown>)[field]??null,to}))),author:'admin'});
+   builder.insert('offer_revisions',{offer_id:offerId,diff:JSON.stringify(Object.entries(input.fields).map(([field,to])=>({field,from:(base as Record<string,unknown>)[field]??null,to}))),author:dutyUpdate?'pipeline':'admin'});
    return this.commit(builder,expected,{taskId:task?.id??null,revision:task?task.revision+1:entity.business_revision+1,pendingUpdate:!!proposal});
   }
   // Display edits do not manufacture structured facts. Preserve the rest of the
@@ -225,17 +225,24 @@ export class IdentityService {
    if(materialFields.includes('claimMethod'))facts.claimChannels=unknown;
   }
   if(facts.issuerProductId.state==='known'&&facts.issuerProductId.value!==entity.platform_id)throw new IdentityError(400,'facts belong to another product');
-  const factsHash=await hashTerms(facts),existing=await this.db.prepare("SELECT id FROM benefit_versions WHERE entity_id=? AND terms_hash=? AND terms_schema=?").bind(entity.id,factsHash,facts.schemaVersion).first<{id:string}>();
+  // Unknown facts can describe different displays. Never turn the approved anchor into a draft.
+  const versionForHash=(hash:string)=>this.db.prepare("SELECT id FROM benefit_versions WHERE entity_id=? AND terms_hash=? AND terms_schema=?").bind(entity.id,hash,facts.schemaVersion).first<{id:string}>();
+  let factsHash=await hashTerms(facts),existing=await versionForHash(factsHash);
+  if(existing&&(existing.id!==task?.version_id||existing.id===entity.current_approved_version_id)){
+   factsHash=await sha256(factsHash+':'+stableJson(parsed.data));
+   existing=await versionForHash(factsHash);
+  }
   const versionId=existing?.id??crypto.randomUUID(),taskId=task?.id??crypto.randomUUID(),revision=(task?.revision??-1)+1,materialRevision=(task?.material_revision??0)+(materialFields.length||!task?1:0);
   const builder=new MutationBuilder(this.db,command,hash),expected:ExpectedRevision[]=[{kind:'entity',id:entity.id,revision:entity.business_revision}];
   if(Object.hasOwn(input.fields,'membershipRequirement')&&selected)builder.require('EXISTS(SELECT 1 FROM membership_catalog WHERE id=1 AND revision=?)',[selected.catalogRevision]);
   if(task)expected.push({kind:'task',id:task.id,revision:task.revision});
+  if(dutyUpdate?.source)builder.require(dutyUpdate.source.sql,dutyUpdate.source.args);
   builder.require('EXISTS(SELECT 1 FROM offers WHERE id=? AND updated_at=?)',[offerId,original.updatedAt]);
   if(proposal)builder.require('EXISTS(SELECT 1 FROM offer_proposals WHERE offer_id=? AND updated_at=? AND candidate=?)',[offerId,proposal.updated_at,proposal.candidate]);
   if(!existing)builder.insert('benefit_versions',{id:versionId,entity_id:entity.id,terms_schema:facts.schemaVersion,terms_hash:factsHash,facts_json:JSON.stringify(facts),display_candidate_json:JSON.stringify(parsed.data),state:'pending',base_version_id:entity.current_approved_version_id});
   else builder.update('benefit_versions',{display_candidate_json:JSON.stringify(parsed.data)},'id=?',[versionId]);
   if(task)builder.update('review_tasks',{version_id:versionId,revision,material_revision:materialRevision,state:'manual',lease_token:null,lease_until:null},'id=?',[taskId]);
-  else builder.insert('review_tasks',{id:taskId,task_key:'manual-edit:'+entity.id+':'+versionId,kind:entity.current_approved_version_id?'evidence_reopen':'initial',entity_id:entity.id,version_id:versionId,base_version_id:entity.current_approved_version_id,state:'manual'});
+  else builder.insert('review_tasks',{id:taskId,task_key:'manual-edit:'+entity.id+':'+versionId,kind:entity.current_approved_version_id?(dutyUpdate?'terms_change':'evidence_reopen'):'initial',entity_id:entity.id,version_id:versionId,base_version_id:entity.current_approved_version_id,state:'manual'});
   const diff=Object.entries(input.fields).map(([field,to])=>({field,from:(base as Record<string,unknown>)[field]??null,to}));
   if(entity.current_approved_version_id){
    const fields=[...new Set([...(proposal?JSON.parse(proposal.manual_fields) as string[]:[]),...Object.keys(input.fields)])];
@@ -243,7 +250,7 @@ export class IdentityService {
    else builder.insert('offer_proposals',{offer_id:offerId,candidate:JSON.stringify(parsed.data),diff:JSON.stringify(diff),manual_fields:JSON.stringify(fields)});
   } else builder.update('offers',{...offerValues(parsed.data),updated_at:new Date().toISOString()},'id=?',[offerId]);
   builder.update('benefit_entities',{business_revision:entity.business_revision+1},'id=?',[entity.id]);
-  builder.insert('offer_revisions',{offer_id:offerId,diff:JSON.stringify(diff),evidence_before:JSON.stringify(original.evidence),evidence_after:JSON.stringify(parsed.data.evidence),author:'admin'});
+  builder.insert('offer_revisions',{offer_id:offerId,diff:JSON.stringify(diff),evidence_before:JSON.stringify(original.evidence),evidence_after:JSON.stringify(parsed.data.evidence),author:dutyUpdate?'pipeline':'admin'});
   builder.insert('reviews',{offer_id:offerId,action:'edit',edited_fields:JSON.stringify(Object.keys(input.fields)),reviewer:input.actor,reason_code:'wrong_field'});
   if(!task||materialFields.length)builder.insert('identity_events',{id:crypto.randomUUID(),event_key:`review:${taskId}:${materialRevision}:telegram`,entity_id:entity.id,version_id:versionId,task_id:taskId,kind:'review',payload_json:JSON.stringify({taskId,materialRevision,channel:'telegram'})});
   builder.assertOwnership('review_tasks',taskId);
