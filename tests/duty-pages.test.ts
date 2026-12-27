@@ -45,3 +45,9 @@ it('retries only network failures on GET and never follows redirects',async()=>{
   expect(request).toHaveBeenCalledTimes(4);
  }finally{vi.unstubAllGlobals();}
 });
+it('does not mistake navigation on long pages for a wall',async()=>{
+ for(const [label,length] of [['Log In',13411],['Page Not Found',33149],['403 Forbidden',3000]] as const){
+  const p=await pageReader(async url=>({...page(url),text:(label+'\n').padEnd(length,'x')}))('https://example.org');
+  expect(pageState(p,['old passage'],[])).toBe('changed');
+ }
+});

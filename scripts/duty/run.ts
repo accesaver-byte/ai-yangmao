@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { checkAnswer, shortlist, type DutyStats, type DutyItem, type DutyAnswer } from '../../src/shared/duty';
+import {
+  checkAnswer,
+  page as pageKey,
+  shortlist,
+  type DutyStats,
+  type DutyItem,
+  type DutyAnswer,
+} from '../../src/shared/duty';
 import { platformMentioned } from '../../src/shared/lead-scope';
 import { officialTier } from '../../src/shared/official-review';
 import { verifyFetchProvenance } from '../../src/worker/identity/fetch-provenance';
 import {
   JudgeBreach,
+  JudgeFailed,
   JudgeUnavailable,
   parked,
   type Batch,
@@ -13,7 +21,8 @@ import {
   type VendorView,
 } from './judge';
 import { pageForModel, pageState, type ReadPage } from './pages';
-import type { dutyApi } from './api';
+import { pageContains } from '../../src/shared/identity/perk-anchors';
+import { DutyHttpError, type dutyApi } from './api';
 
 type Api = ReturnType<typeof dutyApi>;
 type Dependencies = {
@@ -25,10 +34,30 @@ type Dependencies = {
 };
 type Options = { maxCalls: number; minutes: number; backfill: number };
 type Result = { ok: boolean; stats: DutyStats; note: string | null };
-type Decision = { state: 'done' | 'waiting' | 'asked' | 'parked' | 'refused' | 'dropped'; problems: string[] };
+type Decision = {
+  state: 'done' | 'waiting' | 'asked' | 'parked' | 'refused' | 'dropped';
+  problems: string[];
+  more?: boolean;
+};
 type Work = { item: DutyItem; priority: number; vendorId: string | null; candidates?: Candidate[] };
 type Source = Extract<ReadPage, { sourceText: string }>;
 
+class IncompleteDecision extends Error {}
+function failure(error: unknown) {
+  if (error instanceof JudgeUnavailable)
+    return {
+      code: 'JudgeUnavailable',
+      note: { quota: '额度用完', login: '没有登录', version: '命令行版本不支持' }[error.reason],
+    };
+  if (error instanceof JudgeBreach) return { code: 'JudgeBreach', note: '模型调用了未授权工具' };
+  if (error instanceof JudgeFailed) return { code: 'JudgeFailed', note: '模型回答失败或超时' };
+  if (error instanceof DutyHttpError)
+    return { code: 'DutyHttpError_' + error.status, note: '接口返回 ' + error.status };
+  if (error instanceof IncompleteDecision) return { code: 'IncompleteDecision', note: '提交三次仍未完成' };
+  if (error instanceof TypeError) return { code: 'TypeError', note: '连接或数据处理失败' };
+  if (error instanceof Error && error.name === 'TimeoutError') return { code: 'TimeoutError', note: '请求超时' };
+  return { code: 'Error', note: '请求或数据处理失败' };
+}
 export async function workQueue(api: Api, kind: DutyItem['kind']) {
   const items: DutyItem[] = [];
   let cursor: string | null = '';
@@ -154,7 +183,14 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
   }
   async function review(group: Work[]) {
     const id = group[0].vendorId;
-    if (id && !vendors.has(id)) vendors.set(id, api<VendorView>('/vendors/' + encodeURIComponent(id)));
+    if (id && !vendors.has(id))
+      vendors.set(
+        id,
+        api<VendorView>('/vendors/' + encodeURIComponent(id)).catch((error) => {
+          vendors.delete(id);
+          throw error;
+        }),
+      );
     const vendor = id ? await vendors.get(id)! : null;
     const entries = vendor?.entries ?? [];
     const sources = new Map<string, Source[]>();
@@ -182,7 +218,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       items,
       vendor,
       today,
-      search: !items.some((i) => i.pages.some((p) => p.official)),
+      search: items.some((i) => !i.pages.some((p) => p.official)),
       remainingMs,
     };
     let retried = false;
@@ -195,28 +231,27 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       await add(item, answer.officialUrl);
       if (expired()) return [];
       const views = await Promise.all(pages.map((p) => evidence(p, vendor)));
-      // Even a parked offer must cite a passage. Never use it to establish a baseline.
-      if (item.kind === 'offer' && answer.verdict === 'park' && !answer.snippets.length) {
-        const page = views.find((p) => p.official);
-        if (page) answer = { ...answer, officialUrl: page.url, snippets: [page.text.slice(0, 200)] };
-      }
+      const official = views.find((p) => p.official && pageKey(p.url) === pageKey(answer.officialUrl));
+      answer = { ...answer, snippets: answer.snippets.filter((s) => official && pageContains(official.text, s)) };
       const problems = checkAnswer({ item, answer, entries, pages: views, today });
-      if (
-        ['same', 'reject'].includes(answer.verdict) &&
-        !views.some((p) => p.official && (!answer.officialUrl || p.url === answer.officialUrl))
-      )
-        problems.push('official_page_missing');
       if (problems.length) {
         stats.refused++;
         return problems;
       }
       const { ref, revision } = item;
-      const response = await api<Decision>('/decisions', {
+      const body = {
         runId,
         item: { ref, revision },
         answer,
         pages: pages.map(({ sourceText, sourceFetch }) => ({ sourceText, sourceFetch })),
-      });
+      };
+      let response: Decision;
+      for (let round = 1; ; round++) {
+        response = await api<Decision>('/decisions', body);
+        if (!response.more) break;
+        if (round === 3) throw new IncompleteDecision();
+        if (expired()) return [];
+      }
       stats[response.state]++;
       if (response.state !== 'refused') {
         stats.left--;
@@ -226,13 +261,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     }
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!reserve()) return;
-      let answers: DutyAnswer[];
-      try {
-        answers = await judge(batch);
-      } catch (error) {
-        if (error instanceof JudgeUnavailable && remainingMs() <= 0) return;
-        throw error;
-      }
+      const answers = await judge(batch);
       const problems: Record<string, string[]> = {};
       for (const { item } of batch.items) {
         if (expired()) return;
@@ -252,7 +281,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         ...batch,
         items: retryItems,
         problems,
-        search: !retryItems.some((i) => i.pages.some((p) => p.official)),
+        search: retryItems.some((i) => !i.pages.some((p) => p.official)),
       };
     }
   }
@@ -277,6 +306,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       );
     stats.left += work.length;
     const queue = batches(work);
+    let consecutive = 0;
     while (queue.length && !expired() && stats.calls < opts.maxCalls) {
       const wave: Work[][] = [];
       const priority = queue[0][0].priority;
@@ -285,21 +315,36 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       const results = await Promise.allSettled(
         wave.map((group) =>
           review(group).catch((error) => {
-            stopped = true;
+            if (error instanceof JudgeBreach || error instanceof JudgeUnavailable) stopped = true;
+            const { code } = failure(error);
+            const refs = group.map(({ item }) =>
+              /^(?:card|lead|offer):[a-z0-9_.:-]{1,100}$/i.test(item.ref) ? item.ref : item.kind,
+            );
+            log(JSON.stringify({ refs, error: code }));
             throw error;
           }),
         ),
       );
-      for (const r of results) if (r.status === 'rejected') throw r.reason;
+      // Count in dispatch order, independent of network completion order.
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          consecutive = 0;
+          continue;
+        }
+        if (r.reason instanceof JudgeBreach || r.reason instanceof JudgeUnavailable) throw r.reason;
+        if (!stopped) {
+          result.note = failure(r.reason).note;
+          if (++consecutive === 3) {
+            result.ok = false;
+            result.note = '连续三组失败，' + result.note;
+            stopped = true;
+          }
+        }
+      }
     }
   } catch (error) {
     result.ok = false;
-    result.note =
-      error instanceof JudgeBreach
-        ? '模型调用了未授权工具，已停止。'
-        : error instanceof JudgeUnavailable
-          ? '模型不可用，请检查额度、登录和命令行版本。'
-          : '值班接口或页面处理失败。';
+    result.note = failure(error).note;
   } finally {
     await api('/runs/' + runId + '/finish', result);
   }

@@ -56,7 +56,25 @@ export type Batch = {
   remainingMs?: () => number;
 };
 export type Judge = (batch: Batch) => Promise<DutyAnswer[]>;
-export class JudgeUnavailable extends Error {}
+type Outage = 'quota' | 'login' | 'version';
+export class JudgeUnavailable extends Error {
+  constructor(readonly reason: Outage) {
+    super(reason);
+  }
+}
+export class JudgeFailed extends Error {}
+function outage(diagnostic: string): Outage | undefined {
+  const text = diagnostic.replace(/[_-]/g, ' ');
+  if (/usage limit|insufficient quota|quota (?:has been )?exceeded|out of credits|credit balance exhausted/i.test(text))
+    return 'quota';
+  if (
+    /not logged in|login required|please (?:log|sign) in|authentication (?:required|failed)|invalid auth|unauthorized|token expired|refresh token/i.test(
+      text,
+    )
+  )
+    return 'login';
+  if (/unknown (?:feature|flag|option)|unexpected argument|unrecognized option/i.test(text)) return 'version';
+}
 export class JudgeBreach extends Error {}
 export function parked(ref: string): DutyAnswer {
   return dutyAnswer.parse({
@@ -114,12 +132,18 @@ async function invoke(
       ],
       { cwd, env, stdio: 'pipe', detached: true },
     );
+    let reason: Outage | undefined,
+      diagnostics = '';
     let breach = false,
       failed = false;
     // The npm executable can wrap the native CLI. Stop both on a timeout or breach.
     function stop() {
       if (!child.pid || process.platform === 'win32') return child.kill('SIGKILL');
-      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
     }
     const timer = setTimeout(() => {
       failed = true;
@@ -135,7 +159,8 @@ async function invoke(
       try {
         const event = JSON.parse(line),
           item = event.item ?? event;
-        if (['turn.failed', 'error'].includes(event.type)) failed = true;
+        if (event.type === 'turn.failed') failed = true;
+        if (event.type === 'turn.failed' || event.type === 'error') reason ??= outage(line);
         // CLI 0.180 emits tool_call(exec) around web_search. Actual shell and file
         // operations emit their own items, including when nested in this wrapper.
         if (item.type === 'tool_call' && ['exec', 'wait'].includes(item.tool)) return;
@@ -150,25 +175,27 @@ async function invoke(
       }
     });
     child.stderr.on('data', (chunk) => {
-      if (/usage limit|not logged in|unknown feature|unexpected argument|quota exceeded/i.test(String(chunk)))
-        failed = true;
+      diagnostics = (diagnostics + String(chunk)).slice(-8192);
+      reason ??= outage(diagnostics);
     });
     child.stdin.on('error', () => {
       failed = true;
     });
     try {
       const code = await new Promise<number | null>((resolve, reject) => {
-        child.once('error', () => reject(new JudgeUnavailable()));
+        child.once('error', () => reject(new JudgeFailed()));
         child.once('close', resolve);
         child.stdin.end(JSON.stringify(input));
       });
       if (breach) throw new JudgeBreach();
-      if (code !== 0 || failed) throw new JudgeUnavailable();
+      if (code !== 0 || failed) throw reason ? new JudgeUnavailable(reason) : new JudgeFailed();
     } finally {
       clearTimeout(timer);
       lines.close();
     }
-    return await readFile(output, 'utf8').catch(() => '');
+    const answer = await readFile(output, 'utf8').catch(() => '');
+    if (!answer.trim()) throw reason ? new JudgeUnavailable(reason) : new JudgeFailed();
+    return answer;
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

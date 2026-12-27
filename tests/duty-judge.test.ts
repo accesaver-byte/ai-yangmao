@@ -2,7 +2,7 @@ import { it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { writeFileSync, existsSync, readFileSync } from 'node:fs';
-import { codexJudge, JudgeBreach, JudgeUnavailable, LOCKED, type Batch } from '../scripts/duty/judge';
+import { codexJudge, JudgeFailed, JudgeBreach, JudgeUnavailable, LOCKED, type Batch } from '../scripts/duty/judge';
 import { answerJsonSchema } from '../src/shared/duty';
 
 const batch: Batch = {
@@ -95,4 +95,37 @@ it('accepts the CLI web wrapper but still checks nested events', async () => {
   await expect(fake(undefined, wrapper + '{"item":{"type":"command_execution"}}').judge(batch)).rejects.toThrow(
     JudgeBreach,
   );
+});
+it('allows reconnect events followed by a valid answer', async () => {
+  await expect(fake(undefined, '{"type":"error","message":"reconnecting"}').judge(batch)).resolves.toHaveLength(1);
+});
+it.each([
+  ['usage_limit_reached', 'quota'],
+  ['not logged in', 'login'],
+  ['unknown flag', 'version'],
+])('classifies JSON failure %s', async (message, reason) => {
+  await expect(
+    fake(undefined, JSON.stringify({ type: 'turn.failed', error: { message } })).judge(batch),
+  ).rejects.toMatchObject({ reason });
+});
+it('treats exit failures, empty files, timeout and failed turns as local failures', async () => {
+  for (const f of [fake(undefined, '', 'connection reset'), fake(''), fake(undefined, '{"type":"turn.failed"}')])
+    await expect(f.judge(batch)).rejects.toBeInstanceOf(JudgeFailed);
+  const f = fake();
+  const spawn = f.run.getMockImplementation()!;
+  f.run.mockImplementation((...args) => {
+    const child = spawn(...args);
+    child.stdin.removeAllListeners('finish');
+    child.kill.mockImplementation(() => child.emit('close', null));
+    return child;
+  });
+  await expect(codexJudge({ run: f.run as any, timeoutMs: 10 })(batch)).rejects.toBeInstanceOf(JudgeFailed);
+});
+it('uses diagnostic error events only when execution actually fails', async () => {
+  const event = '{"type":"error","message":"401 unauthorized, refreshing"}';
+  await expect(fake(undefined, event).judge(batch)).resolves.toHaveLength(1);
+  await expect(fake('', event).judge(batch)).rejects.toMatchObject({ reason: 'login' });
+  await expect(
+    fake(undefined, '{"type":"item.completed","item":{"type":"agent_message","text":"usage limit"}}').judge(batch),
+  ).resolves.toHaveLength(1);
 });
