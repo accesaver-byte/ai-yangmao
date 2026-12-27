@@ -49,7 +49,7 @@ it('alarms start, repeat after 24h, then recover once',async()=>{
  await ingest({...event,lane:'failed'});at(22,10);
  const first=await claim();expect(first.alarmAlerts.some(x=>x.key==='reset_lane')).toBe(true);
  await ackDelivery(env(),first.deliveryId!,'sent');
- at(23,9);expect((await preview()).alarmAlerts.some(x=>x.key==='reset_lane')).toBe(false);
+ at(23,9);await ingest({...event,lane:'failed'});expect((await preview()).alarmAlerts.some(x=>x.key==='reset_lane')).toBe(false);
  at(23,10);const repeat=await claim();expect(repeat.alarmAlerts.some(x=>x.key==='reset_lane')).toBe(true);
  await ackDelivery(env(),repeat.deliveryId!,'sent');await ingest(event);
  const recovery=await claim();expect(recovery.alarmAlerts.find(x=>x.key==='reset_lane')?.textZh).toContain('已恢复');
@@ -163,4 +163,22 @@ it('rejects reset on Feishu and preserves every mark beyond the digest display c
  expect(n.marks).toHaveLength(12);
  await ackDelivery(env(),n.deliveryId!,'sent');
  expect(f.sqlite.prepare('SELECT count(*) n FROM notifications').get()?.n).toBe(12);
+});
+it('recovers once when a failed event drops out of reports for 25 hours despite healthy heartbeats',async()=>{
+ const selected={...env(),RESET_NOTICE_PRODUCTS:'claude'};
+ const urgent=()=>claimNotice(selected,'urgent','telegram');
+ await ingest({...event,lane:'failed'});at(22,10);
+ const first=await urgent();
+ expect(first.alarmAlerts.find(a=>a.key==='reset_lane')?.active).toBe(1);
+ await ackDelivery(env(),first.deliveryId!,'sent');
+ at(23,9);await ingest(); // Refresh the heartbeat only. The failed event was last seen yesterday at 08:00.
+ const recovery=await urgent();
+ expect(recovery.alarmAlerts.filter(a=>a.key==='reset_lane')).toEqual([expect.objectContaining({active:0,textZh:expect.stringContaining('已恢复')})]);
+ await ackDelivery(env(),recovery.deliveryId!,'sent');
+ expect((await urgent()).alarmAlerts.filter(a=>a.key==='reset_lane')).toEqual([]);
+});
+it('ignores recently failed events outside the selected products',async()=>{
+ await ingest({...event,product:'grok',lane:'failed'});at(22,10);
+ const n=await buildNotice({...env(),RESET_NOTICE_PRODUCTS:'claude'},'urgent','telegram');
+ expect(n.alarmAlerts.filter(a=>a.key==='reset_lane')).toEqual([]);
 });

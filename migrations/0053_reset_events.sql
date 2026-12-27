@@ -8,7 +8,7 @@ CREATE TABLE reset_events (
 CREATE INDEX reset_announced ON reset_events(announced_at) WHERE announced_notice_at IS NULL;
 CREATE INDEX reset_deadlines ON reset_events(use_before) WHERE announced_notice_at IS NOT NULL;
 CREATE INDEX reset_removed_deadline ON reset_events(notified_deadline) WHERE announced_notice_at IS NOT NULL AND use_before IS NULL AND notified_deadline IS NOT NULL;
-CREATE INDEX reset_failed ON reset_events(lane,announced_at);
+CREATE INDEX reset_failed ON reset_events(lane,product,last_seen_at,announced_at);
 CREATE INDEX reset_offer ON reset_events(offer_id);
 CREATE TABLE notice_incidents (
  key TEXT PRIMARY KEY, since TEXT NOT NULL, text_zh TEXT NOT NULL, sent_at TEXT NOT NULL,
