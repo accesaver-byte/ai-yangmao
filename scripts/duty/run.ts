@@ -344,9 +344,23 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     }
   } catch (error) {
     result.ok = false;
-    result.note = failure(error).note;
+    const { code, note } = failure(error);
+    result.note = note;
+    log(JSON.stringify({ phase: 'run', error: code }));
   } finally {
-    await api('/runs/' + runId + '/finish', result);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        await api('/runs/' + runId + '/finish', result);
+        break;
+      } catch (error) {
+        const { code, note } = failure(error);
+        log(JSON.stringify({ phase: 'finish', attempt, error: code }));
+        if (attempt === 2 && result.ok) {
+          result.ok = false;
+          result.note ??= '收尾失败，' + note;
+        }
+      }
+    }
   }
   log(JSON.stringify({ ok: result.ok, ...stats }));
   return result;

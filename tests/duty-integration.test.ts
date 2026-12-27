@@ -8,163 +8,311 @@ import { pageReader } from '../scripts/duty/pages';
 import { parked, type Judge } from '../scripts/duty/judge';
 import { dutyApi } from '../scripts/duty/api';
 import { fixture, token } from './duty-fixture';
-import { terms } from './fixtures/identity/terms';
+import { auditTerms } from './fixtures/identity/audit';
+import { unknownIdentityTerms } from '../src/worker/identity/adapters';
 import { displayOffer } from './fixtures/identity/offer';
 
-it('runs one day through duty routes and identityDb with three cards and three watched offers', async () => {
+function localRoutes(f: ReturnType<typeof fixture>) {
+  const app = new Hono<{ Bindings: Env }>().route('/api/duty', duty);
+  const env = { DB: f.db, DUTY_TOKEN: token, IDENTITY_MODE: 'enforce' } as Env;
+  const api = dutyApi('https://local.test', token);
+  const rounds = new Map<string, number>();
+  const publications: number[] = [];
+  vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
+    if (input.origin !== 'https://local.test') throw new Error('Unexpected network request');
+    if (input.pathname === '/api/duty/decisions') {
+      const {
+        item: { ref },
+      } = JSON.parse(String(init.body));
+      rounds.set(ref, (rounds.get(ref) ?? 0) + 1);
+    }
+    const response = await app.request(input.href, init, env);
+    if (input.pathname === '/api/duty/settle')
+      publications.push(((await response.clone().json()) as { published: number }).published);
+    return response;
+  });
+  return { api, rounds, publications };
+}
+
+it.each(['terms-v1', 'terms-v2'] as const)(
+  'runs a day with all-unknown %s cards and publishes a new listing in the next run',
+  async (schemaVersion) => {
+    const f = fixture();
+    try {
+      const { api, rounds, publications } = localRoutes(f);
+      const url = (slug: string) => 'https://vendor.example/' + slug;
+      const evidence = (slug: string) => ({ ...displayOffer().evidence, url: url(slug) });
+      // Distinct approved campaigns are the comparison set. Incoming cards have no identity facts.
+      async function live(id: string) {
+        const text = id + ' Campaign lifecycle grants 10 USD.';
+        const c = await f.candidate(
+          id,
+          await f.observation(id, text),
+          text,
+          { ...auditTerms(id), benefitPools: [] },
+          { id: 'vendor-' + id, evidence: evidence(id) },
+        );
+        const receipt = await f.service.resolveCandidate(c.candidateId, id);
+        await f.service.decideTask(receipt.taskId!, {
+          requestId: 'publish-' + id,
+          expectedRevision: 0,
+          action: 'approve',
+          actor: 'owner',
+          role: 'admin',
+        });
+        return receipt;
+      }
+      const original = await live('original'),
+        changed = await live('changed'),
+        offline = await live('offline');
+      const update = await f.seed('update', 'identity', {
+        evidence: evidence('original'),
+        models: ['model-v1', 'model-v2'],
+        title: '开放新模型',
+        valueText: '新账号现已支持两种模型，领取方式保持不变',
+      });
+      const duplicate = await f.seed('duplicate', 'identity', { evidence: evidence('original') });
+      const grant = 'New app accounts get 30 USD. Sign up to claim.';
+      const candidate = await f.candidate(
+        'fresh',
+        await f.observation('fresh', grant),
+        grant,
+        schemaVersion === 'terms-v1'
+          ? unknownIdentityTerms()
+          : { ...unknownIdentityTerms(), schemaVersion, membership: { state: 'unknown' } },
+        {
+          id: 'vendor-fresh',
+          evidence: evidence('fresh'),
+          title: '应用试用赠额',
+          valueText: '移动客户端首次开通可获 30 美元',
+          models: [],
+        },
+      );
+      const facts = f.sqlite.prepare('select facts_json from intake_candidates where id=?').get(candidate.candidateId)!;
+      expect(JSON.parse(String(facts.facts_json))).toMatchObject({
+        schemaVersion,
+        issuerProductId: { state: 'unknown' },
+        mechanism: { state: 'unknown' },
+        occurrenceAnchor: { state: 'unknown' },
+        benefitPools: [],
+      });
+      const fresh = await f.service.resolveCandidate(candidate.candidateId, 'fresh');
+      expect(f.sqlite.prepare('select kind from review_tasks where id=?').get(fresh.taskId!)).toEqual({
+        kind: 'identity',
+      });
+      expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 3 });
+      const old = 'Campaign signup-2026 grants 10 USD.';
+      const expanded = 'Campaign signup-2026 grants 10 USD for model-v1 and model-v2.';
+      const revised = 'Campaign signup-2026 grants 20 USD for model-v1.';
+      await api('/pages', {
+        checks: [
+          { offerId: original.canonicalOfferId, url: url('original'), state: 'same', snippets: [old] },
+          { offerId: changed.canonicalOfferId, url: url('changed'), state: 'same', snippets: [old] },
+        ],
+      });
+      const read = pageReader(async (address) => {
+        if (address === url('offline')) throw new Error('unreadable');
+        const text = [
+          address === url('changed') ? revised : address === url('fresh') ? grant : old + ' ' + expanded,
+          'All new accounts qualify. Sign up to claim.',
+          'Official terms. '.repeat(16),
+        ].join('\n');
+        return {
+          text,
+          originalUrl: address,
+          finalUrl: address,
+          fetchedUrl: address,
+          via: 'direct',
+          sourceVerified: true,
+        };
+      });
+      const judge: Judge = async ({ items, vendor }) =>
+        items.map(({ item }) => {
+          const a = parked(item.ref);
+          a.officialUrl = item.sourceUrl;
+          a.reason = '依据厂商公告核对';
+          if (item.ref === 'card:' + duplicate.taskId) {
+            a.verdict = 'same';
+            a.entryId = original.canonicalOfferId!;
+          } else if (item.ref === 'card:' + fresh.taskId) {
+            a.verdict = 'new';
+            a.snippets = [grant];
+            a.fields = {
+              ...item.terms!,
+              title: '应用试用赠额',
+              models: [],
+              steps: ['注册领取'],
+              valueText: '注册赠送 30 美元额度',
+            };
+            a.differs = vendor!.entries.map((e) => ({ entryId: e.id, aspect: 'claim', why: '应用与 API 的额度独立' }));
+          } else {
+            const card = item.ref === 'card:' + update.taskId;
+            const key = card ? 'models' : 'amount';
+            const quote = card ? expanded : revised;
+            a.verdict = 'update';
+            a.entryId = (card ? original : changed).canonicalOfferId!;
+            a.snippets = [quote, 'not on the page'];
+            a.aspects[key] = { state: 'changed', now: card ? '新增 model-v2' : '20 美元', quote };
+            const fields = Object.fromEntries(Object.keys(item.terms!).map((k) => [k, null])) as NonNullable<
+              DutyAnswer['fields']
+            >;
+            if (card) fields.models = ['model-v1', 'model-v2'];
+            else fields.valueText = '注册赠送 20 美元 API 额度';
+            a.fields = fields;
+          }
+          return dutyAnswer.parse(a);
+        });
+      const result = await runDuty(
+        { api, judge, read, now: Date.now, log: () => {} },
+        { minutes: 75, maxCalls: 10, backfill: 40 },
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        note: null,
+        stats: { seen: 3, checked: 3, unreadable: 1, changed: 1, asked: 2, waiting: 1, done: 1, left: 0, refused: 0 },
+      });
+      const decisions = f.sqlite.prepare('select ref,verdict,state,offer_id from duty_decisions').all();
+      expect(decisions).toHaveLength(4);
+      expect(rounds.get('card:' + update.taskId)).toBe(2);
+      expect(rounds.get('card:' + fresh.taskId)).toBe(3);
+      expect(decisions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            ref: 'card:' + update.taskId,
+            verdict: 'update',
+            state: 'asked',
+            offer_id: original.canonicalOfferId,
+          }),
+          expect.objectContaining({ ref: 'card:' + fresh.taskId, verdict: 'new', state: 'waiting' }),
+          expect.objectContaining({
+            ref: 'card:' + duplicate.taskId,
+            verdict: 'same',
+            state: 'done',
+            offer_id: original.canonicalOfferId,
+          }),
+          expect.objectContaining({
+            ref: 'offer:' + changed.canonicalOfferId,
+            verdict: 'update',
+            state: 'asked',
+            offer_id: changed.canonicalOfferId,
+          }),
+        ]),
+      );
+      expect(
+        f.sqlite.prepare('select fails from offer_passages where offer_id=?').get(offline.canonicalOfferId!),
+      ).toMatchObject({ fails: 1 });
+      expect(
+        f.sqlite.prepare("select count(*) n from review_tasks where kind='terms_change' and state='manual'").get(),
+      ).toEqual({ n: 2 });
+      expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 4 });
+      expect(f.sqlite.prepare('select ok from duty_runs where finished_at is not null').get()).toEqual({ ok: 1 });
+      const listing = () =>
+        f.sqlite
+          .prepare(
+            "select o.review_state,o.value_text,d.state,d.due_at,d.created_at from duty_decisions d join offers o on o.id=d.offer_id where d.verdict='new'",
+          )
+          .get()!;
+      expect(listing()).toMatchObject({ review_state: 'pending', state: 'waiting' });
+      expect(Date.parse(String(listing().due_at)) - Date.parse(String(listing().created_at))).toBeGreaterThanOrEqual(
+        20 * 3600000,
+      );
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 24 * 3600000);
+      const later = await runDuty(
+        {
+          api,
+          read: pageReader(async () => {
+            throw Error('unreadable');
+          }),
+          judge,
+          now: Date.now,
+          log: () => {},
+        },
+        { minutes: 75, maxCalls: 0, backfill: 0 },
+      );
+      expect(later.ok).toBe(true);
+      expect(publications).toEqual([0, 1]);
+      expect(listing()).toMatchObject({ review_state: 'approved', state: 'done', value_text: '注册赠送 30 美元额度' });
+      expect(f.sqlite.prepare('select count(*) n from duty_runs where ok=1').get()).toEqual({ n: 2 });
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      f.sqlite.close();
+    }
+  },
+);
+
+it('suppresses an owner-refused update and publishes different terms after one owner approval', async () => {
   const f = fixture();
   try {
-    const app = new Hono<{ Bindings: Env }>().route('/api/duty', duty);
-    const env = { DB: f.db, DUTY_TOKEN: token, IDENTITY_MODE: 'enforce' } as Env;
-    const api = dutyApi('https://local.test', token);
-    const rounds = new Map<string, number>();
-    vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
-      if (input.origin !== 'https://local.test') throw new Error('Unexpected network request');
-      if (input.pathname === '/api/duty/decisions') {
-        const {
-          item: { ref },
-        } = JSON.parse(String(init.body));
-        rounds.set(ref, (rounds.get(ref) ?? 0) + 1);
-      }
-      return app.request(input.href, init, env);
-    });
-    const url = (slug: string) => 'https://vendor.example/' + slug;
-    const evidence = (slug: string) => ({ ...displayOffer().evidence, url: url(slug) });
-    const original = await f.seed('original', 'live', { evidence: evidence('original') });
-    const changed = await f.seed('changed', 'live', { evidence: evidence('changed') });
-    const offline = await f.seed('offline', 'live', { evidence: evidence('offline') });
-    const update = await f.seed('update', 'identity', {
-      evidence: evidence('original'),
-      models: ['model-v1', 'model-v2'],
-      title: '开放新模型',
-      valueText: '新账号现已支持两种模型，领取方式保持不变',
-    });
-    const duplicate = await f.seed('duplicate', 'identity', { evidence: evidence('original') });
-    const grant = 'New app accounts get 30 USD. Sign up to claim.';
-    const candidate = await f.candidate(
-      'fresh',
-      await f.observation('fresh', grant),
-      grant,
-      { ...terms(), benefitPools: [] },
-      {
-        id: 'vendor-fresh',
-        evidence: evidence('fresh'),
-        title: '应用试用赠额',
-        valueText: '移动客户端首次开通可获 30 美元',
-        models: [],
-      },
-    );
-    const fresh = await f.service.resolveCandidate(candidate.candidateId, 'fresh');
-    expect(f.sqlite.prepare('select kind from review_tasks where id=?').get(fresh.taskId!)).toEqual({
-      kind: 'identity',
-    });
-    expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 3 });
-    const old = 'Campaign signup-2026 grants 10 USD.';
-    const expanded = 'Campaign signup-2026 grants 10 USD for model-v1 and model-v2.';
-    const revised = 'Campaign signup-2026 grants 20 USD for model-v1.';
-    await api('/pages', {
-      checks: [
-        { offerId: original.canonicalOfferId, url: url('original'), state: 'same', snippets: [old] },
-        { offerId: changed.canonicalOfferId, url: url('changed'), state: 'same', snippets: [old] },
-      ],
-    });
-    const read = pageReader(async (address) => {
-      if (address === url('offline')) throw new Error('unreadable');
-      const text = [
-        address === url('changed') ? revised : address === url('fresh') ? grant : old + ' ' + expanded,
-        'All new accounts qualify. Sign up to claim.',
-        'Official terms. '.repeat(16),
-      ].join('\n');
-      return {
-        text,
+    const { api } = localRoutes(f);
+    const old = await f.seed('old', 'live');
+    const id = old.canonicalOfferId!,
+      url = displayOffer().evidence.url;
+    await api('/pages', { checks: [{ offerId: id, url, state: 'same', snippets: ['Free models: model-v1 only.'] }] });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const published = () =>
+      JSON.parse(String(f.sqlite.prepare('select models from offers where id=?').get(id)!.models));
+    const pending = () =>
+      f.sqlite.prepare("select id,revision from review_tasks where kind='terms_change' and state='manual'").all();
+    async function day(extra: string) {
+      const quote = 'Free models: model-v1, ' + extra + '.';
+      const read = pageReader(async (address) => ({
+        text: quote + ' Official plan conditions.'.repeat(10),
+        via: 'direct',
         originalUrl: address,
         finalUrl: address,
         fetchedUrl: address,
-        via: 'direct',
         sourceVerified: true,
-      };
-    });
-    const judge: Judge = async ({ items, vendor }) =>
-      items.map(({ item }) => {
-        const a = parked(item.ref);
-        a.officialUrl = item.sourceUrl;
-        a.reason = '依据厂商公告核对';
-        if (item.ref === 'card:' + duplicate.taskId) {
-          a.verdict = 'same';
-          a.entryId = original.canonicalOfferId!;
-        } else if (item.ref === 'card:' + fresh.taskId) {
-          a.verdict = 'new';
-          a.snippets = [grant];
-          a.fields = {
-            ...item.terms!,
-            title: '应用试用赠额',
-            models: [],
-            steps: ['注册领取'],
-            valueText: '注册赠送 30 美元额度',
-          };
-          a.differs = vendor!.entries.map((e) => ({ entryId: e.id, aspect: 'claim', why: '应用与 API 的额度独立' }));
-        } else {
-          const card = item.ref === 'card:' + update.taskId;
-          const key = card ? 'models' : 'amount';
-          const quote = card ? expanded : revised;
+      }));
+      const judge: Judge = async ({ items }) =>
+        items.map(({ item }) => {
+          const a = parked(item.ref);
           a.verdict = 'update';
-          a.entryId = (card ? original : changed).canonicalOfferId!;
-          a.snippets = [quote, 'not on the page'];
-          a.aspects[key] = { state: 'changed', now: card ? '新增 model-v2' : '20 美元', quote };
-          const fields = Object.fromEntries(Object.keys(item.terms!).map((k) => [k, null])) as NonNullable<
-            DutyAnswer['fields']
-          >;
-          if (card) fields.models = ['model-v1', 'model-v2'];
-          else fields.valueText = '注册赠送 20 美元 API 额度';
-          a.fields = fields;
-        }
-        return dutyAnswer.parse(a);
+          a.entryId = id;
+          a.officialUrl = url;
+          a.reason = '免费模型清单有变化';
+          a.aspects.models = { state: 'changed', now: extra, quote };
+          a.snippets = [quote];
+          a.fields = Object.fromEntries(
+            Object.keys(item.terms!).map((k) => [k, k === 'models' ? ['model-v1', extra] : null]),
+          ) as DutyAnswer['fields'];
+          return dutyAnswer.parse(a);
+        });
+      const result = await runDuty(
+        { api, read, judge, now: Date.now, log: () => {} },
+        { minutes: 75, maxCalls: 5, backfill: 0 },
+      );
+      expect(result).toMatchObject({ ok: true, note: null, stats: { left: 0, refused: 0 } });
+      return result.stats;
+    }
+    async function decide(action: 'approve' | 'reject') {
+      const rows = pending();
+      expect(rows).toHaveLength(1);
+      await f.service.decideTask(String(rows[0].id), {
+        requestId: 'owner-' + action,
+        expectedRevision: Number(rows[0].revision),
+        action,
+        reason: '人工核对模型',
+        actor: 'owner',
+        role: 'admin',
       });
-    const result = await runDuty(
-      { api, judge, read, now: Date.now, log: () => {} },
-      { minutes: 75, maxCalls: 10, backfill: 40 },
-    );
-    expect(result).toMatchObject({
-      ok: true,
-      note: null,
-      stats: { seen: 3, checked: 3, unreadable: 1, changed: 1, asked: 2, waiting: 1, done: 1, left: 0, refused: 0 },
-    });
-    const decisions = f.sqlite.prepare('select ref,verdict,state,offer_id from duty_decisions').all();
-    expect(decisions).toHaveLength(4);
-    expect(rounds.get('card:' + update.taskId)).toBe(2);
-    expect(rounds.get('card:' + fresh.taskId)).toBe(3);
-    expect(decisions).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          ref: 'card:' + update.taskId,
-          verdict: 'update',
-          state: 'asked',
-          offer_id: original.canonicalOfferId,
-        }),
-        expect.objectContaining({ ref: 'card:' + fresh.taskId, verdict: 'new', state: 'waiting' }),
-        expect.objectContaining({
-          ref: 'card:' + duplicate.taskId,
-          verdict: 'same',
-          state: 'done',
-          offer_id: original.canonicalOfferId,
-        }),
-        expect.objectContaining({
-          ref: 'offer:' + changed.canonicalOfferId,
-          verdict: 'update',
-          state: 'asked',
-          offer_id: changed.canonicalOfferId,
-        }),
-      ]),
-    );
-    expect(
-      f.sqlite.prepare('select fails from offer_passages where offer_id=?').get(offline.canonicalOfferId!),
-    ).toMatchObject({ fails: 1 });
-    expect(
-      f.sqlite.prepare("select count(*) n from review_tasks where kind='terms_change' and state='manual'").get(),
-    ).toEqual({ n: 2 });
-    expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 4 });
-    expect(f.sqlite.prepare('select ok from duty_runs where finished_at is not null').get()).toEqual({ ok: 1 });
+    }
+    expect(await day('model-v2')).toMatchObject({ asked: 1 });
+    await decide('reject');
+    expect(published()).toEqual(['model-v1']);
+    vi.setSystemTime(Date.now() + 86400000);
+    expect(await day('model-v2')).toMatchObject({ asked: 0, parked: 1 });
+    expect(pending()).toHaveLength(0);
+    // Parked offers of the same revision are not fetched again for three days.
+    vi.setSystemTime(Date.now() + 3 * 86400000 + 1000);
+    expect(await day('model-v3')).toMatchObject({ asked: 1 });
+    expect(published()).toEqual(['model-v1']);
+    await decide('approve');
+    expect(published()).toEqual(['model-v1', 'model-v3']);
+    expect(pending()).toHaveLength(0);
   } finally {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     f.sqlite.close();
   }

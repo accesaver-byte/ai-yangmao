@@ -349,3 +349,34 @@ it('matches the shared official URL normalization when filtering passages', asyn
   await f.run();
   expect(f.decisions[0].answer.snippets).toEqual(['old passage']);
 });
+it.each([1, 2])(
+  'logs the original error before finish and preserves it through %i failed finishes',
+  async (failures) => {
+    const f = fixture([]);
+    const base = f.api.getMockImplementation()!;
+    const events: string[] = [];
+    f.log.mockImplementation((line) => events.push(line));
+    f.api.mockImplementation(async (path, body) => {
+      if (path === '/settle') throw new DutyHttpError(503);
+      if (path.endsWith('/finish')) {
+        events.push('finish');
+        if (failures-- > 0) throw new DutyHttpError(502);
+      }
+      return base(path, body);
+    });
+    expect(await f.run()).toMatchObject({ ok: false, note: '接口返回 503' });
+    expect(events[0]).toContain('DutyHttpError_503');
+    expect(events.filter((e) => e === 'finish')).toHaveLength(2);
+    expect(events.join(' ')).toContain('DutyHttpError_502');
+  },
+);
+it('reports an unrecorded successful run if both finish attempts fail', async () => {
+  const f = fixture([]);
+  const base = f.api.getMockImplementation()!;
+  f.api.mockImplementation(async (path, body) => {
+    if (path.endsWith('/finish')) throw new Error('private failure');
+    return base(path, body);
+  });
+  expect(await f.run()).toMatchObject({ ok: false, note: expect.stringContaining('收尾') });
+  expect(JSON.stringify(f.log.mock.calls)).not.toContain('private failure');
+});
