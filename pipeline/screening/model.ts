@@ -24,19 +24,20 @@ function reserveOptions(model: string, purpose: 'urgent' | 'normal' | 'backfill'
   return { line: 'screening' as const, purpose };
 }
 
-type Attempt = { text: string; model: string; tokens: number; prompt: number; completion: number; usageKnown: boolean; costCny: number };
+type Attempt = { text: string; truncated?: boolean; model: string; tokens: number; prompt: number; completion: number; usageKnown: boolean; costCny: number };
 
 async function openRouter(model: string, system: string, user: string, timeoutMs: number): Promise<Attempt> {
   const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENROUTER_API_KEY ?? ''}` },
-    body: JSON.stringify({ model, temperature: 0.1, max_tokens: 1024, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
+    body: JSON.stringify({ model, temperature: 0.1, max_tokens: 1024, reasoning: { effort: 'none' }, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) throw Object.assign(new Error(`openrouter ${response.status}`), { httpStatus: response.status });
-  const body = await response.json() as { model?: string; choices?: { message?: { content?: string } }[]; usage?: { total_tokens?: number; prompt_tokens?: number; completion_tokens?: number } };
+  const body = await response.json() as { model?: string; choices?: { finish_reason?: string; message?: { content?: string } }[]; usage?: { total_tokens?: number; prompt_tokens?: number; completion_tokens?: number } };
   const usage = body.usage;
   return {
+    truncated: body.choices?.[0]?.finish_reason === 'length',
     text: body.choices?.[0]?.message?.content ?? '', model: typeof body.model === 'string' && body.model && !['gate0', 'derived', 'escalate'].includes(body.model) ? body.model : 'unknown', tokens: usage?.total_tokens ?? 0, prompt: usage?.prompt_tokens ?? 0, completion: usage?.completion_tokens ?? 0, costCny: 0,
     usageKnown: Number.isFinite(usage?.total_tokens) && Number.isFinite(usage?.prompt_tokens) && Number.isFinite(usage?.completion_tokens),
   };
@@ -123,6 +124,13 @@ export async function callScreeningModel(i: {
       const routed = model === 'openrouter/free';
       const response = { text: result.text, model: result.model, calibrated: !routed && active.some(item => item.model === result.model),
         paid: !!step.price, tokens: result.tokens, costCny: result.costCny, routed };
+      // A length-limited answer may still parse. Never return its verdict if the chain runs out.
+      if (result.truncated) {
+        counts.invalid++;
+        failed = true;
+        lastInvalid = { ...response, text: '' };
+        break;
+      }
       note = i.retryNote?.(result.text) ?? '';
       if (!note) {
         counts.ok++;
