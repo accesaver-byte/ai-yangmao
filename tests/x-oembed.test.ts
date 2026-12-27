@@ -36,7 +36,7 @@ describe('X oEmbed reader',()=>{
 describe('AIHOT 5xx',()=>{
  const src={id:'aihot-resets',kind:'aihot',url:'https://aihot.news/api/v1/codex-resets'} as Source;
  const run=async(statuses:number[])=>{
-  vi.useFakeTimers();let n=0;const fetch=vi.fn(async()=>{const status=statuses[Math.min(n++,statuses.length-1)];return new Response(status===200?'{"events":[]}':'down',{status});});vi.stubGlobal('fetch',fetch);
+  vi.useFakeTimers();let n=0;const fetch=vi.fn(async()=>{const status=statuses[Math.min(n++,statuses.length-1)];return new Response(status===200?'{"events":[{"id":"old","createdAt":"2025-01-01T00:00:00Z","posts":[]}]}':'down',{status});});vi.stubGlobal('fetch',fetch);
   const result=aihot(src).then(()=>'ok',e=>(e as Error).message);await vi.runAllTimersAsync();return {result:await result,calls:fetch.mock.calls.length};
  };
  it('recovers from intermittent 522s',async()=>expect(await run([522,522,200])).toEqual({result:'ok',calls:3}));

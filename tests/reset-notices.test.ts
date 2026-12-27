@@ -5,14 +5,14 @@ import worker from '../src/worker/index';
 let f:ReturnType<typeof identityDb>;
 const env=()=>({DB:f.db,ASSETS:{} as Fetcher,INGEST_TOKEN:'test-ingest-token-123',ADMIN_TOKEN:'test-admin-token-123',IDENTITY_MODE:'enforce'} as const);
 const event={product:'claude',eventId:'card',kind:'reset_credit',titleZh:'卡',announcedAt:'2026-12-22T07:00Z',useBefore:'2026-12-25T15:59+08:00',scope:'Pro、Max、Ultra、Team',officialUrl:'https://x.com/example',termsUrl:null,lane:'held',reason:'待确认',offerId:null};
-const ingest=(...events:unknown[])=>worker.fetch(new Request('https://local.test/api/ingest/reset-events',{method:'POST',headers:{Authorization:'Bearer '+env().INGEST_TOKEN},body:JSON.stringify({events})}),env(),{} as any);
-const preview=()=>buildNotice(env(),'urgent','telegram');
-const claim=()=>claimNotice(env(),'urgent','telegram');
+const ingest=(...events:unknown[])=>worker.fetch(new Request('https://local.test/api/ingest/reset-events',{method:'POST',headers:{Authorization:'Bearer '+env().INGEST_TOKEN},body:JSON.stringify({product:(events[0] as any)?.product??'claude',events})}),env(),{} as any);
+const preview=()=>buildNotice(env(),'reset','telegram');
+const claim=()=>claimNotice(env(),'reset','telegram');
 const at=(day:number,hour=8)=>vi.setSystemTime(Date.UTC(2026,11,day,hour));
 beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});at(22);f=identityDb();});
 afterEach(()=>{vi.useRealTimers();f.sqlite.close();});
 it('sends a held card once and warns again even beyond the announcement window',async()=>{
- expect((await ingest({})).status).toBe(400);
+ expect(await (await ingest({})).json()).toMatchObject({count:0});
  expect((await ingest(event)).status).toBe(200);
  const pair=await Promise.all([claim(),claim()]);
  expect(pair.filter(x=>x.deliveryId)).toHaveLength(1);
@@ -35,7 +35,7 @@ it('preserves publication, distinguishes shared posts and blocks unknown deliver
 });
 it('retries a definite failure, updates a newly known deadline once and respects product selection',async()=>{
  await ingest({...event,useBefore:null});
- expect((await buildNotice({...env(),RESET_NOTICE_PRODUCTS:'codex'},'urgent','telegram')).resetAlerts).toEqual([]);
+ expect((await buildNotice({...env(),RESET_NOTICE_PRODUCTS:'codex'},'reset','telegram')).resetAlerts).toEqual([]);
  const first=await claim();expect(first.resetAlerts[0].line).toContain('无截止说明');
  await ackDelivery(env(),first.deliveryId!,'failed');
  const retry=await claim();expect(retry.resetAlerts).toHaveLength(1);
@@ -44,6 +44,8 @@ it('retries a definite failure, updates a newly known deadline once and respects
  await ackDelivery(env(),update.deliveryId!,'sent');expect((await preview()).resetAlerts).toEqual([]);
 });
 it('alarms start, repeat after 24h, then recover once',async()=>{
+ const claim=()=>claimNotice({...env(),RESET_NOTICE_PRODUCTS:'claude'},'urgent','telegram');
+ const preview=()=>buildNotice({...env(),RESET_NOTICE_PRODUCTS:'claude'},'urgent','telegram');
  await ingest({...event,lane:'failed'});at(22,10);
  const first=await claim();expect(first.alarmAlerts.some(x=>x.key==='reset_lane')).toBe(true);
  await ackDelivery(env(),first.deliveryId!,'sent');
@@ -78,21 +80,11 @@ it('published notices survive stale parallel snapshots and a deadline change dur
  at(22,11);await ingest({...event,useBefore:'2026-12-26T12:00:00Z'});
  await ackDelivery(env(),first.deliveryId!,'sent');
  expect(f.sqlite.prepare('SELECT first_seen_at FROM reset_events').get()).toEqual(seen);
- expect((await claimNotice(env(),'urgent','telegram',snapshot)).deliveryId).toBeUndefined();
+ expect((await claimNotice(env(),'reset','telegram',snapshot)).deliveryId).toBeUndefined();
  const update=await claim();expect(update.resetAlerts[0].line).toContain('截止更新');
  await ackDelivery(env(),update.deliveryId!,'sent');
  at(25,13);expect((await preview()).resetAlerts[0].line).toContain('还剩约 23 小时');
  at(26,12);expect((await preview()).resetAlerts).toEqual([]);
-});
-it('tracks reset source failures from their first failure and clears on success',async()=>{
- f.sqlite.exec("INSERT INTO sources(id,kind,url,tier) VALUES('aihot-resets','aihot','https://example.test','site'); UPDATE sources SET fail_streak=1 WHERE id='aihot-resets'");
- const since=f.sqlite.prepare("SELECT failed_since FROM sources WHERE id='aihot-resets'").get()!.failed_since;
- vi.setSystemTime(Date.parse(String(since))+7199999);
- expect((await preview()).alarmAlerts.some(x=>x.key==='reset_lane')).toBe(false);
- vi.setSystemTime(Date.parse(String(since))+7200000);
- expect((await preview()).alarmAlerts.some(x=>x.key==='reset_lane')).toBe(true);
- f.sqlite.exec("UPDATE sources SET fail_streak=0 WHERE id='aihot-resets'");
- expect((await preview()).alarmAlerts.some(x=>x.key==='reset_lane')).toBe(false);
 });
 it('announces a published direct reset once without requiring a deadline',async()=>{
  const published={...event,kind:'direct_reset',product:'grok',lane:'published',useBefore:null,offerId:'grok-1'};
@@ -102,4 +94,73 @@ it('announces a published direct reset once without requiring a deadline',async(
  await ackDelivery(env(),first.deliveryId!,'sent');
  await ingest(published);
  expect((await preview()).resetAlerts).toEqual([]);
+});
+it.each([['pending',16],['unknown',121]] as const)('reclaims %s on Telegram only and rejects late ack',async(status,minutes)=>{
+ await ingest(event);
+ const first=await claim();
+ expect(Object.keys(JSON.parse(String(f.sqlite.prepare('SELECT payload FROM deliveries').get()?.payload)))).toEqual(['resetAlerts']);
+ if(status==='unknown')await ackDelivery(env(),first.deliveryId!,'unknown');
+ f.sqlite.prepare("INSERT INTO deliveries(id,fingerprint,kind,channel,status,payload,created_at,updated_at) VALUES('f','f','digest','feishu',?,'{}',?,?)").run(status,new Date().toISOString(),new Date().toISOString());
+ vi.setSystemTime(Date.now()+minutes*60000);
+ const retry=await claim();
+ expect(retry.deliveryId).toBeTruthy();expect(retry.deliveryId).not.toBe(first.deliveryId);
+ expect((await ackDelivery(env(),first.deliveryId!,'sent')).code).toBe(409);
+ expect(f.sqlite.prepare('SELECT announced_notice_at FROM reset_events').get()?.announced_notice_at).toBeNull();
+ expect(f.sqlite.prepare("SELECT status FROM deliveries WHERE id='f'").get()?.status).toBe(status);
+ await ackDelivery(env(),retry.deliveryId!,'sent');
+});
+it('starts the grace period on first check and withholds heartbeats on partial rejection',async()=>{
+ const alarm=async()=> (await buildNotice({...env(),RESET_NOTICE_PRODUCTS:'claude'},'urgent','telegram')).alarmAlerts.find(a=>a.key==='reset_lane');
+ expect(await alarm()).toBeUndefined();
+ at(22,11);expect(await alarm()).toBeUndefined();
+ at(22,12);expect((await alarm())?.textZh).toContain('Claude');
+ await ingest();expect(await alarm()).toBeUndefined();
+ const heartbeat=()=>f.sqlite.prepare("SELECT ok_at,last_error FROM reset_heartbeats WHERE product='claude'").get()!;
+ const ok=heartbeat().ok_at;
+ at(22,16);
+ expect(await (await ingest(event,{...event,eventId:'bad',useBefore:'invalid'})).json()).toMatchObject({count:1,rejected:['bad']});
+ expect(heartbeat().ok_at).toEqual(ok);expect(heartbeat().last_error).toContain('bad');
+ expect((await alarm())?.textZh).toContain('bad');
+ expect((await preview()).resetAlerts).toHaveLength(1);
+});
+it('keeps five-day-old live cards, waits six hours and isolates urgent',async()=>{
+ await ingest({...event,announcedAt:'2026-12-17T08:00:00Z',useBefore:'2026-12-23T07:00:00Z'},{...event,eventId:'old',announcedAt:'2026-12-17T08:00:00Z',useBefore:null});
+ const n=await claim();expect(n.resetAlerts).toHaveLength(1);
+ await ackDelivery(env(),n.deliveryId!,'sent');
+ at(22,13);expect((await preview()).resetAlerts).toHaveLength(0);
+ at(22,14);expect((await preview()).resetAlerts[0].expiry).toBe(true);
+ expect((await buildNotice(env(),'urgent','telegram')).resetAlerts??[]).toEqual([]);
+});
+it('delivers quiet digests and alarms only after 26 hours without confirmation',async()=>{
+ f.sqlite.exec("UPDATE leads SET status='linked'");
+ const alarm=async()=> (await buildNotice(env(),'urgent','telegram')).alarmAlerts.map(a=>a.key);
+ expect(await alarm()).toContain('digest_missing');
+ const digest=await claimNotice(env(),'digest','telegram');expect(digest.deliveryId).toBeTruthy();
+ await ackDelivery(env(),digest.deliveryId!,'sent');
+ expect((await claimNotice(env(),'digest','telegram')).alreadySent).toBe(true);
+ at(23,10);expect(await alarm()).not.toContain('digest_missing');
+ at(23,11);expect(await alarm()).toContain('digest_missing');
+ expect((await alarm()).some(k=>k.startsWith('health_'))).toBe(false);
+});
+it('uses configured D1 rows and reports sweep failures in the digest only',async()=>{
+ const configured={...env(),CF_ANALYTICS_TOKEN:'fixture',D1_DAILY_READ_LIMIT:'200000000'};
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:{viewer:{accounts:[{d1AnalyticsAdaptiveGroups:[{sum:{rowsRead:127000000,rowsWritten:0}}]}]}}})));
+ try{
+  f.sqlite.exec("INSERT INTO runs(kind,ok) VALUES('sweep',0)");
+  const n=await buildNotice(configured,'digest','telegram');
+  expect(n.d1Alert).toBeNull();expect(n.healthSummary).toContain('快速研判');
+  expect((await buildNotice({...configured,D1_DAILY_READ_LIMIT:'150000000'},'digest','telegram')).d1Alert).toMatchObject({limit:150000000,custom:true});
+  expect((await buildNotice(env(),'urgent','telegram')).alarmAlerts.some(x=>x.key==='health_sweep')).toBe(false);
+ }finally{vi.unstubAllGlobals();}
+});
+it('rejects reset on Feishu and preserves every mark beyond the digest display cap',async()=>{
+ const response=await worker.fetch(new Request('https://local.test/api/admin/notify/claim',{method:'POST',headers:{Authorization:'Bearer '+env().ADMIN_TOKEN},body:JSON.stringify({channel:'feishu',kind:'reset'})}),env(),{} as any);
+ expect(response.status).toBe(400);
+ const {displayOffer}=await import('./fixtures/identity/offer');
+ for(let i=0;i<12;i++)f.sqlite.prepare(`INSERT INTO offers(id,platform_id,title,type,modalities,claim_method,requirements,audience,value_text,end_kind,source_tz,review_state,evidence,steps)
+ VALUES(?,'vendor','Trial','new','["code"]','signup','["none"]','all','10 USD','unknown','UTC','approved',?,'[]')`).run('o'+i,JSON.stringify(displayOffer().evidence));
+ const n=await claimNotice(env(),'digest','telegram');
+ expect(n.marks).toHaveLength(12);
+ await ackDelivery(env(),n.deliveryId!,'sent');
+ expect(f.sqlite.prepare('SELECT count(*) n FROM notifications').get()?.n).toBe(12);
 });

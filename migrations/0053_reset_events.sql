@@ -14,12 +14,10 @@ CREATE TABLE notice_incidents (
  key TEXT PRIMARY KEY, since TEXT NOT NULL, text_zh TEXT NOT NULL, sent_at TEXT NOT NULL,
  active INTEGER NOT NULL, revision INTEGER NOT NULL
 );
-ALTER TABLE sources ADD COLUMN failed_since TEXT;
-CREATE TRIGGER source_failure_start AFTER UPDATE OF fail_streak ON sources
-WHEN NEW.fail_streak=0 OR OLD.fail_streak=0 OR OLD.failed_since IS NULL
-BEGIN
- UPDATE sources SET failed_since=CASE WHEN NEW.fail_streak>0 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END WHERE id=NEW.id;
-END;
+CREATE TABLE reset_heartbeats(product TEXT PRIMARY KEY, ok_at TEXT, last_error TEXT);
+CREATE TABLE reset_monitor_start(product TEXT PRIMARY KEY, checked_at TEXT NOT NULL);
+CREATE INDEX reset_live_unannounced ON reset_events(use_before) WHERE announced_notice_at IS NULL;
+CREATE INDEX digest_confirmation ON deliveries(channel,kind,status,updated_at);
 CREATE INDEX screening_recent ON screening_decisions(created_at);
 CREATE INDEX tasks_recent ON review_tasks(created_at);
 CREATE INDEX decisions_policy_recent ON review_decisions(created_at) WHERE actor GLOB 'policy:*';

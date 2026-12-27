@@ -1,9 +1,11 @@
-import {AIHOT_RESET_PROFILES} from '../shared/aihot-reset';
+import {products,selectedProducts} from './reset-notices';
+import type {Env} from './index';
 
 const hour=3600_000;
 type Alarm={key:string;since:string;textZh:string};
 type Incident={key:string;since:string;text_zh:string;revision:number;active:number;sent_at:string};
-export async function noticeAlarms(db:D1Database,now:Date,lastOk:string|null,legacy:Record<string,string>){
+export async function noticeAlarms(env:Env,now:Date){
+ const db=env.DB;
  const iso=now.toISOString(),day=new Date(+now-24*hour).toISOString(),cut=new Date(+now-2*hour).toISOString();
  const previous=new Map((await db.prepare('SELECT * FROM notice_incidents').all<Incident>()).results.map(r=>[r.key,r]));
  const alarms:Alarm[]=[];
@@ -11,12 +13,25 @@ export async function noticeAlarms(db:D1Database,now:Date,lastOk:string|null,leg
   const old=previous.get(key);
   alarms.push({key,textZh,since:old?.active?old.since:since});
  }
- const sources=Object.values(AIHOT_RESET_PROFILES).map(p=>p.source);
- const failed=await db.prepare(`SELECT id,coalesce(failed_since,last_ok_at,created_at) AS since FROM sources
- WHERE id IN (SELECT value FROM json_each(?1)) AND enabled=1 AND fail_streak>0 AND coalesce(failed_since,last_ok_at,created_at)<=?2
- UNION ALL SELECT product||' / '||event_id,announced_at FROM reset_events WHERE lane='failed' AND announced_at<=?2 ORDER BY since LIMIT 5`)
- .bind(JSON.stringify(sources),cut).all<{id:string;since:string}>();
- if(failed.results.length)add('reset_lane','重置采集或上架失败已达 2 小时：'+failed.results.map(r=>r.id).join('、'),new Date(Date.parse(failed.results[0].since)+2*hour).toISOString());
+ const selected=JSON.stringify(selectedProducts(env));
+ // A first alarm check starts grace without inventing a successful heartbeat.
+ await db.prepare('INSERT OR IGNORE INTO reset_monitor_start(product,checked_at) SELECT value,?2 FROM json_each(?1)').bind(selected,iso).run();
+ const failed=await db.prepare(`SELECT m.product,coalesce(h.ok_at,m.checked_at) since,coalesce(h.last_error,'超过 3 小时无心跳') reason,3 hours
+ FROM reset_monitor_start m LEFT JOIN reset_heartbeats h USING(product)
+ WHERE m.product IN (SELECT value FROM json_each(?1)) AND coalesce(h.ok_at,m.checked_at)<?2
+ UNION ALL SELECT product,announced_at,coalesce(reason,'事件上架失败')||' ('||event_id||')',2
+ FROM reset_events WHERE lane='failed' AND announced_at<=?3 ORDER BY since`)
+ .bind(selected,new Date(+now-3*hour).toISOString(),cut).all<{product:keyof typeof products;since:string;reason:string;hours:number}>();
+ if(failed.results.length){
+  const reasons=new Map<string,string>();
+  for(const r of failed.results)if(!reasons.has(r.product+':'+r.hours))reasons.set(r.product+':'+r.hours,products[r.product]+' '+r.reason.slice(0,120));
+  add('reset_lane','重置异常：'+[...reasons.values()].join('；'),new Date(Math.min(...failed.results.map(r=>Date.parse(r.since)+r.hours*hour))).toISOString());
+ }
+ const recent=await db.prepare(`SELECT
+ (SELECT finished_at FROM runs WHERE kind='collect' AND ok=1 ORDER BY finished_at DESC LIMIT 1) lastOk,
+ (SELECT updated_at FROM deliveries WHERE channel='telegram' AND kind='digest' AND status='sent' ORDER BY updated_at DESC LIMIT 1) digest`).first<{lastOk:string|null;digest:string|null}>();
+ const lastOk=recent?.lastOk,digest=recent?.digest;
+ if(!digest||+now-Date.parse(digest)>26*hour)add('digest_missing','管理员日报超过 26 小时未确认送达',digest?new Date(Date.parse(digest)+26*hour).toISOString():iso);
  const stats=await db.prepare(`SELECT count(*) n,sum(EXISTS(SELECT 1 FROM json_each(downgrade_json) WHERE value='model_output_invalid')) invalid,
  (SELECT count(*) FROM review_tasks WHERE created_at BETWEEN ?1 AND ?2) cards,
  EXISTS(SELECT 1 FROM screening_decisions WHERE applied_at BETWEEN ?1 AND ?2) OR
@@ -26,12 +41,11 @@ export async function noticeAlarms(db:D1Database,now:Date,lastOk:string|null,leg
  if(stats&&stats.n>=10&&stats.invalid*2>=stats.n)add('screening_invalid',`过去 24 小时筛选输出无效 ${stats.invalid}/${stats.n}，请检查模型`);
  if(stats&&stats.cards>=10&&!stats.decisions)add('no_auto_decisions',`过去 24 小时新增 ${stats.cards} 张审核卡，自动决策为零`);
  if(!lastOk||+now-Date.parse(lastOk)>8*hour)add('collect_stale',lastOk?'完整采集已超过 8 小时未成功':'完整采集从未成功',lastOk?new Date(Date.parse(lastOk)+8*hour).toISOString():iso);
- for(const [key,text] of Object.entries(legacy))if(text)add('health_'+key,text);
  const alarmAlerts=alarms.filter(a=>{
   const old=previous.get(a.key);
   return !old?.active||old.sent_at<=day;
  }).map(a=>({...a,active:1,revision:previous.get(a.key)?.revision??0}));
- for(const old of previous.values())if(old.active&&!alarms.some(a=>a.key===old.key)){
+ for(const old of previous.values())if(!old.key.startsWith('health_')&&old.active&&!alarms.some(a=>a.key===old.key)){
   alarmAlerts.push({key:old.key,since:old.since,textZh:'已恢复｜'+old.text_zh,active:0,revision:old.revision});
  }
  return {alarms,alarmAlerts};

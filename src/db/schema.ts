@@ -206,7 +206,7 @@ export const deliveries = sqliteTable('deliveries', {
   id: text('id').primaryKey(),
   fingerprint: text('fingerprint').notNull().unique(),
   channel: text('channel', { enum: ['telegram', 'feishu'] }).notNull(),
-  kind: text('kind', { enum: ['digest', 'urgent', 'health'] }).notNull(),
+  kind: text('kind', { enum: ['digest', 'urgent', 'reset', 'health'] }).notNull(),
   status: text('status', { enum: ['pending', 'sent', 'unknown', 'released'] }).notNull().default('pending'),
   payload: text('payload', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
   error: text('error'),
