@@ -26,7 +26,7 @@ export async function settle(db: D1Database, runId: string, only?: string) {
             {
               requestId: 'settle:' + r.id,
               actor: 'policy:duty-v1',
-              role: 'admin',
+              role: 'reviewer',
               expectedRevision: r.task_revision,
               action: 'approve',
               reason: '值班编辑等待期已满，依据与条款未变',
@@ -51,9 +51,15 @@ export async function settle(db: D1Database, runId: string, only?: string) {
     } else {
       await db
         .prepare(
-          "update duty_decisions set state='dropped',detail_json=json_set(detail_json,'$.problems',json_array(?)) where id=? and state='waiting'",
+          "update duty_decisions set state=?,created_at=case when ?='parked' then ? else created_at end,detail_json=json_set(detail_json,'$.problems',json_array(?)) where id=? and state='waiting'",
         )
-        .bind(problem, r.id)
+        .bind(
+          problem === 'approval_guard' ? 'parked' : 'dropped',
+          problem === 'approval_guard' ? 'parked' : 'dropped',
+          new Date().toISOString(),
+          problem,
+          r.id,
+        )
         .run();
       dropped++;
     }

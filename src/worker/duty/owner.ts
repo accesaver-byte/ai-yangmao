@@ -1,3 +1,4 @@
+import { ASPECTS } from '../../shared/duty';
 import { IdentityService } from '../identity/service';
 import { IdentityError } from '../identity/store';
 import { reopenLeadClosure } from '../identity/lead-closure';
@@ -22,9 +23,28 @@ type Decision = {
   created_at: string;
   detail_json: string;
 };
+function decisionLine(row: Decision, d: Detail) {
+  if (row.verdict === 'ended') return row.line_zh + '｜已结束';
+  if (row.verdict !== 'update') return row.line_zh;
+  const labels = { amount: '额度', models: '模型', audience: '对象', claim: '领取', deadline: '截止', available: '状态' };
+  const changes = ASPECTS.flatMap((key) => {
+    const aspect = d.answer?.aspects[key];
+    if (aspect?.state !== 'changed') return [];
+    const value =
+      key === 'models' && Array.isArray(d.fields?.models) && d.target
+        ? d.target.terms.models.length + ' 个 → ' + d.fields.models.length + ' 个'
+        : aspect.now;
+    return [labels[key] + ' ' + value];
+  })
+    .join('；')
+    .replace(/[\r\n]+/g, ' ');
+  return row.line_zh + (changes ? '｜' + Array.from(changes).slice(0, 60).join('') : '');
+}
 export async function listDuty(db: D1Database, days: number) {
   const rows = await db
-    .prepare('select * from duty_decisions where created_at>=? order by created_at desc')
+    .prepare(
+      "select * from duty_decisions where created_at>=? and not (ref like 'offer:%' and verdict='same') order by created_at desc",
+    )
     .bind(new Date(Date.now() - days * 86400000).toISOString())
     .all<Decision>();
   return rows.results.map((r) => {
@@ -32,7 +52,7 @@ export async function listDuty(db: D1Database, days: number) {
       a = d.answer;
     return {
       id: r.id,
-      line: r.line_zh,
+      line: decisionLine(r, d),
       verdict: r.verdict,
       state: r.state,
       reason: [a?.reason, ...(d.problems ?? [])].filter(Boolean).join(' · '),
@@ -117,7 +137,7 @@ async function reverseOffer(db: D1Database, row: Decision, d: UndoDetail, who: s
   }
   const task = await db
     .prepare(
-      `select t.state,t.revision,t.entity_id,t.version_id,t.base_version_id,r.action,r.id as decision,
+      `select t.state,t.revision,t.entity_id,r.action,r.id as decision,
  (select id from review_decisions where entity_id=t.entity_id and action='approve' order by rowid desc limit 1) latest
  from review_tasks t left join review_decisions r on r.id=t.decision_id where t.id=?`,
     )
@@ -126,8 +146,6 @@ async function reverseOffer(db: D1Database, row: Decision, d: UndoDetail, who: s
       state: string;
       revision: number;
       entity_id: string;
-      version_id: string;
-      base_version_id: string;
       action: string;
       decision: string;
       latest: string;
@@ -144,19 +162,6 @@ async function reverseOffer(db: D1Database, row: Decision, d: UndoDetail, who: s
     builder.require("exists(select 1 from review_tasks where id=? and state in ('manual','open'))", [row.task_id]);
     builder.update('review_tasks', { state: 'cancelled', revision: task.revision + 1 }, 'id=?', [row.task_id]);
     builder.remove('offer_proposals', 'offer_id=?', [id]);
-    if (task.version_id === task.base_version_id) {
-      const v = await db
-        .prepare('select display_candidate_json from benefit_versions where id=?')
-        .bind(task.version_id)
-        .first<string>('display_candidate_json');
-      if (!v) throw conflict();
-      builder.update(
-        'benefit_versions',
-        { display_candidate_json: JSON.stringify({ ...JSON.parse(v), ...d.previous }) },
-        'id=?',
-        [task.version_id],
-      );
-    }
     builder.update('benefit_entities', { business_revision: e.business_revision + 1 }, 'id=?', [e.id]);
     const result = await commitIdentityMutation(
       db,
@@ -264,22 +269,18 @@ export async function dutyDigest(db: D1Database, now: Date) {
     .bind(r.id, new Date(+now - 8 * 86400000).toISOString(), new Date(+now - 8 * 86400000).toISOString())
     .all<Decision & { vendor: string; task_state: string; actor: string }>();
   const active = rows.results.filter((x) => !JSON.parse(x.detail_json).reuse);
-  const list = (state: string) =>
+  const list = (state: string, listing = false) =>
     active
-      .filter((x) => x.state === state && ['open', 'manual', 'checking'].includes(x.task_state))
+      .filter(
+        (x) => x.state === state && (x.verdict === 'new') === listing && ['open', 'manual', 'checking'].includes(x.task_state),
+      )
       .map((x) => {
         const detail: Detail = JSON.parse(x.detail_json);
-        const after = detail.fields?.models,
-          before = detail.target?.terms.models;
-        const diff =
-          Array.isArray(after) && before
-            ? '｜模型 ' + before.length + ' 个 → ' + after.length + ' 个'
-            : detail.fields?.claimEnd
-              ? '｜截止 ' + detail.fields.claimEnd
-              : '';
         return {
           title:
-            x.verdict === 'new' ? [x.vendor, detail.fields?.title ?? x.line_zh].filter(Boolean).join('｜') : x.line_zh + diff,
+            x.verdict === 'new'
+              ? [x.vendor, detail.fields?.title ?? x.line_zh].filter(Boolean).join('｜')
+              : decisionLine(x, detail),
           url: 'https://ai-yangmao.com/#admin-offer-' + encodeURIComponent(x.offer_id!),
         };
       });
@@ -301,7 +302,8 @@ export async function dutyDigest(db: D1Database, now: Date) {
     note: ny(new Date(r.started_at)) === today ? r.note : null,
     seen: ny(new Date(r.started_at)) === today ? (stats.seen ?? 0) : 0,
     checked: ny(new Date(r.started_at)) === today ? (stats.checked ?? 0) : 0,
-    waiting: list('waiting'),
+    waiting: list('waiting', true),
+    updating: list('waiting'),
     asked: list('asked'),
     same: current.filter((x) => x.state === 'done' && x.verdict === 'same' && !x.ref.startsWith('offer:')).length,
     rejected: current.filter((x) => x.state === 'done' && x.verdict === 'reject').length,

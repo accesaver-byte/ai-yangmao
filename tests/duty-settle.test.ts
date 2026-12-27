@@ -50,7 +50,12 @@ it.each(['edit', 'reject', 'guard'])('drops %s and never retries', async (action
   if (action === 'guard') f.sqlite.exec('update review_tasks set base_version_id=version_id');
   expect((await settle()).dropped).toBe(1);
   expect((await settle()).dropped).toBe(0);
-  expect(decision().state).toBe('dropped');
+  expect(decision().state).toBe(action === 'guard' ? 'parked' : 'dropped');
+  if (action === 'guard') {
+    f.sqlite.exec("update duty_runs set finished_at='2020-01-01';update duty_decisions set created_at=datetime('now','-1 day')");
+    await f.call('runs', { runId: 'tomorrow' });
+    expect((await f.call('work?kind=card')).body.items).toEqual([]);
+  }
   if (action === 'guard') expect(JSON.parse(decision().detail_json).problems).toContain('approval_guard');
   if (action === 'reject') expect(decision().outcome).toBe('wrong');
 });
@@ -134,14 +139,12 @@ it.each(['v1', 'v2'] as const)('publishes all-unknown %s identity candidates via
       verifiedAt: '2026-12-01',
       revision: 1,
     };
-    f.sqlite
-      .prepare('update membership_catalog set data_json=? where id=1')
-      .run(
-        JSON.stringify({
-          products: [product],
-          plans: [{ ...product, id: 'vendor-pro', productId: 'vendor', name: 'Vendor Pro', billing: 'paid' }],
-        }),
-      );
+    f.sqlite.prepare('update membership_catalog set data_json=? where id=1').run(
+      JSON.stringify({
+        products: [product],
+        plans: [{ ...product, id: 'vendor-pro', productId: 'vendor', name: 'Vendor Pro', billing: 'paid' }],
+      }),
+    );
   }
   const input = await request(f, 'card', { verdict: 'new', fields, membership });
   expect(await submit(f, input)).toMatchObject({ state: 'waiting' });

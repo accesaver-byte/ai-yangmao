@@ -117,7 +117,7 @@ async function close(db: D1Database, r: Row, d: Detail) {
     expectedRevision: Number(item.revision),
     actor,
     action: 'reject',
-    role: 'admin',
+    role: 'reviewer',
     reason,
     reasonCode,
   });
@@ -245,7 +245,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     if (!d.step && prior.state === 'waiting' && prior.due_at && prior.due_at <= new Date().toISOString()) {
       const settled = await settle(db, runId, prior.id);
       if (settled.published) return { state: 'done', problems: [] };
-      if (settled.dropped) return { state: 'dropped', problems: ['approval_guard'] };
+      if (settled.dropped) {
+        const parked = await db.prepare("select 1 from duty_decisions where id=? and state='parked'").bind(prior.id).first();
+        return parked ? { state: 'parked', problems: ['approval_guard'] } : dropped;
+      }
     }
     if (!d.step) return { state: prior.state, problems: d.problems ?? [] };
     if (!(await db.prepare('select 1 from duty_runs where id=? and finished_at is null').bind(runId).first())) return dropped;
