@@ -106,3 +106,10 @@ describe('review workspace navigation',()=>{
  });
 
 });
+it('escapes duty titles, quotes and reasons in spot checks',async()=>{
+ const f=fixture(()=>({items:[],cards:[],refusals:[],updates:[],decisions:[{id:'one',state:'done',verdict:'same',line:'<img src=x>',quotes:['<script>x</script>'],reason:'<svg onload=x>',officialUrl:'javascript:alert(1)'}]}));
+ await f.run("loadSpotCheck(document.querySelector('#admBody'))");
+ const box=f.document.querySelector('[data-spot-duty]')!;
+ expect(box.textContent).toContain('<img src=x>');expect(box.textContent).toContain('<script>x</script>');
+ expect(box.querySelector('script,img,svg,[href^="javascript:"]')).toBeNull();
+});
