@@ -70,6 +70,8 @@ Worker UTC 00:00对应东京09:00、上海08:00。Hermes未设置独立任务时
 
 **仓库通知机器人（2026-11-26 管理员要求与 Hermes 对话分开）**：Hermes 只负责定时调度。`.prod.secrets` 写入 `YM_TELEGRAM_BOT_TOKEN`（BotFather 新建的机器人）与 `YM_TELEGRAM_CHAT_ID` 后，`ym dispatch` 与每小时健康告警（`ym send`）直接调用 Telegram Bot API 发出，Hermes 定时任务的输出为空、不再转发；任一未配置时沿用 `hermes send`（Hermes 的机器人）。`ym telegram-status` 查看当前通道，`ym telegram-chats` 在给新机器人发过一条消息后列出 chat_id。机器人发送失败时健康告警回退由 Hermes 送达；脚本异常的失败通知仍走 Hermes。修改 `integrations/hermes/scripts/` 后须把脚本同步到 `~/.hermes/scripts/`（安装脚本会一并重建定时任务）。
 
+**Discord 通道**：进程环境变量 `YM_HERMES_DISCORD_CHANNEL`（17–20 位频道 ID，不从 `.prod.secrets` 读取）存在时，`ym dispatch` 与 `ym send` 改经 `hermes send --to discord:<频道 ID>` 发出，优先于 Telegram 机器人；ID 格式不对则报失败、不发送。由 `scripts/install-hermes.sh` 写入 `~/.hermes/scripts/ai-yangmao-*.sh`，定时任务的投递目标同步设为该频道；重新安装时沿用已装的频道，首次启用或更换用 `YM_HERMES_DISCORD_CHANNEL=<频道 ID> bash scripts/install-hermes.sh`，改回 Telegram 则把它显式设为空。`ym telegram-status` 不反映 Discord 通道。
+
 两种collect任务共用并发组、不取消正在执行的任务，默认研判最多50条。快速通道采AIHOT与社区feed，之后研判并执行待审官方补证；全量再处理其他官方信源。已批准条目不再因旧证据页定期重抓而转待核验；新发现的明确业务变化仍生成待审更新。初抽最多15分钟，并给后续补证留时间；整轮40分钟工作窗口，Actions45分钟限时。
 
 人工补录优先；调度给自动发现留名额，并保留20%最老积压。排序只决定先后。成功入库后才标linked；部分失败、未知平台、重要福利漏抽等转reviewing，并自动进入受阻线索官方复核。取不到原文时可用备注/摘要形成媒体级稿；失效补录不无限占据new队首。后台支持状态筛选和游标分页，全部受阻线索在待审区有进度与处理入口；可筛选已关联/已结束追溯依据。详见自动官方复核文档的受阻线索环节。
