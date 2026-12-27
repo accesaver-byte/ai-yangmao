@@ -146,3 +146,54 @@ describe('homepage intro', () => {
     expect(readFileSync('web/build.sh', 'utf8')).toContain('免费大模型 Token、API 额度、会员和生图生视频次数，每天汇总，条条可追官方出处。');
   });
 });
+
+describe('reset clock by product', () => {
+  const resets = (f: ReturnType<typeof fixture>) => {
+    publicOffer(f.run, { tags: ['reset'] });
+    f.run(`PLATFORMS=[['openai','OpenAI'],['google','Google'],['xai','xAI'],['moonshot','Kimi']].map(([id,name])=>({id,name,type:'lab'}));PLATFORMS.forEach(p=>PMAP[p.id]=p);
+      OFFERS=[['openai','Codex 重置',2],['openai','Codex 重置',6],['openai','Codex 重置',12],['google','Antigravity 使用额度重置',1],['google','Antigravity 使用额度重置',21],['google','Gemini 用量重置',3],['xai','Grok Bot 重置',4]]
+        .map(([p,t,ago],i)=>({...OFFERS[0],id:'r'+i,p,t,plat:PMAP[p],publishedAt:new Date(NOW-ago*DAY).toISOString()}));
+      main().innerHTML='<div id="resetBody">'+resetBlock()+'</div>';drawResetClock();bindResetProducts();`);
+  };
+  const plotted = (f: ReturnType<typeof fixture>) => f.charts.get('cReset').series[0].data.reduce((n: number, d: any) => n + d.value[2], 0);
+  it('counts each product separately and never averages gaps across products', () => {
+    const f = fixture(() => ({}), '#insights'); resets(f);
+    const rows = [...f.document.querySelectorAll('#resetBody tbody tr')].map(r => [...r.querySelectorAll('td')].map(c => c.textContent));
+    expect(rows.map(r => r.slice(0, 3))).toEqual([['Codex', '3 次', '5.0 天'], ['Antigravity', '2 次', '20.0 天'], ['Google', '1 次', '—'], ['Grok Bot', '1 次', '—']]);
+    expect(f.document.querySelector('#resetBody .kpi')).toBeNull();
+    expect(plotted(f)).toBe(7);
+  });
+  it('filters the numbers, chart and list to the chosen product and back', () => {
+    const f = fixture(() => ({}), '#insights'); resets(f);
+    const pick = (name: string) => click(f, f.document.querySelector(`[data-reset-product="${name}"]`)!);
+    pick('Codex');
+    expect(f.document.querySelector('[data-reset-product="Codex"]')!.getAttribute('aria-pressed')).toBe('true');
+    expect([...f.document.querySelectorAll('#resetBody .k-v')].map(x => x.textContent)).toEqual(['3次', '5.0天', '2 天前']);
+    expect(plotted(f)).toBe(3);
+    expect(f.document.querySelector('#resetBody .rows')!.textContent).not.toContain('Antigravity');
+    pick('Grok Bot');
+    expect(f.document.querySelector('#resetBody')!.textContent).toContain('只有 1 次');
+    pick('all');
+    expect(plotted(f)).toBe(7);
+  });
+  it('disposes the previous chart on every switch', () => {
+    const f = fixture(() => ({}), '#insights'); resets(f);
+    for (const name of ['Codex', 'Antigravity', 'all', 'Codex']) {
+      click(f, f.document.querySelector(`[data-reset-product="${name}"]`)!);
+      expect(f.liveCharts.size).toBe(1);
+      expect(f.run('CHARTS.size')).toBe(1);
+    }
+  });
+  it('counts resets without an exact time but keeps them out of gaps, latest and the chart', () => {
+    const f = fixture(() => ({}), '#insights'); resets(f);
+    f.run(`OFFERS.push({...OFFERS[0],id:'none',publishedAt:null},{...OFFERS[0],id:'day',publishedAt:ymd(NOW)},
+      {...OFFERS[3],id:'k1',p:'moonshot',plat:PMAP.moonshot,publishedAt:null},{...OFFERS[3],id:'k2',p:'moonshot',plat:PMAP.moonshot,publishedAt:'2026-10-01'});$('#resetBody').innerHTML=resetBlock();bindResetProducts();`);
+    const row = (name: string) => [...f.document.querySelectorAll('#resetBody tbody tr')].map(r => [...r.querySelectorAll('td')].map(c => c.textContent)).find(r => r[0] === name);
+    expect(row('Codex')).toEqual(['Codex', '5 次', '5.0 天', '2 天前']);
+    expect(row('Kimi')).toEqual(['Kimi', '2 次', '—', '—']);
+    click(f, f.document.querySelector('[data-reset-product="Codex"]')!);
+    expect(plotted(f)).toBe(3);
+    click(f, f.document.querySelector('[data-reset-product="Kimi"]')!);
+    expect(f.document.querySelector('#resetBody')!.textContent).toContain('缺少精确时间');
+  });
+});

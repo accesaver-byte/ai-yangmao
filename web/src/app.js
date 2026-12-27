@@ -1080,7 +1080,7 @@ function pInsights() {
     <div class="card"><h3>谁最大方</h3><p class="sub">按官方口径与用量估算分区，面积 = 收录活动的月度参考价值，含已结束历史；申请制另列，未知不当零。</p><div class="chart" id="cTree" style="height:360px"></div><div class="legend">${VALUE_GROUPS.map(([_, label, color]) => `<span><i class="sw" style="background:var(--s${color + 1})"></i>${label}</span>`).join('')}</div></div>
     <div class="card"><div class="row" style="justify-content:space-between"><div><h3>大方榜</h3><p class="sub" style="margin:0">近 6 个月回放：按活动出现月份累加月度参考价值；两种方法分别列值，首帧包含更早历史。</p></div><button class="btn sm pri" type="button" id="racePlay">▶ 回放</button></div><div class="chart" id="cRace" style="height:340px"></div></div>
   </section>
-  <section><div class="card" id="resetBox"><h3>重置时钟</h3><p class="sub">Codex、Claude Code 等额度重置的历史分布（按官方发布时间，换算成你的本地时间）。只展示历史，不预测下一次；次数图保留所有已收录重置，无法估值不当作零。</p>${resetBlock()}</div></section>
+  <section><div class="card" id="resetBox"><h3>重置时钟</h3><p class="sub">Codex、Claude Code 等额度重置的历史分布（按官方发布时间，换算成你的本地时间）。只展示历史，不预测下一次；次数图保留所有已收录重置，无法估值不当作零。平均间隔按产品分开算。</p><div id="resetBody">${resetBlock()}</div></div></section>
   <section class="grid g2">
     <div class="card"><h3>每周新增与结束</h3><p class="sub">最近 12 周</p><div class="chart" id="cTrend" style="height:280px"></div></div>
     <div class="card"><h3>新增羊毛的类型构成</h3><p class="sub">最近 12 周，按周堆叠</p><div class="chart" id="cStack" style="height:280px"></div></div>
@@ -1089,7 +1089,7 @@ function pInsights() {
     <div class="graves">${ended.map(o => { const end = dayIdx(actualEnd(o)); const life = Math.max(1, end - o.since + 1); return `<a class="grave" href="#offer-${o.id}"><span class="rip">R.I.P.</span><b>${esc(o.t)}</b><span>${esc(o.plat.name)}</span><span>存活 <span class="age">${life}</span> 天</span><span class="muted">${md(dayAt(o.since))} – ${md(dayAt(end))}</span>${o.why ? `<span class="chip">${esc(o.why)}</span>` : ''}</a>`; }).join('')}</div>
   </section>`;
 
-  drawResetClock();
+  drawResetClock(); bindResetProducts();
   // 四象限
   const groups = VALUE_GROUPS.map(([group, name, col]) => [name, o => valueGroup(o) === group, col]);
   const live = view(OFFERS.filter(o => statusOf(o) !== 'ended' && valueNumber(o) != null && valueNumber(o) > 0));
@@ -1190,24 +1190,52 @@ function pInsights() {
 }
 
 /* ---------- 重置时钟 ---------- */
-// 带“额度重置”标签的条目；有官方发布时间（精确到时刻）的才参与星期 × 时段分布
-const resetList = () => OFFERS.filter(o => (o.tags || []).includes('reset')).map(o => ({ o, at: o.publishedAt ? new Date(o.publishedAt) : startInstant(o), exact: !!o.publishedAt })).sort((a, b) => b.at - a.at);
+// 带“额度重置”标签的条目都计次数；只有官方发布时间精确到时刻的才参与间隔、最近一次和星期 × 时段分布
+const resetAt = o => !o.publishedAt ? startInstant(o) : new Date(/T\d/.test(o.publishedAt) ? o.publishedAt : o.publishedAt + 'T00:00:00');
+const resetList = () => OFFERS.filter(o => (o.tags || []).includes('reset')).map(o => ({ o, at: resetAt(o), exact: /T\d/.test(o.publishedAt || '') })).sort((a, b) => b.at - a.at);
+// 同一平台可能有多条产品线（Google 目前只收 Antigravity 的重置），间隔只在同一产品内才有意义
+const RESET_PRODUCT = { openai: 'Codex', anthropic: 'Claude', xai: 'Grok Bot' };
+const resetProduct = o => RESET_PRODUCT[o.p] || (o.p === 'google' && /antigravity/i.test(o.t) ? 'Antigravity' : o.plat.name);
+const RESET_VIEW = { product: 'all' };
+function resetStats(list) {
+  const timed = list.filter(x => x.exact), n = timed.length; // list 按时间倒序
+  return { count: list.length, timed: n, avg: n > 1 ? (timed[0].at - timed[n - 1].at) / DAY / (n - 1) : null, last: timed[0]?.at ?? null };
+}
+function resetGroups(list) {
+  const by = new Map();
+  list.forEach(x => { const k = resetProduct(x.o); by.set(k, [...(by.get(k) || []), x]); });
+  return [...by].map(([name, xs]) => ({ name, ...resetStats(xs) })).sort((a, b) => b.count - a.count || (b.last ?? 0) - (a.last ?? 0));
+}
+const resetShown = () => resetList().filter(x => RESET_VIEW.product === 'all' || resetProduct(x.o) === RESET_VIEW.product);
+const resetAgo = at => { if (!at) return '—'; const d = Math.max(0, Math.floor((NOW - at) / DAY)); return d ? `${d} 天前` : '不到 1 天前'; };
+const resetGap = avg => avg == null ? '—' : `${avg.toFixed(1)} 天`;
 function resetBlock() {
-  const list = resetList();
-  if (list.length < 3) return emptySheep(list.length ? `已收录 ${list.length} 次重置，满 3 次后显示分布。` : '还没有收录到额度重置。');
-  const ts = list.map(x => x.at.getTime()).sort((a, b) => a - b);
-  const gaps = ts.slice(1).map((t, i) => (t - ts[i]) / DAY), avg = gaps.length ? sum(gaps, g => g) / gaps.length : 0;
-  const last = list[0], plats = uniq(list.map(x => x.o.plat.name));
-  return `<section class="kpis" style="margin-top:6px">
-      <div class="kpi"><span class="k-l">已收录重置</span><span class="k-v">${list.length}<small>次 · ${plats.length} 个平台</small></span></div>
-      <div class="kpi"><span class="k-l">平均间隔</span><span class="k-v">${avg.toFixed(1)}<small>天</small></span></div>
-      <div class="kpi"><span class="k-l">最近一次</span><span class="k-v">${Math.max(0, Math.round((NOW - last.at) / DAY))}<small>天前 · ${esc(last.o.plat.name)}</small></span></div>
-    </section>
+  const all = resetList();
+  if (all.length < 3) return emptySheep(all.length ? `已收录 ${all.length} 次重置，满 3 次后显示分布。` : '还没有收录到额度重置。');
+  const groups = resetGroups(all);
+  if (!groups.some(g => g.name === RESET_VIEW.product)) RESET_VIEW.product = 'all';
+  const every = RESET_VIEW.product === 'all', list = resetShown(), st = resetStats(list);
+  return `<div class="seg" role="group" aria-label="按产品查看重置" style="flex-wrap:wrap;border-radius:18px">${[['all', '全部', all.length], ...groups.map(g => [g.name, g.name, g.count])].map(([k, l, n]) => `<button type="button" data-reset-product="${esc(k)}" aria-pressed="${RESET_VIEW.product === k}">${esc(l)} ${n}</button>`).join('')}</div>
+    ${every ? `<div class="tbl" style="margin-top:10px"><table><caption class="sr">各产品的重置次数与平均间隔</caption><thead><tr><th scope="col">产品</th><th scope="col">已收录重置</th><th scope="col">平均间隔</th><th scope="col">最近一次</th></tr></thead><tbody>${groups.map(g => `<tr><td>${esc(g.name)}</td><td class="n">${g.count} 次</td><td class="n">${resetGap(g.avg)}</td><td>${resetAgo(g.last)}</td></tr>`).join('')}</tbody></table></div>`
+    : `<section class="kpis" style="margin-top:10px">
+      <div class="kpi"><span class="k-l">已收录重置</span><span class="k-v">${st.count}<small>次</small></span></div>
+      <div class="kpi"><span class="k-l">平均间隔</span><span class="k-v">${st.avg == null ? `—<small>${st.count > 1 ? '缺少精确时间' : '只有 1 次'}</small>` : `${st.avg.toFixed(1)}<small>天</small>`}</span></div>
+      <div class="kpi"><span class="k-l">最近一次</span><span class="k-v" style="font-size:20px">${resetAgo(st.last)}</span></div>
+    </section>`}
     <div class="chart" id="cReset" style="height:260px"></div>
     <div class="rows" style="margin-top:8px">${list.slice(0, 8).map(x => orow(x.o, `${md(x.at)}${x.exact ? ' ' + hm(x.at) : ''}`)).join('')}</div>`;
 }
+function bindResetProducts() {
+  $$('[data-reset-product]').forEach(b => b.addEventListener('click', () => {
+    RESET_VIEW.product = b.dataset.resetProduct;
+    const old = window.echarts?.getInstanceByDom($('#cReset')); if (old) { CHARTS.delete(old); old.dispose(); }
+    $('#resetBody').innerHTML = resetBlock();
+    drawResetClock(); bindResetProducts();
+    $$('[data-reset-product]').find(x => x.dataset.resetProduct === RESET_VIEW.product)?.focus();
+  }));
+}
 function drawResetClock() {
-  const list = resetList().filter(x => x.exact);
+  const list = resetShown().filter(x => x.exact);
   if (!$('#cReset') || !list.length) return;
   const cnt = {};
   list.forEach(x => { const k = `${(x.at.getDay() + 6) % 7}-${x.at.getHours()}`; (cnt[k] = cnt[k] || []).push(x); });

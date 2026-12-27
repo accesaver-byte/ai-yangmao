@@ -9,13 +9,13 @@ export function fixture(handle: (url: string, init?: RequestInit) => unknown | P
   const { window, document } = parseHTML(`<html><body>${readFileSync('web/src/body.html', 'utf8')}</body></html>`);
   document.querySelector('#main')!.innerHTML = '<div id="admBody"></div>';
   window.scrollTo = () => {};
-  const charts = new Map<string, any>();
+  const charts = new Map<string, any>(), liveCharts = new Map<unknown, any>();
   const storage = { getItem: () => null, setItem() {}, removeItem() {} };
   const context = createContext({YMModels,YMMembership, structuredClone, crypto, window, document, console, Intl, Date, Map, Set, URL, URLSearchParams, Response, FormData,
     location: { hash }, navigator: {}, getComputedStyle: () => ({ getPropertyValue: () => '#123456' }),
     matchMedia: () => ({ matches: false, addEventListener() {} }), MutationObserver: class { observe() {} },
     localStorage: storage, sessionStorage: storage, setTimeout, clearTimeout, setInterval() {},
-    echarts: { getInstanceByDom: () => null, init: (element: HTMLElement) => ({ setOption: (options: any) => charts.set(element.id, options), on() {}, dispose() {}, isDisposed: () => false }) },
+    echarts: { getInstanceByDom: (element: unknown) => liveCharts.get(element), init: (element: HTMLElement) => { const c = { setOption: (options: any) => charts.set(element.id, options), on() {}, dispose() { liveCharts.delete(element); }, isDisposed: () => liveCharts.get(element) !== c }; liveCharts.set(element, c); return c; } },
     fetch: async (url: string, init?: RequestInit) => new Response(JSON.stringify(url.endsWith('/memberships') ? catalog : await handle(url, init))),
   });
   const app = readFileSync('web/src/app.js', 'utf8');
@@ -24,7 +24,7 @@ export function fixture(handle: (url: string, init?: RequestInit) => unknown | P
   runInContext(readFileSync('web/src/data.js', 'utf8') + '\n' + readFileSync('web/src/membership.js', 'utf8') + '\n' + app.slice(0, app.indexOf('(async function boot()')), context);
   const run = (code: string) => runInContext(code, context);
   run("PLATFORMS=[{id:'vendor',name:'Vendor',type:'lab'}];ADM.token='fixture';ADM.role='admin';");
-  return { document, window, context, run, charts };
+  return { document, window, context, run, charts, liveCharts };
 }
 
 export function publicOffer(run: (code: string) => any, extra: Record<string, unknown> = {}) {

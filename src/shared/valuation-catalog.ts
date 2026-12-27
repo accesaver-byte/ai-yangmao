@@ -63,7 +63,7 @@ const source = (url: string, checkedAt: string, excerpt: string, priceBasis: str
   ({ url, checkedAt, excerpt, priceBasis });
 const checked = '2026-10-11T08:01:16Z';
 const modelChecked = '2026-10-11T08:04:38.100371+00:00';
-const openaiSource = source('https://learn.chatgpt.com/docs/pricing', '2026-10-11T08:01:23.289781Z',
+const openaiSource = source('https://learn.chatgpt.com/docs/pricing', '2026-12-27T04:13:10Z',
   'Individual monthly plans: Go $8; Plus $20; Pro plans $100, $200 or $500 USD per month. ChatGPT Work and Codex share usage.',
   'current_personal_monthly_catalog');
 const glmSource = source('https://bigmodel.cn/glm-coding', '2026-10-11T08:01:23.289781Z',

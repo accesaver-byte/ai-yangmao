@@ -11,6 +11,8 @@ import type {FetchedPage} from '../pipeline/lib';
 let f:ReturnType<typeof auditFixture>;
 // 价格目录（如 ECB 汇率，7 天有效）按当前时间判断新鲜度；固定在样例日期，避免测试随日历过期（2026-10-16 起失败）。
 beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2026-10-12T00:00:00Z'));f=auditFixture();});afterEach(()=>{f.sqlite.close();vi.useRealTimers();});
+// ChatGPT 套餐价 2026-12-27 重新核验，相关用例固定在核验当天。
+const chatgptChecked=new Date('2026-12-27T12:00:00Z');
 const date='2026-10-11T20:00:00Z',url='https://vendor.example/rewards';
 const sources=(excerpt:string)=>[{id:'benefit',url,checkedAt:date,excerpt,priceBasis:'本次原文赠金'}];
 async function draft(text='Campaign signup-2026 grants 10 USD.') {
@@ -45,6 +47,7 @@ it('unknown and unverified source keep null needs_judgment and model cannot decl
  const input=await draft();for(const patch of [{valuationFactors:undefined},{valuationFactors:{kind:'unknown',resolved:true,sources:sources(input.sourceText!)}},{sourceFetch:{...input.sourceFetch!,sourceVerified:false}}]){const result=await computeCollectedValuation({...input,...patch});expect(result.valuation).toMatchObject({status:'needs_judgment',usdEstimate:null,usdMax:null});}
 });
 it('default ChatGPT reset uses trusted Plus price and program quarter convention, not a forged source 4',async()=>{
+ vi.setSystemTime(chatgptChecked);
  const text='All eligible ChatGPT accounts receive 1 extra reset.',sourceUrl='https://openai.com/reset';
  const result=await computeCollectedValuation({platformId:'openai',type:'perk',tags:['reset'],sourceText:text,sourceFetch:{originalUrl:sourceUrl,finalUrl:sourceUrl,fetchedUrl:sourceUrl,method:'direct',sourceVerified:true,truncated:false,contentHash:await sha256(text)},evidence:{url:sourceUrl,tier:'official',capturedAt:date,excerpts:{benefit:text}}});
  expect(result.valuation).toMatchObject({usdEstimate:5,status:'provisional',inputs:{ruleIds:expect.arrayContaining(['plan_fraction_quarter'])}});expect(result.valuation?.sources.some(s=>s.url.includes('valuation-policy'))).toBe(false);
@@ -116,6 +119,7 @@ it('enforce proposal and approval preserve a human amount even when its edited m
 });
 
 it('detects an independently issued single OpenAI extra reset without model tags and removes fabricated price/fraction factors',async()=>{
+ vi.setSystemTime(chatgptChecked);
  const text='OpenAI 官方额外福利：向现有 ChatGPT Plus 用户发放1次额外额度重置。用户登录后自动获得；这是独立额外重置，不是每月套餐基础用量，也不是之前发放的执行进度。没有公布活动截止日。';
  const sourceUrl='https://openai.com/reset',proof={originalUrl:sourceUrl,finalUrl:sourceUrl,fetchedUrl:sourceUrl,method:'direct' as const,sourceVerified:true,truncated:false,contentHash:await sha256(text)};
  const result=await computeCollectedValuation({platformId:'openai',type:'perk',sourceText:text,sourceFetch:proof,evidence:{url:sourceUrl,tier:'official',capturedAt:date,excerpts:{benefit:text}},valuationFactors:{kind:'plan',price:{value:20,sourceId:'benefit',quote:'$20/month'},numerator:{ruleId:'plan_fraction_quarter'},billingPeriod:'month',sources:[{...sources(text)[0],url:sourceUrl}]}});
@@ -143,6 +147,7 @@ it('preserves a genuinely source-bound current SWE-2 price instead of overwritin
 });
 
 it('supports the affirmative extra-before-verb reset wording without treating negated extra grants as issued',async()=>{
+ vi.setSystemTime(chatgptChecked);
  for(const [text,amount] of [['向 ChatGPT Plus 用户额外发放1次额度重置。',5],['向 ChatGPT Plus 用户不会额外发放1次额度重置。',null]] as const){
  const sourceUrl='https://openai.com/reset';const result=await computeCollectedValuation({platformId:'openai',type:'perk',sourceText:text,sourceFetch:{originalUrl:sourceUrl,finalUrl:sourceUrl,fetchedUrl:sourceUrl,method:'direct',sourceVerified:true,truncated:false,contentHash:await sha256(text)},evidence:{url:sourceUrl,tier:'official',capturedAt:date,excerpts:{benefit:text}}});expect(result.valuation?.usdEstimate).toBe(amount);
  }
