@@ -64,11 +64,11 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 | Worker → GitHub Actions | UTC每6小时第17分钟 | 全量采集 |
 | Worker → GitHub Actions | UTC每小时第27分钟 | 快速线索与官方补证 |
 | Hermes | 调度器时区每日09:00 | Telegram日报 |
-| Hermes | 调度器时区每小时第7分钟 | Telegram加急、审核提醒及健康检查 |
+| Hermes | 调度器时区每小时第7分钟 | 重置、72 小时临期、故障及恢复提醒，另检查健康接口可达性 |
 
 Worker UTC 00:00对应东京09:00、上海08:00。Hermes未设置独立任务时区时使用调度器时区，不能从脚本“东京时间”注释推断；2026-10-09实际安装为纽约时间09:00，详见整理凭证。安装脚本会重建定时任务，不能作为文档同步命令运行。
 
-**仓库通知机器人（2026-11-26 管理员要求与 Hermes 对话分开）**：Hermes 只负责定时调度。`.prod.secrets` 写入 `YM_TELEGRAM_BOT_TOKEN`（BotFather 新建的机器人）与 `YM_TELEGRAM_CHAT_ID` 后，`ym dispatch` 与每小时健康告警（`ym send`）直接调用 Telegram Bot API 发出，Hermes 定时任务的输出为空、不再转发；任一未配置时沿用 `hermes send`（Hermes 的机器人）。`ym telegram-status` 查看当前通道，`ym telegram-chats` 在给新机器人发过一条消息后列出 chat_id。机器人发送失败时健康告警回退由 Hermes 送达；脚本异常的失败通知仍走 Hermes。修改 `integrations/hermes/scripts/` 后须把脚本同步到 `~/.hermes/scripts/`（安装脚本会一并重建定时任务）。
+**仓库通知机器人（2026-11-26 管理员要求与 Hermes 对话分开）**：Hermes 只负责定时调度。`.prod.secrets` 写入 `YM_TELEGRAM_BOT_TOKEN`（BotFather 新建的机器人）与 `YM_TELEGRAM_CHAT_ID` 后，`ym dispatch` 与接口不可用时的兜底提醒（`ym send`）直接调用 Telegram Bot API 发出，Hermes 定时任务的输出为空、不再转发；任一未配置时沿用 `hermes send`（Hermes 的机器人）。`ym telegram-status` 查看当前通道，`ym telegram-chats` 在给新机器人发过一条消息后列出 chat_id。健康接口不可用时，兜底提醒若发送失败则由 Hermes 转发；脚本异常的失败通知仍走 Hermes。修改 `integrations/hermes/scripts/` 后须把脚本同步到 `~/.hermes/scripts/`（安装脚本会一并重建定时任务）。
 
 **Discord 通道**：进程环境变量 `YM_HERMES_DISCORD_CHANNEL`（17–20 位频道 ID，不从 `.prod.secrets` 读取）存在时，`ym dispatch` 与 `ym send` 改经 `hermes send --to discord:<频道 ID>` 发出，优先于 Telegram 机器人；ID 格式不对则报失败、不发送。由 `scripts/install-hermes.sh` 写入 `~/.hermes/scripts/ai-yangmao-*.sh`，定时任务的投递目标同步设为该频道；重新安装时沿用已装的频道，首次启用或更换用 `YM_HERMES_DISCORD_CHANNEL=<频道 ID> bash scripts/install-hermes.sh`，改回 Telegram 则把它显式设为空。`ym telegram-status` 不反映 Discord 通道。
 
@@ -110,7 +110,21 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 
 公开 offers/platforms 最多使用 5 分钟边缘缓存；offers 响应要求浏览器每次重验证，评论接口 no-store，后台 no-store。内部 memo、suggestion、officialReview 及完整修订明细不公开；公开简介和步骤只写领取者需要的权益与条件，核验过程写内部记录。后台不定时重画输入表单；编辑延迟挂载并保留草稿，心得持续显示未保存/保存中/已保存/失败。待审链接 `#admin-offer-ID` 登录后定位；提交带 reviewVersion，内容变化或竞争返回 409。更新提案展示公开值与候选值的增删改对比，证据拆项，忽略单纯抓取元数据变化。
 
-Telegram审核提醒按对象版本去重，每批最多10条，临期优先并保留积压名额。`digest`/`urgent`仅预览；`dispatch digest|urgent`实际发送（仓库机器人或 Hermes，见上文），须有授权。发送前占位，成功后ack；pending/unknown不能换批次重发，人工确认后用delivery-delivered或delivery-unsent结案。正常定时任务可能已送达新条目，手动推送前查台账。
+### 管理员提醒和故障恢复（2026-12-27）
+
+- Hermes 每小时 :07 继续执行 `ym dispatch urgent` 和 `ym health`。加急消息最前面逐条列出 AIHOT 重置，随后是故障与恢复、未来 72 小时内截止的待办和新上架。飞书仍按原来的 48 小时窗口。常规审核、查重积压和 D1 读取预警进入 09:00 日报。审核按对象版本去重，按截止时间从早到晚显示总数、最多 10 条和余数，未展示的保留到下一批。
+- 采集端以原采集密钥向 `POST /api/ingest/reset-events` 提交 `{events:[…]}`，每批最多 100 条。以产品和事件 ID 区分同帖不同套餐。首次提醒覆盖过去 72 小时内公告的未过期事件，包括待核实和失败事件。截止按美东时间显示，补充或改变截止时间另报一次，剩余不超过 24 小时再报一次。已过期不发。已绑定的条目不重复发普通加急上架提醒。
+- Worker 变量 `RESET_NOTICE_PRODUCTS` 可选，默认 `codex,antigravity,claude,grok`，例如仅关注 Claude 和 Codex 可设 `claude,codex`。只影响重置提醒，保留采集、上架和故障监测。
+- `GET /api/admin/health` 的 `alarms` 返回当前告警的 `key`、`since`、`textZh`。`reset_lane` 表示重置信源连续失败满 2 小时或公告已满 2 小时且仍为 failed。`screening_invalid` 表示近 24 小时至少 10 次筛选，至少一半记录了 model_output_invalid。`no_auto_decisions` 表示同期新增至少 10 张身份审核卡，且没有已应用筛选、policy: 开头的决策或已应用自动条款更新。管线同页重读和拒绝记忆不计。`collect_stale` 表示从未完整采集成功或上次成功已超过 8 小时。
+- 原有覆盖、复核、线索、快速研判、失效信源、投递异常分别以 `health_` 开头的键追踪。每类故障首次通知，持续时距上次确认至少 24 小时才再报，恢复发一次“已恢复”。`ym health` 默认仅在接口不可用时输出一行，`ym health --verbose` 显示活动告警和诊断详情。当前 Mac 的 watch 脚本无需重装。
+- `ym digest`、`ym urgent` 只预览。`ym dispatch digest|urgent` 需发送授权，先占位，送达确认后才记账。明确未发送释放后下轮重试。超时、部分送达及其他 pending/unknown 禁止换批重发，人工核对后用 `ym delivery-delivered <ID> <理由>` 或 `ym delivery-unsent <ID> <理由>` 结案。
+
+**发布顺序**（须另获生产授权）
+
+1. 先检查待执行迁移，按序执行 `npx wrangler d1 migrations apply ai-yangmao --remote`，确认 `0053_reset_events.sql` 成功且回填完成。
+2. 在两次调度之间先将 Mac 实际运行目录的 `scripts/ym.ts` 更新到本版，避免旧客户端看不到新字段却确认已送达。核对可选变量，默认全开无需配置。
+3. 部署配套 Worker（`npx wrangler deploy --keep-vars --tag <Git短SHA> --message <说明>`），再启用发送报告的采集版本。不要让旧客户端跨版本运行。
+4. 核对首轮采集入账、`ym urgent` 预览和 `ym health --verbose`，等授权定时任务投递后检查 deliveries、reset_events 和 notice_incidents。预览不会确认发送。
 
 飞书日报选常驻5、新星3、末班车3，跨榜去重。新星为近14天未通知，末班车为3天内截止；不含待审、独立变更或已结束榜。webhook未配置或未验证时不能声称送达。
 
@@ -257,7 +271,7 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 
 - **同页重读自动确认**（`findSameSourceReread`）：按同平台 + 同一官方页面（规范化 URL）匹配已批准条目，不再要求模型生成相同的条目 ID；已批准的权益原文须仍在页面上（`pageContains` 折叠换行、全半角、标点、千分位），候选的金额、模型、门槛须都已在批准条款里（`introducesNothingNew`）。同页多条已批准条目时须恰好一条符合，否则人工。命中后默认沿用批准条款；页面写明的延期、提前结束或模型减少按上文「自动条款更新」自动应用。
 - **同一权益合并一张卡**（`identity/perk-group.ts`）：同平台、金额/模型一致且文字相近（或文字高度相近）的未决候选并入 21 天内已开的同类卡（每卡最多 10 条），金额或模型冲突一律不并。卡片上的“关联/新建”作用于所选来源，其余来源随后按 `duplicate` 一并结案；拒绝整组拒绝。2026-11-24 起同一官方页面（规范化 URL）且标题相近（≥0.5）、金额/模型不冲突的也并卡，即使只有一条写了金额。存量卡用 `POST /api/admin/identity/regroup`（默认演练，`dryRun:false` 执行）合并。
-- **积压提醒**：Telegram 每日至多一次，查重卡超过 20 张或最久超过 48 小时即置顶提醒（`IDENTITY_BACKLOG_MAX`）。
+- **积压提醒**：Telegram 每日至多一次，查重卡超过 20 张或最久超过 48 小时即加入日报队列（`IDENTITY_BACKLOG_MAX`）。
 - **真实分工统计**：`GET /api/admin/review-stats?days=7`，后台「准确率」页显示。查重决定按请求 ID 区分：`ui-` 为网页点击、`fast-track-` 为快速上架、其余管理员请求为代理/脚本；线索区分系统、入口规则、人工。
 
 ### 查重卡“系统核查中”死锁（2026-10-16 修复）
