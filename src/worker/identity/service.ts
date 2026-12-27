@@ -225,7 +225,13 @@ export class IdentityService {
    if(materialFields.includes('claimMethod'))facts.claimChannels=unknown;
   }
   if(facts.issuerProductId.state==='known'&&facts.issuerProductId.value!==entity.platform_id)throw new IdentityError(400,'facts belong to another product');
-  const factsHash=await hashTerms(facts),existing=await this.db.prepare("SELECT id FROM benefit_versions WHERE entity_id=? AND terms_hash=? AND terms_schema=?").bind(entity.id,factsHash,facts.schemaVersion).first<{id:string}>();
+  // Unknown facts can describe different displays. Never turn the approved anchor into a draft.
+  const versionForHash=(hash:string)=>this.db.prepare("SELECT id FROM benefit_versions WHERE entity_id=? AND terms_hash=? AND terms_schema=?").bind(entity.id,hash,facts.schemaVersion).first<{id:string}>();
+  let factsHash=await hashTerms(facts),existing=await versionForHash(factsHash);
+  if(existing&&(existing.id!==task?.version_id||existing.id===entity.current_approved_version_id)){
+   factsHash=await sha256(factsHash+':'+stableJson(parsed.data));
+   existing=await versionForHash(factsHash);
+  }
   const versionId=existing?.id??crypto.randomUUID(),taskId=task?.id??crypto.randomUUID(),revision=(task?.revision??-1)+1,materialRevision=(task?.material_revision??0)+(materialFields.length||!task?1:0);
   const builder=new MutationBuilder(this.db,command,hash),expected:ExpectedRevision[]=[{kind:'entity',id:entity.id,revision:entity.business_revision}];
   if(Object.hasOwn(input.fields,'membershipRequirement')&&selected)builder.require('EXISTS(SELECT 1 FROM membership_catalog WHERE id=1 AND revision=?)',[selected.catalogRevision]);

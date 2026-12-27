@@ -166,4 +166,54 @@ it('does not ask twice for values the owner rejected', async () => {
   r.runId = 'different';
   r.answer.fields.models = models.slice(0, 6);
   expect((await submit(f, r)).state).toBe('asked');
+  const next = row("select id,revision from review_tasks where kind='terms_change' and state='manual'") as any;
+  await f.service.decideTask(next.id, {
+    requestId: 'accept-revised',
+    expectedRevision: next.revision,
+    actor: 'owner',
+    role: 'admin',
+    action: 'approve',
+  });
+  expect(row('select models from offers')).toEqual({ models: JSON.stringify(models.slice(0, 6)) });
+});
+it('keeps approved display and same-page matching intact through refused owner edits', async () => {
+  const { findSameSourceReread } = await import('../src/worker/identity/reviewed-legacy');
+  const { unknownIdentityTerms } = await import('../src/worker/identity/adapters');
+  const { entityOfferVersion } = await import('../src/worker/identity/canonical');
+  const old = await f.seed('original', 'live');
+  const approved = () =>
+    row(
+      'select v.state,v.display_candidate_json from benefit_versions v join benefit_entities e on e.current_approved_version_id=v.id',
+    ) as any;
+  const before = approved(),
+    display = JSON.parse(before.display_candidate_json);
+  const observation = await f.observation('reread', display.evidence.excerpts.benefit);
+  async function unchanged() {
+    expect(approved()).toEqual(before);
+    expect(
+      await findSameSourceReread(f.db, JSON.stringify({ candidate: display }), unknownIdentityTerms(), observation, null),
+    ).toMatchObject({ offerId: old.canonicalOfferId });
+  }
+  for (const action of ['reject', 'approve'] as const) {
+    const e = row(
+      'select e.id,e.business_revision,o.updated_at from benefit_entities e join offers o on o.id=e.canonical_offer_id',
+    ) as any;
+    const task = await f.service.editManagedOffer(old.canonicalOfferId!, {
+      requestId: 'owner-' + action,
+      expectedOfferVersion: entityOfferVersion(e, e.updated_at),
+      actor: 'owner',
+      fields: { models: models.slice(0, action === 'reject' ? 7 : 6) },
+    });
+    await unchanged();
+    await f.service.decideTask(task.taskId!, {
+      requestId: 'decide-' + action,
+      expectedRevision: task.revision,
+      actor: 'owner',
+      role: 'admin',
+      action,
+      reason: '核对本次变更',
+    });
+    if (action === 'reject') await unchanged();
+  }
+  expect(JSON.parse(approved().display_candidate_json).models).toEqual(models.slice(0, 6));
 });
