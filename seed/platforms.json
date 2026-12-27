@@ -932,8 +932,22 @@
    "type": "tool",
    "site": "https://www.feishu.cn",
    "x": []
-  }
- ],
+  },
+    {"id": "atlas-cloud", "name": "Atlas Cloud", "type": "infra", "site": "https://www.atlascloud.ai", "x": ["@atlas_cloud_ai"]},
+    {"id": "bolt", "name": "Bolt", "type": "new", "site": "https://bolt.new", "x": ["@boltdotnew"]},
+    {"id": "dl-new", "name": "dl.new", "type": "infra", "site": "https://dl.new", "x": ["@directionallyhq"]},
+    {"id": "fpt", "name": "FPT AI Factory", "type": "cloud", "site": "https://factory.fpt.ai", "x": []},
+    {"id": "freebuff", "name": "Freebuff", "type": "tool", "site": "https://freebuff.com", "x": ["@FreebuffHQ"]},
+    {"id": "freemilk", "name": "FreeMilk", "type": "tool", "site": "https://freemilk.ai", "x": ["@freemilk_ai"]},
+    {"id": "greenpt", "name": "GreenPT", "type": "tool", "site": "https://greenpt.com", "x": []},
+    {"id": "moonmath", "name": "MoonMath（Zro）", "type": "infra", "site": "https://moonmath.ai", "x": ["@zroai_"]},
+    {"id": "opendesign", "name": "OpenDesign", "type": "tool", "site": "https://open-design.ai", "x": ["@OpenDesignHQ"]},
+    {"id": "openscale", "name": "OpenScale", "type": "infra", "site": "https://openscale.so", "x": ["@openscale_api"]},
+    {"id": "plugsky", "name": "Plugsky", "type": "infra", "site": "https://plugsky.com", "x": []},
+    {"id": "regolo", "name": "Regolo.AI", "type": "infra", "site": "https://regolo.ai", "x": ["@regolo_ai"]},
+    {"id": "standard-compute", "name": "Standard Compute", "type": "infra", "site": "https://standardcompute.com", "x": []},
+    {"id": "zed", "name": "Zed", "type": "tool", "site": "https://zed.dev", "x": ["@zeddotdev"]}
+  ],
  "sources": [
   {
    "id": "aihot-resets",
@@ -2789,6 +2803,36 @@
     "addedBy": "admin",
     "officialOriginEvidence": "https://docs.midjourney.com/hc/en-us/articles/32637946450445-Add-Midjourney-to-Your-Discord-Server"
    }
-  }
- ]
+  },
+    {"id": "freebuff-add-my68ba10", "platform": "freebuff", "kind": "web_list", "url": "https://freebuff.com/plans", "tier": "site"},
+    {"id": "freebuff-add-my68bba0", "platform": "freebuff", "kind": "web_list", "url": "https://freebuff.com/blog", "tier": "site"},
+    {"id": "dl-new-add-my68bcj7", "platform": "dl-new", "kind": "web_list", "url": "https://dl.new/pricing", "tier": "site"},
+    {"id": "dl-new-add-my68bdrv", "platform": "dl-new", "kind": "web_list", "url": "https://dl.new/blog", "tier": "site"},
+    {"id": "regolo-add-my68bf0s", "platform": "regolo", "kind": "web_list", "url": "https://regolo.ai/pricing/", "tier": "site"},
+    {"id": "regolo-add-my68bga3", "platform": "regolo", "kind": "rss", "url": "https://regolo.ai/feed/", "tier": "site"},
+    {"id": "opendesign-add-my68bhiv", "platform": "opendesign", "kind": "web_list", "url": "https://open-design.ai/pricing", "tier": "site"},
+    {"id": "opendesign-add-my68birj", "platform": "opendesign", "kind": "web_list", "url": "https://open-design.ai/blog/", "tier": "site"},
+    {"id": "opendesign-add-my68bk0v", "platform": "opendesign", "kind": "web_list", "url": "https://open-design.ai/help/billing/", "tier": "docs"},
+    {"id": "plugsky-add-my68bl9h", "platform": "plugsky", "kind": "web_list", "url": "https://plugsky.com/pricing", "tier": "site"},
+    {"id": "plugsky-add-my68bmip", "platform": "plugsky", "kind": "web_list", "url": "https://plugsky.com/blog", "tier": "site"},
+    {"id": "openscale-add-my68bnri", "platform": "openscale", "kind": "web_list", "url": "https://openscale.so/startups", "tier": "site"},
+    {"id": "openscale-add-my68bp0m", "platform": "openscale", "kind": "web_list", "url": "https://openscale.so/pricing", "tier": "site"},
+    {"id": "openscale-add-my68bq9d", "platform": "openscale", "kind": "web_list", "url": "https://openscale.so/changelog", "tier": "site"},
+    {"id": "standard-compute-add-my68brhr", "platform": "standard-compute", "kind": "web_list", "url": "https://standardcompute.com/pricing", "tier": "site"},
+    {"id": "standard-compute-add-my68bsqu", "platform": "standard-compute", "kind": "web_list", "url": "https://standardcompute.com/changelog", "tier": "site"},
+    {"id": "greenpt-add-my68bu05", "platform": "greenpt", "kind": "web_list", "url": "https://greenpt.com/pricing", "tier": "site"},
+    {"id": "greenpt-add-my68bv8x", "platform": "greenpt", "kind": "web_list", "url": "https://greenpt.com/blog", "tier": "site"},
+    {"id": "bolt-add-my68bwj5", "platform": "bolt", "kind": "web_list", "url": "https://bolt.new/pricing", "tier": "site"},
+    {"id": "bolt-add-my68bxsf", "platform": "bolt", "kind": "web_list", "url": "https://bolt.new/blog", "tier": "site"},
+    {"id": "zed-add-my68bz2b", "platform": "zed", "kind": "web_list", "url": "https://zed.dev/docs/account/plans-and-pricing", "tier": "docs"},
+    {"id": "zed-add-my68c0c8", "platform": "zed", "kind": "rss", "url": "https://zed.dev/blog.rss", "tier": "site"},
+    {"id": "vercel-add-my68c1lr", "platform": "vercel", "kind": "web_list", "url": "https://v0.app/docs/pricing", "tier": "docs"},
+    {"id": "fireworks-add-my68c2v0", "platform": "fireworks", "kind": "web_list", "url": "https://docs.fireworks.ai/nexus/plans", "tier": "docs"},
+    {"id": "huaweicloud-add-my68c477", "platform": "huaweicloud", "kind": "web_list", "url": "https://codearts.huaweicloud.com/pricing.html", "tier": "site"},
+    {"id": "freemilk-add-my68c5gg", "platform": "freemilk", "kind": "web_list", "url": "https://freemilk.ai", "tier": "site"},
+    {"id": "moonmath-add-my68c6pq", "platform": "moonmath", "kind": "web_list", "url": "https://zro.moonmath.ai/pricing", "tier": "site"},
+    {"id": "fpt-add-my68c7yr", "platform": "fpt", "kind": "web_list", "url": "https://factory.fpt.ai/pricing", "tier": "site"},
+    {"id": "atlas-cloud-add-my68c97m", "platform": "atlas-cloud", "kind": "web_list", "url": "https://www.atlascloud.ai/pricing", "tier": "site"},
+    {"id": "atlas-cloud-add-my68cag8", "platform": "atlas-cloud", "kind": "web_list", "url": "https://www.atlascloud.ai/blog", "tier": "site"}
+  ]
 }
