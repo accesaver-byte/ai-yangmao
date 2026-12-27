@@ -235,6 +235,36 @@ INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) V
   ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
 INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('unisound', '云知声 Unisound（Token Hub）', 'lab', 'https://maas.unisound.com/', '["@unisound219649"]', '[]', 'http://weixin.qq.com/r/b3XTywHEo1zcrUWo9yB9')
   ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('feishu', '字节跳动 飞书 Lark', 'tool', 'https://www.feishu.cn', '[]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('atlas-cloud', 'Atlas Cloud', 'infra', 'https://www.atlascloud.ai', '["@atlas_cloud_ai"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('bolt', 'Bolt', 'new', 'https://bolt.new', '["@boltdotnew"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('dl-new', 'dl.new', 'infra', 'https://dl.new', '["@directionallyhq"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('fpt', 'FPT AI Factory', 'cloud', 'https://factory.fpt.ai', '[]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('freebuff', 'Freebuff', 'tool', 'https://freebuff.com', '["@FreebuffHQ"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('freemilk', 'FreeMilk', 'tool', 'https://freemilk.ai', '["@freemilk_ai"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('greenpt', 'GreenPT', 'tool', 'https://greenpt.com', '[]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('moonmath', 'MoonMath（Zro）', 'infra', 'https://moonmath.ai', '["@zroai_"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('opendesign', 'OpenDesign', 'tool', 'https://open-design.ai', '["@OpenDesignHQ"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('openscale', 'OpenScale', 'infra', 'https://openscale.so', '["@openscale_api"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('plugsky', 'Plugsky', 'infra', 'https://plugsky.com', '[]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('regolo', 'Regolo.AI', 'infra', 'https://regolo.ai', '["@regolo_ai"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('standard-compute', 'Standard Compute', 'infra', 'https://standardcompute.com', '[]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('zed', 'Zed', 'tool', 'https://zed.dev', '["@zeddotdev"]', '[]', NULL)
+  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
 INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('aihot-resets', NULL, 'aihot', 'https://aihot.news/api/v1/codex-resets', 'lead', '{}', 1)
   ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
 INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('aihot-items', NULL, 'aihot', 'https://aihot.news/api/v1/items?mode=all&window=7d&limit=100', 'lead', '{}', 1)
@@ -724,4 +754,64 @@ INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES (
 INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('unisound-add-mv1uxly8', 'unisound', 'web_list', 'https://www.unisound.com/', 'site', '{"addedBy":"admin"}', 1)
   ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
 INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('discord-official-announcements', NULL, 'discord', 'https://discord.com/channels/1558646769938735136/1558646770689384560', 'lead', '{"receiverGuildId":"1558646769938735136","channelId":"1558646770689384560","maxPages":20,"publishers":[{"platformId":"midjourney","name":"Midjourney","guildId":"662267976984297473","channelId":"952771221915840552"}],"addedBy":"admin","officialOriginEvidence":"https://docs.midjourney.com/hc/en-us/articles/32637946450445-Add-Midjourney-to-Your-Discord-Server"}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('freebuff-add-my68ba10', 'freebuff', 'web_list', 'https://freebuff.com/plans', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('freebuff-add-my68bba0', 'freebuff', 'web_list', 'https://freebuff.com/blog', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('dl-new-add-my68bcj7', 'dl-new', 'web_list', 'https://dl.new/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('dl-new-add-my68bdrv', 'dl-new', 'web_list', 'https://dl.new/blog', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('regolo-add-my68bf0s', 'regolo', 'web_list', 'https://regolo.ai/pricing/', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('regolo-add-my68bga3', 'regolo', 'rss', 'https://regolo.ai/feed/', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('opendesign-add-my68bhiv', 'opendesign', 'web_list', 'https://open-design.ai/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('opendesign-add-my68birj', 'opendesign', 'web_list', 'https://open-design.ai/blog/', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('opendesign-add-my68bk0v', 'opendesign', 'web_list', 'https://open-design.ai/help/billing/', 'docs', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('plugsky-add-my68bl9h', 'plugsky', 'web_list', 'https://plugsky.com/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('plugsky-add-my68bmip', 'plugsky', 'web_list', 'https://plugsky.com/blog', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('openscale-add-my68bnri', 'openscale', 'web_list', 'https://openscale.so/startups', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('openscale-add-my68bp0m', 'openscale', 'web_list', 'https://openscale.so/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('openscale-add-my68bq9d', 'openscale', 'web_list', 'https://openscale.so/changelog', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('standard-compute-add-my68brhr', 'standard-compute', 'web_list', 'https://standardcompute.com/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('standard-compute-add-my68bsqu', 'standard-compute', 'web_list', 'https://standardcompute.com/changelog', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('greenpt-add-my68bu05', 'greenpt', 'web_list', 'https://greenpt.com/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('greenpt-add-my68bv8x', 'greenpt', 'web_list', 'https://greenpt.com/blog', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('bolt-add-my68bwj5', 'bolt', 'web_list', 'https://bolt.new/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('bolt-add-my68bxsf', 'bolt', 'web_list', 'https://bolt.new/blog', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('zed-add-my68bz2b', 'zed', 'web_list', 'https://zed.dev/docs/account/plans-and-pricing', 'docs', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('zed-add-my68c0c8', 'zed', 'rss', 'https://zed.dev/blog.rss', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('vercel-add-my68c1lr', 'vercel', 'web_list', 'https://v0.app/docs/pricing', 'docs', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('fireworks-add-my68c2v0', 'fireworks', 'web_list', 'https://docs.fireworks.ai/nexus/plans', 'docs', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('huaweicloud-add-my68c477', 'huaweicloud', 'web_list', 'https://codearts.huaweicloud.com/pricing.html', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('freemilk-add-my68c5gg', 'freemilk', 'web_list', 'https://freemilk.ai', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('moonmath-add-my68c6pq', 'moonmath', 'web_list', 'https://zro.moonmath.ai/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('fpt-add-my68c7yr', 'fpt', 'web_list', 'https://factory.fpt.ai/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('atlas-cloud-add-my68c97m', 'atlas-cloud', 'web_list', 'https://www.atlascloud.ai/pricing', 'site', '{}', 1)
+  ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('atlas-cloud-add-my68cag8', 'atlas-cloud', 'web_list', 'https://www.atlascloud.ai/blog', 'site', '{}', 1)
   ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
