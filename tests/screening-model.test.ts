@@ -189,3 +189,40 @@ it('settles paid 402s at zero and reaches Gemini even after the paid breaker ope
   expect(settlements).toEqual([0, 0, 0]);
   expect(run.byModel.pin).toEqual({ unavailable: 3, paidCny: 0, ok: 0, invalid: 0 });
 });
+
+it('disables reasoning for pinned, paid and free-router screening calls', async () => {
+  const input = setup(), requests: unknown[] = [];
+  vi.stubEnv('GEMINI_API_KEY', '');
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.includes('model-budget')) return json({ id: 1 });
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    return body.model === 'openrouter/free' ? answer('routed-model') : status(429);
+  });
+  const { callScreeningModel } = await import('../pipeline/screening/model');
+  await callScreeningModel(input);
+  expect(requests).toEqual(['first:free', 'pin:free', 'pin', 'openrouter/free'].map(model => ({
+    model, temperature: 0.1, max_tokens: 1024, reasoning: { effort: 'none' }, response_format: { type: 'json_object' },
+    messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }],
+  })));
+});
+
+it.each([true, false])('skips parseable length-limited answers immediately, fallback success %s', async succeeds => {
+  const input = setup(), calls: string[] = [];
+  vi.stubEnv('GEMINI_API_KEY', '');
+  vi.stubEnv('SCREENING_PAID_MODEL', '');
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.includes('model-budget')) return json({ id: 1 });
+    const { model } = JSON.parse(String(init.body));
+    calls.push(model);
+    if (succeeds && model === 'pin:free') return answer(model);
+    return json({ model, choices: [{ finish_reason: 'length', message: { content: '{"verdict":"new_candidate"}' } }],
+      usage: { total_tokens: 1100, prompt_tokens: 76, completion_tokens: 1024 } });
+  });
+  const { callScreeningModel, createModelRun } = await import('../pipeline/screening/model');
+  const run = createModelRun();
+  const result = await callScreeningModel({ ...input, run, retryNote: text => JSON.parse(text) && '' });
+  expect(calls).toEqual(succeeds ? ['first:free', 'pin:free'] : ['first:free', 'pin:free', 'openrouter/free']);
+  expect(run.byModel['first:free']).toMatchObject({ invalid: 1, ok: 0, unavailable: 0 });
+  expect(result).toMatchObject(succeeds ? { model: 'pin:free', text: '{}' } : { routed: true, text: '', tokens: 1100 });
+});

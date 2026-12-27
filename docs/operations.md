@@ -191,7 +191,7 @@ OpenRouter默认备用为`openrouter/free`；404须检查模型可用性，不�
 
 ### 筛选模型兜底与预算
 
-先部署 Worker，再启用 GitHub Actions 变量。沿用现有 GitHub Secrets `OPENROUTER_API_KEY` 和可选的 `GEMINI_API_KEY`。以下是单一固定模型的配置，已有其他批准模型时保留原名单并用逗号分隔。
+先部署 Worker，再启用 GitHub Actions 变量。沿用现有 GitHub Secrets `OPENROUTER_API_KEY` 和可选的 `GEMINI_API_KEY`。多个固定免费模型用逗号分隔，填入 `SCREENING_MODELS`。自 2026-12-28 起，以下两份结案名单均留空。筛选模型只提供建议，由每日值班编辑决定查重卡结案及线索关闭或关联。确定性 gate0 规则不变。
 
 | 位置 | 名称 | 建议值 |
 |---|---|---|
@@ -202,12 +202,12 @@ OpenRouter默认备用为`openrouter/free`；404须检查模型可用性，不�
 | GitHub Variables | `SCREENING_PAID_PRICE_OUT` | `8.64` |
 | GitHub Variables | `SCREENING_PAID_DAILY_CNY` | `2` |
 | Worker Secret | `SCREENING_MONTHLY_CAP_CNY` | `72` |
-| Worker Secret | `SCREENING_DUPLICATE_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
-| Worker Secret | `SCREENING_LEAD_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| Worker Secret | `SCREENING_DUPLICATE_MODELS` | 留空（影子模式） |
+| Worker Secret | `SCREENING_LEAD_MODELS` | 留空（影子模式） |
 
 - 按校准精度降序的免费模型 → 固定免费模型 → 付费备用（普通和紧急，回填跳过）→ Gemini → `openrouter/free`。免费名单只填 `:free`，去重后调用。任一单价缺失、非正或日限额为 0 时停用付费。单价均为**人民币元/百万 token**，按输入 $0.30、输出 $1.20、假设汇率 7.20 换算，价格或汇率变化时同步调整。
 - 每次付费尝试（含纠错）在 Worker 同一条 SQL 中检查 UTC 日限额和筛选月限额并预留，余额不足则继续下一个模型。按实际用量结算，付费超时或缺用量时保守按预留额结算。测试 `tests/screening-model.test.ts` 的 60 条同平台历史样本，系统和用户提示词合计 29,790 字节，用 cl100k_base 估算 9,024 输入 token。每天筛选 50–100 条，取 75 条估算。按每次输出 100 token、每条付费一次、每月 30 天计算，费用约为 `2250 × (9024 × 2.16 + 100 × 8.64) / 1000000 = ¥45.80`。每日上限 ¥2，30 天最多 ¥60。免费模型优先回答，实际费用通常更低，具体取决于供应商分词、上下文、兜底比例和重试次数。
-- 每个模型遇到解析或校验失败时带原因重试一次，仍失败则换模型。连续 3 条失败后本轮跳过。查看 `stats.screening.byModel` 每个请求端点的成功、无效、不可用次数和费用（`ok`、`invalid`、`unavailable`、`paidCny`）。随机路由记在 `openrouter/free`，判定以 `routed:` 标注实际返回名，永不参与自动结案。固定模型按返回名精确匹配，仅允许末尾的 `:free` 和版本日期 `-YYYYMMDD` 或 `-YYYY-MM-DD`（日期在 `:free` 前），其他后缀均不认可。既有置信度和业务守卫照旧。
+- OpenRouter 筛选调用统一设置 `reasoning.effort=none`。收到 `finish_reason=length` 时，即使 JSON 能解析也计入 `invalid`，直接换下一个模型。其他解析或校验失败时带原因重试一次，仍失败则换模型。连续 3 条失败后本轮跳过。查看 `stats.screening.byModel` 每个请求端点的成功、无效、不可用次数和费用（`ok`、`invalid`、`unavailable`、`paidCny`）。随机路由记在 `openrouter/free`，判定以 `routed:` 标注实际返回名，永不参与自动结案。固定模型按返回名精确匹配，仅允许末尾的 `:free` 和版本日期 `-YYYYMMDD` 或 `-YYYY-MM-DD`（日期在 `:free` 前），其他后缀均不认可。既有置信度和业务守卫照旧。
 - 全链无有效答案才将无效输出记作 `unsure / model_output_invalid`。后续轮次共用每轮 50 条限额，按紧急度、临近截止时间、发现时间排序，最多再筛两次。人工处理或已结案的对象跳过，写入时再次检查。全链未实际调用不消耗次数。首次全不可用仍按原策略推迟或升级 P0。
 
 ### 里程碑 2：gate0 自动生效（2026-10-21）
@@ -222,7 +222,7 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 - 目录价格有效期 30 天：2026-10-11 核对的条目 2026-11-10 起失效，须在此前重新核对，否则相关估值回落为未估值。
 - 补算脚本：`REVALUE_REASON='<授权说明>' npx tsx scripts/revalue-offers.ts <ID…> [--apply]`；对已批准条目写入须有当次管理员授权。
 
-### 里程碑 2 复核：线索模型窄放行（2026-10-28）
+### 里程碑 2 复核：线索模型窄放行（2026-10-28，2026-12-28 起停用）
 
 10-21 至 10-28 线索级模型判断按最终结果核对：关闭精确率 107/122（87.7%），按 gate0 排除周期/重置并要求置信度 ≥0.9 后为 91.5%；4 条 Codex reset 线索被判“与已上架重复”。未达 97% 与“周期/重置零误关”门槛，整体仍为影子。按 10-14 起数据回放，以下两类达标并由管理员放行（Worker 变量 `SCREENING_LEAD_MODELS`，逗号分隔的固定模型；为空即全部影子）：
 
@@ -240,7 +240,7 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 
 非 AI 线索（农行返现、库库ai 网盘会员、Apple 软件更新等）漏入人工队列的三个缺口与对应处理：
 
-- **未准入厂商不再无条件留人工**：采集器以“白名单外的平台”保留线索时，Worker 先查该线索最近一次 `SCREENING_LEAD_MODELS` 判定；若为“不是 AI 羊毛”（≥0.9），按线索模型窄放行的同一守卫结案（周期/签到、发布新闻、官方账号、标题福利词仍保留）。
+- **未准入厂商的模型结案（2026-12-28 起停用）**：采集器以“白名单外的平台”保留线索时，Worker 先查该线索最近一次 `SCREENING_LEAD_MODELS` 判定；若为“不是 AI 羊毛”（≥0.9），按线索模型窄放行的同一守卫结案（周期/签到、发布新闻、官方账号、标题福利词仍保留）。
 - **存量回填**：`POST /api/admin/screening/lead-verdicts/apply`（仅管理员）对仍开放的线索套用最近一次受信判定，默认演练，`{"dryRun":false}` 才写入，每请求 20 条，按 `nextCursor` 续传。
 - **综合信源的“免费”**：IT之家/媒体 RSS、HN、Reddit 改用 `isStrictLead`，单独的“免费”须与额度、token、积分、试用、调用、会员、次/天/月等词相邻才算线索。按 2026-09-29 至 10-29 回放少收 53 条（52 条后来被拒、1 条为已上架），无新福利损失。AIHOT 保持原规则（严格版在 AIHOT 上会丢 5 条真实新福利）。
 
@@ -250,7 +250,7 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 
 - **页面记忆**（`findSameSourceReread`）：管理员（非 `policy:` 署名）确认过“与 X 相同”的候选所在页面，视同 X 的页面；当时确认的原文仍在页面上即可作为锚，其余条件不变（官方登记页面、未截断、候选无新金额/模型/门槛、恰好一条符合）。只作用于确认时的那一个页面。
 - **阅读器页面**：仅能经 Jina 读取（`fetch_kind=indirect`）的已登记官方页面可用于同页重读；最终地址须仍是同一页面（跨站跳转不算），原文锚与“无新内容”守卫不变。
-- **模型结案**（`src/worker/screening/model-duplicate.ts`）：Worker 变量 `SCREENING_DUPLICATE_MODELS`（逗号分隔，填 `SCREENING_MODELS` 中的固定模型）中的模型对查重卡给出 `duplicate_published`、置信度 ≥0.9 时，经守卫后按 `duplicate` 拒绝结案，署名 `policy:screening-duplicate-v1`，理由写明已上架 X。守卫：卡片仍开放、X 已批准且未撤下、同平台、候选金额/模型/门槛都在 X 的批准条款中、非重置、定期活动（有截止日期且含每日/每周/每月）不处理、候选日期不超出 X 的窗口、管理员未曾对该来源撤销过模型结案。`openrouter/free` 兜底模型不在名单内，永不结案。变量为空即恢复影子模式。
+- **模型结案（2026-12-28 起停用）**（`src/worker/screening/model-duplicate.ts`）：Worker 变量 `SCREENING_DUPLICATE_MODELS`（逗号分隔，填 `SCREENING_MODELS` 中的固定模型）中的模型对查重卡给出 `duplicate_published`、置信度 ≥0.9 时，经守卫后按 `duplicate` 拒绝结案，署名 `policy:screening-duplicate-v1`，理由写明已上架 X。守卫：卡片仍开放、X 已批准且未撤下、同平台、候选金额/模型/门槛都在 X 的批准条款中、非重置、定期活动（有截止日期且含每日/每周/每月）不处理、候选日期不超出 X 的窗口、管理员未曾对该来源撤销过模型结案。`openrouter/free` 兜底模型不在名单内，永不结案。当前变量留空，模型只提供建议。
 - **抽查与撤销**：「自动关闭抽查」顶部「🤖 系统查重结案」列出未确认的模型结案；「✅ 关得对」记为确认，「↩ 不是重复，放回队列」按原拒绝 `reopenDecision` 重开查重卡（保留拒绝历史，不自动批准）。接口（仅管理员）：`GET /api/admin/screening/spot-check/cards`、`POST .../cards/:id/confirm`、`POST .../cards/:id/undo`。
 - **存量卡**：上线前已有模型判定的卡不会再筛选。`POST /api/admin/screening/model-duplicates/apply` 默认演练，只报告“would close / keep: 原因”；`{"dryRun":false}` 才结案，每请求 2 张，按 `nextCursor` 续传。
 - 卡片级模型筛选只在官方页面抽取路径运行（`pipeline/run.ts` 的 `screenCandidateReceipts`）；线索经旧适配器（`legacy-adapter-v1`）产生的查重卡没有卡片级判定，模型结案暂不覆盖，线索级判定只在抽查与校准中使用。
@@ -267,7 +267,7 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 
 ### 无法定位的重读与线索卡筛选（2026-10-23）
 
-身份 enforce 模式下，Worker 只接收至少有一段摘录逐字出现在提交原文中的候选；模型复用已批准条目 ID、摘录又不在页面上（或被 `toOffer` 清空）时，每轮都报 `identity extraction incomplete`，6 小时全量采集几乎轮轮标红。现在 `pipeline/run.ts` 提交前先做同样的检查：官方页面候选跳过并计入 `stats.unanchoredSkipped`，线索候选计为字段不合规、线索保持待人工处理。线索抽取与受阻线索复核产生的查重卡现在也调用 `screenCandidateReceipts` 做卡片级筛选，`SCREENING_DUPLICATE_MODELS` 的模型结案因此覆盖线索卡。
+身份 enforce 模式下，Worker 只接收至少有一段摘录逐字出现在提交原文中的候选；模型复用已批准条目 ID、摘录又不在页面上（或被 `toOffer` 清空）时，每轮都报 `identity extraction incomplete`，6 小时全量采集几乎轮轮标红。现在 `pipeline/run.ts` 提交前先做同样的检查：官方页面候选跳过并计入 `stats.unanchoredSkipped`，线索候选计为字段不合规、线索保持待人工处理。线索抽取与受阻线索复核产生的查重卡现在也调用 `screenCandidateReceipts` 做卡片级筛选，模型结案曾因此覆盖线索卡。2026-12-28 起 `SCREENING_DUPLICATE_MODELS` 留空，线索卡也只记录建议。
 
 ### 查重守卫、就绪检查与详情字段（2026-10-24 至 10-26）
 
