@@ -6,13 +6,16 @@ import {
 } from '../src/shared/valuation-catalog';
 
 const now = '2026-10-11T12:00:00Z';
-const packagePrice = (id: string): PackagePrice => lookupValuationPrice(id, now) as PackagePrice;
+// ChatGPT plan prices were re-read from the official page on 2026-12-27; the rest of the catalog still dates from October.
+const chatgptNow = '2026-12-27T12:00:00Z';
+const packagePrice = (id: string): PackagePrice => lookupValuationPrice(id, id.startsWith('chatgpt-') ? chatgptNow : now) as PackagePrice;
 const tokenPrice = (id: string): TokenModelPrice => lookupValuationPrice(id, now) as TokenModelPrice;
 
 describe('frozen V2 reusable price facts', () => {
   it('retains source-priced plans without treating reset or multiplier outputs as prices', () => {
     const facts = getValuationFactCatalog(now);
-    expect(facts['chatgpt-plus.amount'].value).toBe(20);
+    const chatgpt = getValuationFactCatalog(chatgptNow);
+    expect(chatgpt['chatgpt-plus.amount'].value).toBe(20);
     expect(facts['elevenlabs-starter.amount'].value).toBe(6);
     expect(facts['elevenlabs-starter.packageUnits'].value).toBe(30_000);
     expect(facts['elevenlabs-creator.amount'].value).toBe(22);
@@ -26,8 +29,8 @@ describe('frozen V2 reusable price facts', () => {
     expect(facts['dreamina-basic.packageUnits'].value).toBe(1_575);
     expect(facts['glm-coding-lite.amount'].value).toBe(118);
     expect(facts['glm-coding-pro.amount'].value).toBe(538);
-    expect(facts['chatgpt-plus.amount'].value / 4).toBe(5);
-    expect(facts).not.toHaveProperty('chatgpt-plus.resetValue');
+    expect(chatgpt['chatgpt-plus.amount'].value / 4).toBe(5);
+    expect(chatgpt).not.toHaveProperty('chatgpt-plus.resetValue');
     expect(facts).not.toHaveProperty('baichuan-m3-plus.workloadMultiplier');
     expect(facts).not.toHaveProperty('poe.dailyQuantity');
     expect(facts).not.toHaveProperty('adobe-photoshop.amount');
@@ -54,13 +57,14 @@ describe('frozen V2 reusable price facts', () => {
     expect(facts['ecb-2026-10-09.INR'].value).toBe(0.010337972166998012);
     expect(VALUATION_FX_SNAPSHOT.date).toBe('2026-10-09');
     const later = getValuationFactCatalog('2026-10-17');
-    expect(later['chatgpt-plus.amount'].value).toBe(20);
+    expect(later['elevenlabs-starter.amount'].value).toBe(6);
     expect(later).not.toHaveProperty('ecb-2026-10-09.CNY');
     // Every price has a 30-day life; the newest entries (Kimi, JetBrains, GLM-5.3) were checked 2026-10-28.
     expect(getValuationFactCatalog('2026-11-28')).toEqual({});
     expect(getValuationFactCatalog('2026-10-08')).toEqual({});
-    expect(lookupValuationPrice('chatgpt-plus', '2026-11-11')).toBeNull();
-    expect(valuationPriceFacts(packagePrice('chatgpt-plus'), '2026-11-11')).toEqual({});
+    expect(lookupValuationPrice('chatgpt-plus', '2027-01-26')?.id).toBe('chatgpt-plus');
+    expect(lookupValuationPrice('chatgpt-plus', '2027-01-27')).toBeNull();
+    expect(valuationPriceFacts(packagePrice('chatgpt-plus'), '2027-01-27')).toEqual({});
   });
   it('retains currency and purchase identity metadata on every trusted numeric fact', () => {
     const facts = getValuationFactCatalog(now);
@@ -94,7 +98,7 @@ describe('frozen V2 reusable price facts', () => {
     expect(Object.isFrozen(VALUATION_PRICE_CATALOG)).toBe(true);
     expect(Object.isFrozen(packagePrice('chatgpt-plus'))).toBe(true);
     expect(Object.isFrozen(packagePrice('chatgpt-plus').sources[0])).toBe(true);
-    const prompt = JSON.parse(getValuationCatalogPrompt(now));
+    const prompt = JSON.parse(getValuationCatalogPrompt(chatgptNow));
     expect(prompt.prices.find((p: { id: string }) => p.id === 'chatgpt-plus').factIds).toEqual(['chatgpt-plus.amount']);
     expect(getValuationCatalogPrompt(now)).not.toContain('"amount":');
     expect(getValuationCatalogPrompt(now)).not.toContain('"packageUnits":');
@@ -107,7 +111,7 @@ describe('V2 price selection', () => {
   it('defaults to normal monthly entry plans and honors an explicitly named regular plan', () => {
     expect(selectValuationPrice({ platformId: 'elevenlabs', kind: 'subscription' }, now)?.id).toBe('elevenlabs-starter');
     expect(selectValuationPrice({ platformId: 'elevenlabs', kind: 'subscription', plan: 'ElevenLabs Creator' }, now)?.id).toBe('elevenlabs-creator');
-    expect(selectValuationPrice({ platformId: 'openai', kind: 'subscription', id: 'chatgpt-plus' }, now)?.id).toBe('chatgpt-plus');
+    expect(selectValuationPrice({ platformId: 'openai', kind: 'subscription', id: 'chatgpt-plus' }, chatgptNow)?.id).toBe('chatgpt-plus');
     const regular = packagePrice('elevenlabs-starter');
     const variants: ValuationPrice[] = [regular,
       { ...regular, id: 'starter-promo', priceType: 'promotion', amount: 1 },

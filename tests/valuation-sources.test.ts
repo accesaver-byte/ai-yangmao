@@ -27,7 +27,7 @@ afterEach(() => { vi.useRealTimers(); });
 describe('bounded reviewed valuation source collection', () => {
   it('refreshes FX only while requested price catalog entries remain fresh', async () => {
     mockedFetch.mockImplementation(async url => response(officialXml, url));
-    const collected = await collectValuationSources(['openai', 'elevenlabs', 'lovable', 'openai'], { now: asOf });
+    const collected = await collectValuationSources(['elevenlabs', 'lovable', 'elevenlabs'], { now: asOf });
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     expect(mockedFetch.mock.calls[0][0]).toBe(fxUrl);
     expect(collected).toHaveLength(1);
@@ -59,7 +59,7 @@ describe('bounded reviewed valuation source collection', () => {
     mockedFetch.mockRejectedValue(new Error('unavailable'));
     const cache: ValuationSourceCache = new Map();
     const result = await Promise.all([
-      collectValuationSources(['openai'], { now: asOf, cache }),
+      collectValuationSources(['elevenlabs'], { now: asOf, cache }),
       collectValuationSources(['lovable'], { now: asOf, cache }),
     ]);
     expect(result).toEqual([[], []]);
@@ -71,13 +71,13 @@ describe('bounded reviewed valuation source collection', () => {
   });
   it('refuses unreviewed redirect destinations, malformed or stale FX, and oversized source text', async () => {
     mockedFetch.mockResolvedValueOnce(response(officialXml, 'https://untrusted.example/fx'));
-    expect(await collectValuationSources(['openai'], { now: asOf })).toEqual([]);
+    expect(await collectValuationSources(['elevenlabs'], { now: asOf })).toEqual([]);
     mockedFetch.mockResolvedValueOnce(response('<error>Access denied</error>', fxUrl));
-    expect(await collectValuationSources(['openai'], { now: asOf })).toEqual([]);
+    expect(await collectValuationSources(['elevenlabs'], { now: asOf })).toEqual([]);
     mockedFetch.mockResolvedValueOnce(response(officialXml, fxUrl));
-    expect(await collectValuationSources(['openai'], { now: '2026-10-18T12:00:00Z' })).toEqual([]);
+    expect(await collectValuationSources(['elevenlabs'], { now: '2026-10-18T12:00:00Z' })).toEqual([]);
     mockedFetch.mockResolvedValueOnce(response('a'.repeat(1_000_001), fxUrl));
-    expect(await collectValuationSources(['openai'], { now: asOf })).toEqual([]);
+    expect(await collectValuationSources(['elevenlabs'], { now: asOf })).toEqual([]);
     expect(parseEcbFxSources(officialXml.replace("rate='7.4992'", "rate='0'"), asOf)).toBeNull();
     expect(parseEcbFxSources(officialXml.replace("time='2026-10-09'", "time='2026-10-12'"), asOf)).toBeNull();
   });
@@ -85,14 +85,14 @@ describe('bounded reviewed valuation source collection', () => {
     vi.useFakeTimers();
     mockedFetch.mockImplementation(() => new Promise(() => {}));
     const cache: ValuationSourceCache = new Map();
-    const first = collectValuationSources(['openai'], { now: asOf, cache, deadlineAt: Date.now() + 4_000 });
-    const second = collectValuationSources(['openai'], { now: asOf, cache, deadlineAt: Date.now() + 50 });
+    const first = collectValuationSources(['elevenlabs'], { now: asOf, cache, deadlineAt: Date.now() + 4_000 });
+    const second = collectValuationSources(['elevenlabs'], { now: asOf, cache, deadlineAt: Date.now() + 50 });
     await vi.advanceTimersByTimeAsync(50);
     expect(await second).toEqual([]);
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(3_950);
     expect(await first).toEqual([]);
-    expect(await collectValuationSources(['openai'], { now: asOf, deadlineAt: Date.now() - 1 })).toEqual([]);
+    expect(await collectValuationSources(['elevenlabs'], { now: asOf, deadlineAt: Date.now() - 1 })).toEqual([]);
   });
   it('limits expired-page fanout and leaves failed pricing as unknown', async () => {
     mockedFetch.mockImplementation(async url => response('unreadable price shell', url));

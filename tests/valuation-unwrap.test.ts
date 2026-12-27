@@ -15,10 +15,10 @@ describe('估值因子交接', () => {
       sourceFetch: { originalUrl: url, finalUrl: url, fetchedUrl: 'https://cdn.syndication.twimg.com/tweet-result?id=2114588174249071102', method: 'first_party_embed' as const, sourceVerified: true, truncated: false, contentHash: await sha256(text) },
       evidence: { url, tier: 'staff', capturedAt: '2026-10-26T06:18:28.339Z', excerpts: { benefit: quote } },
       valuationFactors: { kind: 'plan', price: { catalogId: 'chatgpt-plus.amount' }, billingPeriod: 'month', benchmark: 'plan_fraction', referencePlan: 'ChatGPT Plus', denominator: { ruleId: 'plan_fraction_quarter' }, sources: [{ id: 'benefit', url, checkedAt: '2026-10-26T06:18:28.339Z', excerpt: quote, priceBasis: '管理员授权的单次重置套餐四分之一参照' }] } };
-    const priced = await computeCollectedValuation({ ...base, sourceId: 'aihot-resets' }, '2026-10-26T07:00:00.000Z');
+    const priced = await computeCollectedValuation({ ...base, sourceId: 'aihot-resets' }, '2026-12-27T07:00:00.000Z');
     expect(priced.valuation?.usdEstimate).toBe(5);
     // 不是本通道（模型抽取的重置）仍须原文写明额外一次，不放宽。
-    const model = await computeCollectedValuation({ ...base, sourceId: 'openai-x' }, '2026-10-26T07:00:00.000Z');
+    const model = await computeCollectedValuation({ ...base, sourceId: 'openai-x' }, '2026-12-27T07:00:00.000Z');
     expect(model.errors).toContain('unsupported_fraction_policy');
   });
 });
