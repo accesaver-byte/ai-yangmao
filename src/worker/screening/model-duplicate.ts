@@ -26,7 +26,7 @@ export function trustedModels(list?: string): string[] {
 }
 
 export function isTrustedModel(models: string[], actual: string): boolean {
-  return models.includes(actual) || models.includes(actual.replace(/-\d{4}-\d{2}-\d{2}(:free)?$/, '$1'));
+  return models.includes(actual) || models.includes(actual.replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})(:free)?$/, '$1'));
 }
 
 // SQL equivalent for replay. Only the suffix is a pattern; configured names remain literal.
@@ -34,7 +34,9 @@ export function trustedModelSql(column: 'model' | 'd.model' | 'd2.model'): strin
   const base = `(CASE WHEN substr(${column},-5)=':free' THEN substr(${column},1,length(${column})-5) ELSE ${column} END)`;
   return `EXISTS (SELECT 1 FROM json_each(?) trusted WHERE trusted.value=${column}
     OR (substr(${base},-11) GLOB '-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
-      AND trusted.value=substr(${base},1,length(${base})-11)))`;
+      AND trusted.value=substr(${base},1,length(${base})-11))
+    OR (substr(${base},-9) GLOB '-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+      AND trusted.value=substr(${base},1,length(${base})-9)))`;
 }
 
 type Verdict = { verdict: string; matchId: string | null; confidence: number };

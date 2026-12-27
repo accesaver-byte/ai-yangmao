@@ -16,7 +16,7 @@ function retryable(error: unknown): boolean {
   const status = (error as { httpStatus?: number }).httpStatus;
   // 404/400 from one model is that model's provider (e.g. 2026-10-21 Nvidia "Function not found"): try the next model
   // instead of aborting the whole fallback chain. Auth (401/403) still stops.
-  return (error instanceof Error && ['TimeoutError', 'AbortError', 'TypeError', 'SyntaxError'].includes(error.name)) || status === 429 || status === 404 || status === 400 || status === 408 || (status != null && status >= 500);
+  return (error instanceof Error && ['TimeoutError', 'AbortError', 'TypeError', 'SyntaxError'].includes(error.name)) || status === 429 || status === 404 || status === 400 || status === 402 || status === 408 || (status != null && status >= 500);
 }
 
 function reserveOptions(model: string, purpose: 'urgent' | 'normal' | 'backfill') {

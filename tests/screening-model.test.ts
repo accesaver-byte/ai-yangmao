@@ -168,3 +168,24 @@ it('counts a wholly unavailable retry without escalating a stale item or consumi
   expect(posts[0]).toMatchObject({ retryOf: 'prior-1', model: 'unavailable', downgradeReasons: ['model_output_invalid', 'model_unavailable'] });
   expect(stats.deferred).toBe(1);
 });
+
+it('settles paid 402s at zero and reaches Gemini even after the paid breaker opens', async () => {
+  const input = setup();
+  const { callScreeningModel, createModelRun } = await import('../pipeline/screening/model');
+  const run = createModelRun(), settlements: number[] = [];
+  let paidCalls = 0;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    if (url.includes('/reserve')) return json({ id: body.costCny ? 2 : 1 });
+    if (url.includes('/settle')) {
+      if (url.endsWith('/2/settle')) settlements.push(body.costCny);
+      return json({ ok: true });
+    }
+    if (body.model === 'pin') { paidCalls++; return status(402); }
+    return body.model ? status(404) : json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] });
+  });
+  for (let i = 0; i < 4; i++) expect((await callScreeningModel({ ...input, run })).text).toBe('ok');
+  expect(paidCalls).toBe(3);
+  expect(settlements).toEqual([0, 0, 0]);
+  expect(run.byModel.pin).toEqual({ unavailable: 3, paidCny: 0, ok: 0, invalid: 0 });
+});

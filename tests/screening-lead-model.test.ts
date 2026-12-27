@@ -87,3 +87,17 @@ it('replays only a pinned dated release, never a look-alike or a random route', 
   const dry = await call('admin/screening/lead-verdicts/apply', {}, 'lead-model-admin-0123456', { SCREENING_LEAD_MODELS: 'vendor/model' });
   expect(dry.body.results.map((row: { leadId: number }) => row.leadId)).toEqual([9840]);
 });
+
+it('matches the same exact date suffixes in live and replay checks', async () => {
+  const { trustedModels, isTrustedModel, trustedModelSql } = await import('../src/worker/screening/model-duplicate');
+  const models = trustedModels(MODEL);
+  const replay = f.sqlite.prepare(`SELECT ${trustedModelSql('model')} AS accepted FROM (SELECT ? AS model)`);
+  for (const suffix of ['', '-20260604', '-2026-06-04', '-202606', '-20260604x', '-preview', '-2026-0604']) {
+    const accepted = ['', '-20260604', '-2026-06-04'].includes(suffix);
+    for (const variant of ['', ':free']) {
+      const actual = MODEL.replace(':free', '') + suffix + variant;
+      expect(isTrustedModel(models, actual), actual).toBe(accepted);
+      expect(replay.get(JSON.stringify(models), actual), actual).toEqual({ accepted: Number(accepted) });
+    }
+  }
+});
