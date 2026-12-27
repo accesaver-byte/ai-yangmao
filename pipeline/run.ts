@@ -261,11 +261,13 @@ async function runSource(src: Source) {
         const reset=await publishAiHotResets(src,leads,{dry:DRY,log,resume,canContinue:()=>Date.now()<deadline});
         stats.aihotResets.published+=reset.published;stats.aihotResets.manual+=reset.manual;stats.aihotResets.failed+=reset.failed;stats.aihotResets.manualReasons.push(...reset.manualReasons);
         if(reset.published||reset.manual||reset.failed)log('AIHOT 重置自动上架',reset);
+        if(!DRY&&reset.events.length)try{await api('/reset-events',{events:reset.events});}
+        catch(error){const warning='AIHOT 重置事件上报失败：'+(error as Error).message;log(warning);stats.aihotResets.failed++;stats.errors.push(warning);}
         if(reset.failed){src.deferThisRun=true;stats.deferred+=reset.failed;stats.errors.push(...reset.errors);}
       };
       await publishReset([],true); // 已绑定的官方候选不依赖 AIHOT 上游此刻可用。
       const leads=await aihot(src);
-      await fetchedLeads(leads.map(({aihotEvent:_event,...lead})=>lead));
+      await fetchedLeads(leads.filter(l=>l.url).map(({aihotEvent:_event,...lead})=>lead));
       await publishReset(leads,false);
     }
     else if (src.kind === 'hn') await fetchedLeads(await hn(src));

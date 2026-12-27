@@ -51,7 +51,7 @@ it('passes AIHOT\'s event to the Worker so a figurative post is judged by AIHOT\
  expect(await publishAiHotResets(source,[{origin:'aihot',url:day17,aihotEvent:events.day17}],{dry:false,log:()=>{}})).toMatchObject({published:1,manual:0,failed:0});
  const sent=vi.mocked(api).mock.calls.find(c=>c[0]==='/aihot-resets')![1] as any;
  expect(sent.aihotEvent).toMatchObject({id:'reset-2113162277688070445-1-1',type:'direct_reset',status:'announced'});
- expect(sent.aihotEvent.presentation).toBeUndefined();
+ expect(sent.aihotEvent.presentation).toMatchObject({kindExplicit:false,timeInferred:false,status:'expired_unconfirmed'});
 });
 it('keeps one post anchoring several AIHOT events in review without fetching it',async()=>{
  const result=await publishAiHotResets(source,[{...lead,aihotEvent:events.day13},{...lead,aihotEvent:events.day13}],{dry:false,log:()=>{}});

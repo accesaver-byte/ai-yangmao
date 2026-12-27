@@ -19,7 +19,7 @@
 
 - 必须有 AIHOT 事件；没有事件时不回退到读英文原帖，保留常规审核。
 - Codex 才有“Day N”编号与 Plus 月价四分之一估值；Antigravity / Claude 不估值。
-- Claude 重置卡（`reset_credit`）以原帖写明的使用截止日为 `claimEnd`（如 “before December 10” → 12-10）；没写截止日保留审核。Antigravity 重置卡没有模板，保留审核。
+- Claude 重置卡（`reset_credit`）以 `presentation.redeemBefore` 的太平洋日期为 `claimEnd`，须同事件登记原帖或核实的官方条款印证。缺字段沿用原帖的重置使用期限。无印证或日期冲突留审，用量翻倍截止日不算。Antigravity 重置卡没有模板，保留审核。
 - Claude 套餐按已核实会员目录映射：Max → Max 5x / 20x，Team → Team Standard / Premium；目录中没有的套餐（如 Ultra）保留审核。Antigravity 原帖若写付费套餐资格，暂无映射，保留审核。
 - 原帖写 “everyone affected” 等只面向受影响账号的，或 AIHOT 记录了适用范围（`scope`）而原帖没写成可结构化套餐的，保留审核。
 - Claude 的“5 小时和每周的用量限额”是额度名称，不按“每周重置”周期安排拦截；真正的周期说法仍拦截。

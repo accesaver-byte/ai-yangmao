@@ -112,3 +112,72 @@ it('publishes a Grok Bot reset from the official @bot account under xAI',async()
  expect(done.outcome).toBe('published');
  expect(f.sqlite.prepare("SELECT actor FROM review_decisions WHERE action='approve'").get()).toEqual({actor:'policy:aihot-grok-reset-v1'});
 });
+
+const replay=JSON.parse(readFileSync(new URL('./fixtures/aihot-replay.json',import.meta.url),'utf8'));
+async function captured(fragment:string,fallback:boolean|string=false){
+ const {mainUrl,event,product}=replay.rows.find((r:any)=>r.event.id.includes(fragment));
+ const url=typeof fallback==='string'?event.posts.find((p:any)=>p.id===fallback).url:fallback?event.posts[0].url:mainUrl;
+ const p=await input(product,event,url),sourceText=replay.pages[url],contentHash=await sha256(sourceText);
+ f.sqlite.prepare('UPDATE leads SET url=? WHERE id=1').run(mainUrl);
+ return {...p,sourceText,sourceFetch:{...p.sourceFetch,fetchedUrl:replay.proofs[url][0],truncated:replay.proofs[url][1],contentHash,originalContentHash:contentHash},...(fallback?{leadUrl:mainUrl}:{})};
+}
+it('binds holiday terms, verifies the redirect and scope, and resumes to approval',async()=>{
+ const p=await captured('213509'),sourceText=replay.terms,originalUrl=p.aihotEvent.presentation!.termsUrl!,finalUrl=originalUrl+'-holiday-2026-usage-promotion';
+ const terms={sourceText,sourceFetch:{originalUrl,finalUrl,fetchedUrl:finalUrl,method:'direct' as const,sourceVerified:true,truncated:false,contentHash:await sha256(sourceText)}};
+ const request={...p,terms};
+ f.sqlite.prepare('UPDATE membership_catalog SET revision=revision+1,data_json=? WHERE id=1').run(JSON.stringify(claudeCatalog(['Claude Ultra','Claude Enterprise'])));
+ expect((await prepareAiHotReset(env(),request)).outcome).toBe('manual');
+ f.sqlite.exec("INSERT INTO sources(id,kind,url,platform_id,tier,enabled) VALUES('help','page','https://support.claude.com','anthropic','docs',1)");
+ await expect(prepareAiHotReset(env(),{...p,terms:{...terms,sourceText:sourceText+'!'}})).rejects.toThrow();
+ const mismatch=structuredClone(request);mismatch.aihotEvent.presentation!.scopeLabel='Pro, Team';
+ expect((await prepareAiHotReset(env(),mismatch)).outcome).toBe('manual');
+ const offer=buildAiHotReset(request);
+ expect(offer.evidence.excerpts.benefit).toContain('one limit reset');
+ expect(offer.valueText).toContain('例外见官方条款');
+ expect(offer.valueText).toContain(p.aihotEvent.presentation!.audienceZh);
+ const receipt=await prepareAiHotReset(env(),request);
+ expect(receipt).toMatchObject({outcome:'received'});
+ expect(await finish(receipt.candidateId!)).toMatchObject({outcome:'published'});
+ const row=f.sqlite.prepare('SELECT claim_end,membership_requirement FROM offers').get()!;
+ expect(row.claim_end).toBe('2026-12-24');
+ expect(JSON.parse(String(row.membership_requirement)).anyOf[0].allOf[0].planIds).toContain('claude-enterprise');
+});
+it('links the original lead when a second post proves a truncated announcement',async()=>{
+ const p=await captured('212578',true);
+ expect(await finish((await prepareAiHotReset(env(),p)).candidateId!)).toMatchObject({outcome:'published'});
+ expect(f.sqlite.prepare('SELECT status FROM leads WHERE id=1').get()?.status).toBe('linked');
+});
+it.each(['212496','212529'])('keeps unmapped plans held for %s',async id=>{
+ expect(await prepareAiHotReset(env(),await captured(id))).toMatchObject({outcome:'manual'});
+});
+it.each(['213623','213654'])('publishes explicit independent announcements through the identity lane for %s',async id=>{
+ const receipt=await prepareAiHotReset(env(),await captured(id));
+ expect(await finish(receipt.candidateId!)).toMatchObject({outcome:'published'});
+});
+it('retains oEmbed truncation on the saved input when the complete reset and deadline precede the cut',async()=>{
+ f.sqlite.prepare('UPDATE membership_catalog SET revision=revision+1,data_json=? WHERE id=1').run(JSON.stringify(claudeCatalog(['Claude Ultra'])));
+ const p=await captured('212027');
+ expect(p.sourceFetch.truncated).toBe(true);
+ const receipt=await prepareAiHotReset(env(),p);
+ expect(await finish(receipt.candidateId!)).toMatchObject({outcome:'published'});
+ const row=f.sqlite.prepare('SELECT raw_candidate_json FROM intake_candidates WHERE id=?').get(receipt.candidateId!)!;
+ expect(JSON.parse(String(row.raw_candidate_json)).candidate._aihotInput.sourceFetch.truncated).toBe(true);
+});
+it.each([
+ ['210584','2105843926221660585','2026-10-02'],
+ ['209140','2091412393368945027','2026-08-23'],
+ ['209861','2098685367058612394','2026-09-12'],
+ ['209076','2090947196107764189','2026-08-21'],
+ ['2076418567143408112-2','2076735790567338203','2026-07-13'],
+ ['205874','2058741714513481739','2026-05-25'],
+])('checks the Worker decision for historical recovery %s',async(fragment,post,date)=>{
+ const p=await captured(fragment,fragment==='210584'?false:post);
+ if(p.product==='codex'){
+  const catalog={products:[{id:'chatgpt',name:'ChatGPT',aliases:[],status:'verified',sourceUrl:'https://openai.com',verifiedAt:'2026-10-18',revision:1}],plans:[{id:'pro200',productId:'chatgpt',name:'ChatGPT Pro200',aliases:[],billing:'paid',status:'verified',sourceUrl:'https://openai.com',verifiedAt:'2026-10-18',revision:1}]};
+  f.sqlite.prepare('UPDATE membership_catalog SET revision=revision+1,data_json=? WHERE id=1').run(JSON.stringify(catalog));
+ }
+ expect(buildAiHotReset(p)).toMatchObject({claimStart:date,claimEnd:date});
+ const receipt=await prepareAiHotReset(env(),p);
+ if(p.product==='antigravity'){expect(receipt.outcome).toBe('manual');return;}
+ expect(await finish(receipt.candidateId!)).toMatchObject({outcome:'published'});
+});
