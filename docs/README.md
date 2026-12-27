@@ -9,6 +9,7 @@
 | 字段含义、展示影响、审核与提案边界 | [数据合同](data-contract.md) |
 | 收不收、如何分类、如何估值 | [通用规则](../pipeline/learned-rules.md)；由实际抽取请求加载 |
 | 某个平台的官方渠道、资格、特殊口径 | [平台要点](../pipeline/platform-notes.md)；保留核验日期，变化后重新核实 |
+| 值班编辑、等待期、抽查与撤销 | [运行说明](duty-editor.md) · [服务端运维](operations.md#值班编辑) |
 | 系统组件、状态和整体数据流 | [架构](design.md) |
 | 社区稿如何自动寻找官方出处 | [自动官方复核](official-review-workflow.md) |
 | 命令、调度、故障、发布与回滚 | [运维说明](operations.md) |

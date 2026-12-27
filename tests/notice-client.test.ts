@@ -23,3 +23,12 @@ it('previews both parts and skips identical confirmed deliveries without sending
  expect(await dispatchNotices('digest',true,async()=>({empty:true,alreadySent:true,alreadyClaimed:true}),send,print,error)).toBe(0);
  expect(send).not.toHaveBeenCalled();expect(error).not.toHaveBeenCalled();
 });
+it('shows duty results first with bounded lists and optional lines',()=>{
+ const items={new:[],ending:[],changed:[],ended:[]},duty={ran:true,seen:31,checked:276,waiting:[{title:'Kilo｜MiniMax M3.1 免费到 1/15',url:'https://example.test/1'}],asked:[{title:'[fjze] Kiro Free｜模型 5 个 → 7 个',url:'https://example.test/2'}],same:18,rejected:8,parked:2};
+ const text=formatNotice('digest',{items,duty});
+ expect(text.split('\n').slice(1,7)).toEqual(['值班编辑：看了 31 条，查了 276 个老条目','🆕 明早上架 1 条，不同意就点开拒绝','• Kilo｜MiniMax M3.1 免费到 1/15  https://example.test/1','✏️ 等你确认 1 条','• [fjze] Kiro Free｜模型 5 个 → 7 个  https://example.test/2','已并入老条目 18 · 不收 8 · 搁置 2']);
+ const extra=formatNotice('digest',{items,duty:{...duty,waiting:Array(12).fill(duty.waiting[0]),stageChange:'新福利当天上架',left:3,unreadable:4,week:{updates:5,wrong:6,ownerActions:7}}});
+ expect(extra.match(/Kilo/g)).toHaveLength(10);
+ for(const s of ['留到明天 3 条','4 个官方页面连续三天读不到','新福利当天上架','上周查到条款更新 5 处，判错 6 条，你处理了 7 次']){expect(text).not.toContain(s);expect(extra).toContain(s)}
+ expect(formatNotice('digest',{items,duty:{ran:false,note:'额度用完'}})).toContain('值班编辑今天没有完成：额度用完');
+});

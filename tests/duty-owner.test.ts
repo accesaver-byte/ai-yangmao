@@ -1,0 +1,115 @@
+import { it, beforeEach, afterEach, expect } from 'vitest';
+import { fixture, listing, submit, kiro, admin, reviewer, request, token, models } from './duty-fixture';
+import { noticeAlarms } from '../src/worker/notice-alarms';
+let f: ReturnType<typeof fixture>;
+beforeEach(async () => {
+  f = fixture();
+  await f.call('runs', { runId: 'run' });
+});
+afterEach(() => f.sqlite.close());
+const path = 'admin/screening/spot-check/duty';
+const row = (sql: string) => f.sqlite.prepare(sql).get() as any;
+async function undo() {
+  const r = await f.call(path, undefined, admin);
+  expect(r.body.decisions).toHaveLength(1);
+  for (let n = 0; n < 6; n++) {
+    const result = await f.call(path + '/' + r.body.decisions[0].id + '/undo', {}, admin);
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+    if (!result.body.more) break;
+  }
+  expect(row('select state,outcome from duty_decisions')).toEqual({ state: 'undone', outcome: 'wrong' });
+}
+it('isolates owner operations', async () => {
+  for (const key of [reviewer, token]) {
+    expect((await f.call(path, undefined, key)).status).toBe(key === token ? 401 : 403);
+    expect((await f.call(path + '/id/undo', {}, key)).status).toBe(key === token ? 401 : 403);
+  }
+});
+it('reports missed runs only after the first finish and clears on recovery', async () => {
+  const alarm = async () => (await noticeAlarms({ DB: f.db } as any, new Date())).alarms.some((x) => x.key === 'duty_missing');
+  expect(await alarm()).toBe(false);
+  f.sqlite.exec("update duty_runs set finished_at='2020-01-01'");
+  expect(await alarm()).toBe(true);
+  f.sqlite.prepare('update duty_runs set finished_at=?').run(new Date().toISOString());
+  expect(await alarm()).toBe(false);
+});
+it('digest excludes proposals from the generic alerts', async () => {
+  await submit(f, await kiro(f));
+  f.sqlite.exec(`update leads set resolution='{"status":"manual"}' where id=1`);
+  await submit(f, await request(f, 'lead'));
+  f.sqlite
+    .prepare('update duty_runs set finished_at=?,ok=1,stats_json=?')
+    .run(new Date().toISOString(), JSON.stringify({ seen: 3, checked: 5 }));
+  const { body } = await f.call('admin/notify?kind=digest', undefined, admin);
+  expect(body.duty).toMatchObject({ ran: true, seen: 3, checked: 5 });
+  expect(body.duty.asked[0].title).toContain('模型 5 个 → 7 个');
+  expect(body.reviewAlerts).toEqual([]);
+});
+it.each(['same', 'reject', 'park'])('undo %s and leave it to the owner', async (verdict) => {
+  const r = await kiro(f);
+  await submit(
+    f,
+    await request(f, 'card', { verdict, entryId: r.answer.entryId, rejectCategory: 'other' }).then((x) => {
+      if (verdict === 'same')
+        f.sqlite.exec(
+          "update intake_candidates set raw_candidate_json=json_set(raw_candidate_json,'$.candidate.models',json('[]')) where task_id is not null",
+        );
+      return x;
+    }),
+  );
+  await undo();
+  expect(row("select count(*) n from review_tasks where kind='identity' and state in ('open','manual')").n).toBe(1);
+  expect((await f.call('work?kind=card')).body.items).toEqual([]);
+});
+it.each(['same', 'reject'])('undo lead %s', async (verdict) => {
+  const old = await f.seed('live', 'live');
+  f.sqlite.exec(`update leads set title='Vendor 免费',resolution='{"status":"manual"}' where id=1`);
+  await submit(f, await request(f, 'lead', { verdict, entryId: old.canonicalOfferId, rejectCategory: 'other' }));
+  await undo();
+  expect(row('select status from leads where id=1').status).toBe('reviewing');
+  expect((await f.call('work?kind=lead')).body.items).toEqual([]);
+});
+it.each([true, false])('undo listing, published %s', async (published) => {
+  await submit(f, await listing(f));
+  if (published) {
+    f.sqlite.exec("update duty_decisions set due_at='2020-01-01'");
+    await f.call('settle', { runId: 'run' });
+  }
+  await undo();
+  expect(row('select review_state from offers').review_state).not.toBe('approved');
+});
+it.each([true, false])('undo update, applied %s', async (applied) => {
+  await submit(f, await kiro(f));
+  const d = row('select * from duty_decisions');
+  if (applied)
+    await f.service.decideTask(d.task_id, {
+      action: 'approve',
+      requestId: 'owner',
+      expectedRevision: d.task_revision,
+      actor: 'owner',
+      role: 'admin',
+    });
+  await undo();
+  expect(row('select models from offers').models).toBe(JSON.stringify(models.slice(0, 5)));
+  expect(row('select count(*) n from offer_proposals').n).toBe(0);
+  expect(row("select count(*) n from review_tasks where kind='identity' and state='open'").n).toBe(1);
+});
+it('an undo of a waiting draft cannot race the next settle call', async () => {
+  await submit(f, await listing(f));
+  const d = row('select id from duty_decisions');
+  const result = await f.call(path + '/' + d.id + '/undo', {}, admin);
+  expect(result.status).toBe(200);
+  f.sqlite.exec("update duty_decisions set due_at='2020-01-01'");
+  expect((await f.call('settle', { runId: 'run' })).body.published).toBe(0);
+});
+it('groups weekly results by New York calendar days and reports promotion', async () => {
+  const { dutyDigest } = await import('../src/worker/duty/owner');
+  f.sqlite
+    .exec(`update duty_runs set started_at='2026-12-28T12:30:00Z',finished_at='2026-12-28T13:30:00Z',ok=1,stats_json='{"stage":{"updates":"wait","newWaitHours":20}}';
+ insert into duty_runs(id,started_at,finished_at,ok,stats_json) values('previous','2026-12-27T12:30:00Z','2026-12-27T13:30:00Z',1,'{"stage":{"updates":"confirm","newWaitHours":20}}');
+ insert into duty_decisions(id,run_id,ref,revision,verdict,task_id,line_zh,detail_json,state,outcome,outcome_at,created_at) values('w','previous','offer:a','0','update','t','a','{}','undone','wrong','2026-12-28T01:00:00Z','2026-12-27T12:35:00Z');`);
+  const monday = await dutyDigest(f.db, new Date('2026-12-28T14:00:00Z'));
+  expect(monday?.week).toEqual({ updates: 1, wrong: 1, ownerActions: 1 });
+  expect(monday?.stageChange).toContain('20 小时');
+  expect((await dutyDigest(f.db, new Date('2026-12-29T14:00:00Z')))?.week).toBeNull();
+});
