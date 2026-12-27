@@ -1,3 +1,4 @@
+import {aiHotResetProfileForSource} from '../src/shared/aihot-reset';
 // 各类信源的采集器。线索类（AIHOT / HN / Reddit）只产出线索，官方页面才会交给模型抽取成羊毛。
 import { XMLParser } from 'fast-xml-parser';
 import { BROWSER_UA, UA, fetchRetry, fetchText, isAiFreebieTopic, isLead, isStrictLead, sleep } from './lib';
@@ -28,17 +29,18 @@ export type AiHotLead = LeadIn & { aihotEvent?: unknown };
 export async function aihot(src: Source): Promise<AiHotLead[]> {
   const res = await fetchAihot(src.url);
   const j = await res.json() as Record<string, unknown>;
+  if(aiHotResetProfileForSource(src)&&(!Array.isArray(j?.events)||!j.events.length))throw Error('AIHOT 重置源缺少 events 历史或为空');
   if (Array.isArray(j.events)) {
     // 同一套 AIHOT 重置事件格式也用于 Antigravity（/api/v1/antigravity-resets，2026-11-22 加入）；产品名取信源 config.product。
     const product = String((src.config as { product?: unknown } | null)?.product ?? 'Codex');
-    // 只收最近 7 天的重置。每个事件一条线索，用最早的那条原帖（主公告）作地址：AIHOT 按新到旧排列，
+    // 收最近 7 天的重置及仍可使用的旧卡。每个事件一条线索，用最早的那条原帖（主公告）作地址：AIHOT 按新到旧排列，
     // 取第一条会拿到“2 小时内到账”“搞定收工”这类没有上下文的回复（2026-10-15 Day 10 重置因此被误判为旧轮次）。
     const since = Date.now() - 7 * 86400_000;
     type Post = { url?: string; text?: string; originalText?: string; fullText?: string; fullOriginalText?: string;
       context?: { id?: string; author?: string; relation?: string; url?: string; text?: string; originalText?: string }[] };
     const postText = (p: Post) => [...new Set([p.fullOriginalText || p.originalText, p.fullText || p.text].filter(Boolean))].join('\n');
-    return (j.events as { title?: string; displayLabel?: string; occurredOn?: string; createdAt?: string; posts?: Post[] }[])
-      .filter(e => Date.parse(e.occurredOn ?? e.createdAt ?? '') >= since)
+    return (j.events as { title?: string; displayLabel?: string; occurredOn?: string; createdAt?: string; presentation?:{redeemBefore?:string}; posts?: Post[] }[])
+      .filter(e => Date.parse(e.occurredOn ?? e.createdAt ?? '') >= since || Date.parse(e.presentation?.redeemBefore??'')>Date.now())
       .flatMap(e => {
         // AIHOT 有时只在 reply context 中给主公告（Day 13）。只补同作者的直接回复上文；
         // quote 可能回顾旧轮次，不能用它替换本次发放的主链接。这里只构造线索，官方证据仍须独立读取。
@@ -61,7 +63,7 @@ export async function aihot(src: Source): Promise<AiHotLead[]> {
         const posts = [...unique.values()].map(p => ({ ...p, at: xPostTime(p.url!) }))
           .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
         const main = posts[0];
-        if (!main) return [];
+        if (!main) return [{ origin: 'aihot' as const, url: '', title: (e.title ?? '').slice(0, 300), raw: '', aihotEvent: e }];
         const when = main.at != null ? new Date(main.at).toISOString().slice(0, 16) + 'Z' : (e.occurredOn ?? e.createdAt ?? '');
         return [{
           origin: 'aihot' as const, url: main.url!,

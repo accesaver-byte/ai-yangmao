@@ -7,13 +7,16 @@ import { itemId } from '../../src/shared/screening/item-id';
 import { screeningMode, type MemorySnapshot, type ScreeningVerdict, type UrgencyResult } from '../../src/shared/screening/types';
 import { loadMemory } from './memory';
 import { screenSubject, SCREENING_PROMPT_VERSION, type ScreeningSubject } from './screener';
+import { createModelRun, type ModelRun } from './model';
 
-export type ScreeningStats = { screened: number; gate0: number; byVerdict: Record<string, number>; urgent: number; deferred: number; memoryRecords: number };
+// The collection process posts candidate receipts after draining the queue. Share its counters and breakers.
+let run = createModelRun();
+export type ScreeningStats = { byModel: ModelRun['byModel']; screened: number; gate0: number; byVerdict: Record<string, number>; urgent: number; deferred: number; memoryRecords: number };
 
-type QueueItem = { itemId: string; tier: 'P0' | 'P1' | 'P2' | 'P3'; discoveredAt: string; subject: { kind: 'lead' | 'task'; id?: string; leadId?: number; taskId?: string; candidateId?: string | null; title?: string; url?: string; text?: string; truncated?: boolean; origin?: string | null; platformId?: string | null; platformIds?: string[] } };
+type QueueItem = { retryOf?: string; itemId: string; tier: 'P0' | 'P1' | 'P2' | 'P3'; discoveredAt: string; subject: { kind: 'lead' | 'task'; id?: string; leadId?: number; taskId?: string; candidateId?: string | null; title?: string; url?: string; text?: string; truncated?: boolean; origin?: string | null; platformId?: string | null; platformIds?: string[] } };
 
 function blank(): ScreeningStats {
-  return { screened: 0, gate0: 0, byVerdict: {}, urgent: 0, deferred: 0, memoryRecords: 0 };
+  return { byModel: run.byModel, screened: 0, gate0: 0, byVerdict: {}, urgent: 0, deferred: 0, memoryRecords: 0 };
 }
 
 function gateSubject(item: QueueItem): GateSubject {
@@ -22,13 +25,14 @@ function gateSubject(item: QueueItem): GateSubject {
 
 async function postVerdict(item: QueueItem, verdict: ScreeningVerdict, meta: { model: string; calibrated: boolean; contextHash: string; downgradeReasons: string[] }) {
   await api('/screening/verdicts', {
-    requestId: `${meta.model}:${item.itemId}:${meta.contextHash}`, itemId: item.itemId,
+    retryOf: item.retryOf, requestId: item.retryOf ? `retry:${item.retryOf}` : `${meta.model}:${item.itemId}:${meta.contextHash}`, itemId: item.itemId,
     subject: { kind: item.subject.kind === 'task' ? 'task' : 'lead', leadId: item.subject.leadId, taskId: item.subject.taskId, platformId: item.subject.platformId ?? null, origin: item.subject.origin ?? null, discoveredAt: item.discoveredAt },
     verdict, ...meta, promptVersion: SCREENING_PROMPT_VERSION,
   });
 }
 
 export async function runScreening(o: { ids?: string[]; deadlineAt: number; dry: boolean }): Promise<ScreeningStats> {
+  run = createModelRun();
   const stats = blank();
   if (screeningMode({ SCREENING_MODE: process.env.SCREENING_MODE }) === 'off') return stats;
   if (!process.env.API_BASE?.trim()) throw new Error('explicit API_BASE required');
@@ -57,12 +61,12 @@ export async function runScreening(o: { ids?: string[]; deadlineAt: number; dry:
       platformIds: item.subject.platformIds ?? (subject.platformId ? [subject.platformId] : []), discoveredAt: item.discoveredAt, deterministicUrgency: verdictUrgency(item.tier),
     };
     try {
-      const screened = await screenSubject(screeningSubject, memory, { purpose: urgent ? 'urgent' : 'normal', deadlineAt: o.deadlineAt });
+      const screened = await screenSubject(screeningSubject, memory, { run, retryOf: item.retryOf, purpose: urgent ? 'urgent' : 'normal', deadlineAt: o.deadlineAt });
       if (!o.dry) await postVerdict(item, screened.verdict, screened);
       stats.screened++; stats.byVerdict[screened.verdict.verdict] = (stats.byVerdict[screened.verdict.verdict] ?? 0) + 1;
     } catch (error) {
       if (!(error instanceof DeferError)) throw error;
-      if (item.tier === 'P0' && !o.dry) await api(`/screening/items/${encodeURIComponent(item.itemId)}/escalate`, { requestId: `escalate:${item.itemId}`, suggestion: 'screening_unavailable', note: error.message });
+      if (!item.retryOf && item.tier === 'P0' && !o.dry) await api(`/screening/items/${encodeURIComponent(item.itemId)}/escalate`, { requestId: `escalate:${item.itemId}`, suggestion: 'screening_unavailable', note: error.message });
       else stats.deferred++;
     }
   }
@@ -95,7 +99,7 @@ export async function screenCandidateReceipts(results: LegacyIdentityReceipt[], 
       platformIds: offer ? [offer.platformId] : [], discoveredAt: new Date().toISOString(), deterministicUrgency: verdictUrgency('P3'),
     };
     try {
-      const screened = await screenSubject(subject, memory, { purpose: 'normal', deadlineAt: o.deadlineAt });
+      const screened = await screenSubject(subject, memory, { run, purpose: 'normal', deadlineAt: o.deadlineAt });
       if (!o.dry) await postVerdict({ itemId: subject.itemId, tier: screened.verdict.urgency.tier, discoveredAt: subject.discoveredAt, subject: { kind: 'task', taskId, title: subject.title, url: subject.url } }, screened.verdict, screened);
     } catch (error) {
       if (!(error instanceof DeferError)) throw error;

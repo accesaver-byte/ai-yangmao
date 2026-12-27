@@ -24,27 +24,37 @@ export const aiHotResetProfileForVersion=(version:string)=>profiles.find(p=>p.ex
 export class AiHotResetReviewRequired extends Error {}
 const iso=z.iso.datetime({offset:true}),note=z.string().max(4000).nullish();
 /** The part of an AIHOT reset event (all three feeds share the format) the policy reads. Other upstream fields are dropped. */
+const optionalText=note.catch(undefined),flag=z.boolean().optional().catch(undefined);
+const presentation=z.object({
+ redeemBefore:iso.nullish().catch(undefined),termsUrl:z.url({protocol:/^https$/}).nullish().catch(undefined),
+ scopeLabel:optionalText,audienceZh:z.string().max(120).nullish().catch(undefined),exceptionsZh:optionalText,productsZh:optionalText,
+ kindExplicit:flag,timeInferred:flag,formUnclear:flag,phase:optionalText,status:optionalText,
+}).optional().catch(undefined);
 export const aiHotEventSchema=z.object({
+ presentation,
  id:z.string().min(1).max(200),type:z.string().max(40),status:z.string().max(40),title:z.string().max(300).nullish(),createdAt:iso,confirmedAt:iso.nullish(),scope:z.string().max(200).nullish(),
  schedule:z.object({precision:z.string().max(40).nullish(),from:iso.nullish(),through:iso.nullish()}).nullish(),
  posts:z.array(z.object({id:z.string().max(40),url:z.string().max(300),stage:z.string().max(40).nullish(),text:note,fullText:note,originalText:note,fullOriginalText:note,
-  context:z.array(z.object({id:z.string().max(40).nullish(),author:z.string().max(80).nullish(),relation:z.string().max(20).nullish(),text:note,originalText:note})).max(10).nullish()})).min(1).max(30),
+  context:z.array(z.object({id:z.string().max(40).nullish(),author:z.string().max(80).nullish(),relation:z.string().max(20).nullish(),text:note,originalText:note})).max(10).nullish()})).max(30),
 });
 export type AiHotEvent=z.infer<typeof aiHotEventSchema>;
-export const aiHotResetInput=z.object({url:z.url(),sourceText:z.string().min(1).max(20000),sourceFetch:sourceFetchSchema,capturedAt:z.iso.datetime({offset:true}),aihotEvent:aiHotEventSchema.optional(),product:z.enum(['codex','antigravity','claude','grok']).optional()}).strict();
+const page=z.object({sourceText:z.string().min(1).max(250000),sourceFetch:sourceFetchSchema});
+const post=page.extend({url:z.url(),sourceText:z.string().min(1).max(20000)});
+export const aiHotResetInput=post.extend({leadUrl:z.url().optional(),terms:page.optional(),supportingPosts:z.array(post).max(29).optional(),capturedAt:z.iso.datetime({offset:true}),aihotEvent:aiHotEventSchema.optional(),product:z.enum(['codex','antigravity','claude','grok']).optional()}).strict();
 export type AiHotResetInput=z.infer<typeof aiHotResetInput>;
 const day=(date:Date)=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
 // X 的 syndication 接口返回 HTML 实体（Day 23：「iCloud Main &amp; Calendar」），AIHOT 记录的是解码后的「&」；比较前先解码，否则实体里的字母会让原文比对失败。
 const entities:Record<string,string>={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
 const decodeEntities=(text:string)=>text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,(m,e:string)=>e[0]==='#'?String.fromCodePoint(parseInt(e[1]==='x'||e[1]==='X'?e.slice(2):e.slice(1),e[1]==='x'||e[1]==='X'?16:10)):entities[e.toLowerCase()]??m);
-const fold=(text:string)=>decodeEntities(text).normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu,'');
+const fold=(text:string)=>decodeEntities(text).replace(/https?:\/\/\S+/gi,'').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu,'');
+export class PostMismatch extends AiHotResetReviewRequired {}
 interface ResetReading {banked:boolean;number:string|null;eventDay:string;landsBy?:string;scope?:string}
 /**
  * AIHOT's own reading of the event decides (admin rule 2026-10-22): employee English is too loose and figurative for
  * patterns ("but no, it's reset day" read as a denial on Day 17). The type, status and time come from AIHOT, the
  * Chinese note must state a reset, and the fetched post must be the one AIHOT describes. Anything else is reviewed.
  */
-function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHotResetProfile):ResetReading {
+function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHotResetProfile,author:string):ResetReading {
  const banked=event.type==='reset_credit';
  if(event.type!=='direct_reset'&&!banked)throw new AiHotResetReviewRequired(`AIHOT 事件类型 ${event.type} 不在自动范围，保留常规审核`);
  if(!['announced','confirmed'].includes(event.status))throw new AiHotResetReviewRequired(`AIHOT 事件状态 ${event.status} 不在自动范围，保留常规审核`);
@@ -54,8 +64,9 @@ function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHot
  const parents=event.posts.flatMap(p=>(p.context??[]).filter(c=>c.relation==='reply'&&!!c.author&&registered(c.author)));
  const own=event.posts.find(p=>p.id===postId),parent=parents.find(c=>c.id===postId);
  const original=own?own.fullOriginalText||own.originalText:parent?.originalText;
- if(!own&&!parent)throw new AiHotResetReviewRequired('AIHOT 事件不包含这条原帖，保留常规审核');
- if(!original||!fold(body).includes(fold(original))&&!fold(original).includes(fold(body)))throw new AiHotResetReviewRequired('AIHOT 记录的原文与原帖不一致，保留常规审核');
+ if(own?handle(own.url)!==author||officialStatusKey(own.url)?.split('/').at(-1)!==postId:parent?.author?.replace(/^@/,'').toLowerCase()!==author)throw new AiHotResetReviewRequired('AIHOT 事件不包含这条原帖，保留常规审核');
+ if(/\b(?:was going to reset|no (?:banked |global )?reset (?:today|this time)|won['’]t (?:be )?reset(?:ting)?|reset (?:is |was )?(?:cancelled|canceled|postponed)|reset(?:s)? (?:every (?:day|week|month)|daily|weekly)(?! (?:usage |rate )?limits))\b/i.test(body))throw new AiHotResetReviewRequired('原帖不是确定的独立重置');
+ if(!original||!fold(original)||!fold(body).includes(fold(original)))throw new PostMismatch('AIHOT 记录的原文与原帖不一致，保留常规审核');
  const mention=/^@(\w+)/.exec(body)?.[1];
  if(mention&&!registered(mention))throw new AiHotResetReviewRequired('员工回复他人的帖子，不是独立公告，保留常规审核');
  // AIHOT's Chinese title and notes together are its reading; a figurative post ("piggy bank") still says 重置 there.
@@ -63,11 +74,17 @@ function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHot
  if(!/重置/.test(notes))throw new AiHotResetReviewRequired('AIHOT 中文备注未写明重置，保留常规审核');
  if(/取消|推迟|延期|延后|暂停|改期|撤回|搁置|不确定|尚未确定|还没定|可能会|也许|或许/.test(notes))throw new AiHotResetReviewRequired('AIHOT 中文备注含取消、推迟或不确定，保留常规审核');
  if(/(?:不会|不再|没有|没|未|无法|不)(?:进行|再)?(?:重置|发卡)/.test(notes))throw new AiHotResetReviewRequired('AIHOT 中文备注否定了重置，保留常规审核');
- if(/下周|下次|下一次|以后|将来|改天|过几天/.test(notes))throw new AiHotResetReviewRequired('AIHOT 中文备注指向以后的重置，保留常规审核');
+ const p=event.presentation;
+ if([p?.phase,p?.status].some(v=>/cancel|postpon|delay|uncertain/i.test(v??''))||/\b(?:perhaps|maybe|might|may)\b[^.!?\n]{0,70}\b(?:a |the |banked )?reset\b|\b(?:cancelled|canceled|postponed)\b[^.!?\n]*\breset\b/i.test(body))throw new AiHotResetReviewRequired('重置取消、推迟或不确定，保留常规审核');
+ // Only a positive announcement can override incidental references to earlier/later rounds.
+ const explicit=p?.kindExplicit===true&&p.formUnclear===false&&p.timeInferred===false
+  &&/\b(?:reset(?:s)? (?:is online|lands?|landing|will land|has landed|is live)|resetting (?:\w+ ){0,3}quota[s]?|(?:giving|adding|issuing|granting) [^.!?\n]{0,50}reset)\b/i.test(body)
+  &&!/\b(?:previous|last|next|second|another round|yesterday|no|not|never|won['’]t|every day|every week|daily|weekly reset)\b[^.!?\n]*\breset\b|\breset\b[^.!?\n]*\b(?:cancelled|postponed|every|daily|next week|yesterday)\b/i.test(body);
+ if(!explicit&&/下周|下次|下一次|以后|将来|改天|过几天/.test(notes))throw new AiHotResetReviewRequired('AIHOT 中文备注指向以后的重置，保留常规审核');
  // Claude names its quotas "5 小时和每周的用量限额"; for the feeds added 2026-11-22 that limit name is not a schedule.
  const schedule=profile.product==='codex'?notes:notes.replace(/每周(?:的)?(?:用量|速率|使用)?(?:限额|限制|额度)/g,'限额');
  if(/(?:每天|每日|每周|每月|每隔)[^。！？\n]{0,12}重置|重置[^。！？\n]{0,12}(?:每天|每日|每周|每月)/.test(schedule))throw new AiHotResetReviewRequired('AIHOT 中文备注是周期安排，保留常规审核');
- if(/(?:昨天|(?<![送加附带])上次|之前|此前|前几天)[^。！？\n]{0,12}重置/.test(notes))throw new AiHotResetReviewRequired('AIHOT 中文备注提及既往重置，需核对是否为同轮次进度');
+ if(!explicit&&/(?:昨天|(?<![送加附带])上次|之前|此前|前几天)[^。！？\n]{0,12}重置/.test(notes))throw new AiHotResetReviewRequired('AIHOT 中文备注提及既往重置，需核对是否为同轮次进度');
  // Confirmation time when AIHOT has one; a deadline ("before 10am") counts for the day it closes; otherwise the start.
  const s=event.schedule,at=event.confirmedAt?Date.parse(event.confirmedAt):s?.precision==='deadline'&&s.through?Date.parse(s.through)-1000:Date.parse(s?.from??s?.through??event.createdAt);
  // Tibo numbers his rounds ("Day 15 /"); the other feeds have no such series.
@@ -98,38 +115,72 @@ function readStaffText(body:string,timestamp:number):ResetReading {
 }
 const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
 /** "Use it anytime before December 10 at 2:00PM PT" → the last day a banked reset can be used, on or after the issue day. */
-function useByDay(body:string,eventDay:string):string|null {
- const m=/\b(?:before|by|until|through)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b/i.exec(body);
- if(!m)return null;
- const date=(year:number)=>`${year}-${String(months.indexOf(m[1].toLowerCase())+1).padStart(2,'0')}-${m[2].padStart(2,'0')}`,year=Number(eventDay.slice(0,4));
- const value=date(year)<eventDay?date(year+1):date(year);
- return new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value?value:null;
+export function useByDays(body:string,eventDay:string):string[] {
+ const days:string[]=[];
+ for(const sentence of body.split(/[!?;\n]|\.(?=\s+[A-Z]|$)/)){
+  for(const m of sentence.matchAll(/\b(?:(?:use|apply|redeem)\s+(?:(?:your|a|the|this|free|limit|holiday|fable)\s+)*(?:resets?|it|them)\s+(?:(?:at )?any ?time\s+)?(?:before|by|until|through)|resets?\s+expires?(?: on)?)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/gi)){
+   const date=(year:number)=>`${year}-${String(months.indexOf(m[1].toLowerCase())+1).padStart(2,'0')}-${m[2].padStart(2,'0')}`,year=Number(eventDay.slice(0,4));
+   const value=m[3]?date(Number(m[3])):date(year)<eventDay?date(year+1):date(year);
+   const parsed=new Date(value+'T00:00:00Z');
+   if(Number.isFinite(+parsed)&&parsed.toISOString().slice(0,10)===value)days.push(value);
+  }
+ }
+ return days;
 }
-const monthDay=(value:string)=>`${Number(value.slice(5,7))} 月 ${Number(value.slice(8,10))} 日`;
-/** A deterministic template for independent announcements, never model-generated fields or progress replies. */
-export function readAiHotReset(input:AiHotResetInput):{offer:OfferIn;scope?:string} {
- const profile=AIHOT_RESET_PROFILES[input.product??'codex'],codex=profile.product==='codex';
+function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:AiHotEvent){
  const key=officialStatusKey(input.url),id=key?.split('/').at(-1),author=key?.split('/')[1]??'',at=xPostTime(input.url);
- if(!id||!profile.handles.includes(author)||at==null)throw Error(codex?'不是登记的 Tibo 重置原帖':`不是登记的 ${profile.label} 重置原帖`);
+ if(!id||!profile.handles.includes(author)||at==null)throw Error(profile.product==='codex'?'不是登记的 Tibo 重置原帖':`不是登记的 ${profile.label} 重置原帖`);
  const lines=input.sourceText.split('\n');
  if(lines[0].toLowerCase()!=='@'+author)throw Error('原帖作者不符');
  const timestamp=Date.parse(lines[1]);
  if(!Number.isFinite(timestamp)||Math.abs(timestamp-at)>60000)throw Error('发布时间与原帖 ID 不符');
  // The fetched post binds author, ID and time; AIHOT's event, when supplied, decides what it announces and when.
- const body=lines.slice(2).join('\n').trim(),quote=body;
- // Reading the English post alone is kept only for Codex candidates saved before AIHOT events (2026-10-22).
+ const body=lines.slice(2).join('\n').trim();
+ // X oEmbed flags any trailing ellipsis, including an unrelated paragraph after a complete announcement.
+ // Require the entire AIHOT reset sentence and still check the card deadline below.
+ if(input.sourceFetch?.truncated){
+  const fetched=new URL(input.sourceFetch.fetchedUrl),own=event?.posts.find(p=>p.id===id);
+  if(input.sourceFetch.method!=='first_party_embed'||fetched.origin!=='https://publish.x.com'||fetched.pathname!=='/oembed'||
+   !/(?:…|\.\.\.)(?:\s*https:\/\/t\.co\/\w+)*$/.test(body)||!/\breset(?:s|t?ing)?\b/i.test(own?.fullOriginalText||own?.originalText||''))
+   throw new PostMismatch('官方原帖正文被截断，保留常规审核');
+ }
+ const reading=event?readAiHotEvent(event,id,body,profile,author):readStaffText(body,timestamp);
+ return {reading,id,author,lines,body,timestamp};
+}
+const monthDay=(value:string)=>`${Number(value.slice(5,7))} 月 ${Number(value.slice(8,10))} 日`;
+/** A deterministic template for independent announcements, never model-generated fields or progress replies. */
+export function readAiHotReset(input:AiHotResetInput):{offer:OfferIn;scope?:string} {
+ const profile=AIHOT_RESET_PROFILES[input.product??'codex'],codex=profile.product==='codex';
  if(!input.aihotEvent&&!codex)throw new AiHotResetReviewRequired('没有 AIHOT 事件判定，保留常规审核');
- const {banked,number,eventDay,landsBy,scope}=input.aihotEvent?readAiHotEvent(input.aihotEvent,id,body,profile):readStaffText(body,timestamp);
+ const {reading:{banked,number,eventDay,landsBy,scope},id,author,lines,body,timestamp}=readPost(input,profile,input.aihotEvent);
+ const presentation=input.aihotEvent?.presentation;
+ let quote=body,useBy:string|null=null,termsBenefit=false;
  if(banked&&(profile.product==='antigravity'||profile.product==='grok'))throw new AiHotResetReviewRequired(`${profile.label} 重置卡没有自动模板，保留常规审核`);
- // A Claude reset card stays usable until the date the post gives; without one the listing would never end.
- const useBy=banked&&profile.product==='claude'?useByDay(body,eventDay):null;
- if(banked&&profile.product==='claude'&&!useBy)throw new AiHotResetReviewRequired('Claude 重置卡未写明使用期限，保留常规审核');
+ if(banked&&profile.product==='claude'){
+  const deadline=presentation?.redeemBefore;
+  const dates=useByDays(body,eventDay);
+  if(deadline){
+   for(const other of input.supportingPosts??[])dates.push(...useByDays(readPost(other,profile,input.aihotEvent).body,eventDay));
+   const terms=input.terms?.sourceText??'';
+   dates.push(...useByDays(terms,eventDay));
+   useBy=day(new Date(deadline));
+   if(useBy<eventDay||dates.some(d=>d!==useBy))throw new AiHotResetReviewRequired('Claude 重置卡使用期限冲突，保留常规审核');
+   if(!/\bresets?\b/i.test(body)){
+    const excerpt=terms.match(/[^.!?\n]*\bresets?\b[^.!?\n]*[.!?]?/i)?.[0].trim();
+    if(!excerpt)throw new PostMismatch('官方正文未写明重置');
+    quote=excerpt;termsBenefit=true;
+   }
+  }else useBy=dates[0]??null;
+  if(!dates.length)throw new AiHotResetReviewRequired('Claude 重置卡未写明使用期限，保留常规审核');
+ }
  const claimEnd=useBy??eventDay;
  const known=<T>(value:T)=>({state:'known' as const,value,evidenceRefs:['benefit']});
  const unknown={state:'unknown'} as const;
  const facts:CanonicalTermsV1={schemaVersion:'terms-v1',issuerProductId:known(profile.platformId),mechanism:known('extra_reset'),benefitPools:[],eligibility:unknown,geography:unknown,claimChannels:unknown,costs:unknown,
-  claimWindow:known({startsAt:eventDay,endsAt:claimEnd,timezone:'America/Los_Angeles'}),occurrenceAnchor:{state:'known',value:lines[1],evidenceRefs:['publication']}};
- const common={platformId:profile.platformId,sourceId:profile.source,firstChannel:'aihot',identityFacts:facts,sourceText:input.sourceText,sourceFetch:input.sourceFetch,
+  claimWindow:known({startsAt:eventDay,endsAt:claimEnd,timezone:'America/Los_Angeles'}),occurrenceAnchor:termsBenefit?unknown:{state:'known',value:lines[1],evidenceRefs:['publication']}};
+ // This observation is complete for the matched announcement. Preserve the raw oEmbed flag on the saved input.
+ const sourceFetch=input.sourceFetch?.truncated?{...input.sourceFetch,truncated:false}:input.sourceFetch;
+ const common={platformId:profile.platformId,sourceId:profile.source,firstChannel:'aihot',identityFacts:facts,sourceText:input.sourceText,sourceFetch,
   type:'perk',modalities:['text'],models:[],tags:['reset'],claimMethod:'auto',requirements:['net'],claimStart:eventDay,claimEnd,endKind:'date',sourceTz:'America/Los_Angeles',publishedAt:new Date(timestamp).toISOString(),creditValidity:null,usdEstimate:null,usdMax:null};
  const evidence=(tier:'staff'|'official')=>({url:input.url,tier,capturedAt:input.capturedAt,...(landsBy?{landsBy}:{}),excerpts:{benefit:quote}});
  if(codex){
@@ -153,11 +204,15 @@ export function readAiHotReset(input:AiHotResetInput):{offer:OfferIn;scope?:stri
   title:`Grok Bot 用量限额重置（${monthDay(eventDay)}）`,
   valueText:'Grok Bot 官方宣布一次用量限额重置；具体适用账号与恢复后可用量以 Grok Bot 用量页面为准。',
   steps:['打开 Grok Bot，查看本轮重置后的用量限额。'],evidence:evidence('official')}),...(scope?{scope}:{})};
- const who=author==='claudedevs'?'Claude 官方':'Anthropic 员工 Lydia Hallie';
+ const condition=input.terms&&presentation?.audienceZh?`${presentation.audienceZh}例外见官方条款。`:'';
+ if(termsBenefit){
+  common.sourceText=input.terms!.sourceText;common.sourceFetch=input.terms!.sourceFetch;
+ }
+ const who=termsBenefit?'Claude 官方':author==='claudedevs'?'Claude 官方':'Anthropic 员工 Lydia Hallie';
  return {offer:offerIn.parse({id:offerId,...common,audience,
   title:useBy?`Claude 免费重置卡发放（${monthDay(useBy)}前使用）`:`Claude 用量限额重置（${monthDay(eventDay)}）`,
-  valueText:useBy?`${who}宣布发放一次可自选时间使用的用量重置，须在太平洋时间 ${monthDay(useBy)}截止前使用；适用套餐见资格要求，具体以 Claude 用量页面为准。`:`${who}宣布一次 Claude 用量限额重置；适用账号与恢复后可用量以 Claude 用量页面为准。`,
+  valueText:useBy?`${who}宣布发放一次可自选时间使用的用量重置，须在太平洋时间 ${monthDay(useBy)}截止前使用；适用套餐见资格要求，具体以 Claude 用量页面为准。${condition}`:`${who}宣布一次 Claude 用量限额重置；适用账号与恢复后可用量以 Claude 用量页面为准。`,
   steps:useBy?['登录 Claude，在 Settings → Usage 查看可用的重置。',`在太平洋时间 ${monthDay(useBy)}截止前选择使用重置。`]:['登录 Claude，在 Settings → Usage 查看重置后的用量限额。'],
-  evidence:evidence(author==='claudedevs'?'official':'staff')}),...(scope?{scope}:{})};
+  evidence:termsBenefit?{...evidence('official'),url:input.terms!.sourceFetch.finalUrl}:evidence(author==='claudedevs'?'official':'staff')}),...(scope?{scope}:{})};
 }
 export const buildAiHotReset=(input:AiHotResetInput):OfferIn=>readAiHotReset(input).offer;

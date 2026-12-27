@@ -21,7 +21,7 @@ const verdictBody = (over: Record<string, unknown> = {}) => ({
   requestId: 'req-1', itemId: 'lead:7', subject: { kind: 'lead', leadId: 7, discoveredAt: '2026-10-12T00:00:00.000Z' },
   verdict: dup('offer:o1'), model: 'm', calibrated: false, promptVersion: 'screening-v1', contextHash: 'h', downgradeReasons: [], ...over,
 });
-async function post(path: string, body: unknown, env: { SCREENING_MODE?: string } = {}) {
+async function post(path: string, body: unknown, env: Record<string, string> = {}) {
   return worker.fetch(new Request(`https://local.test/api/ingest/${path}`, { method: 'POST', headers: { Authorization: 'Bearer ingest-test-token-123', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), { DB: f.db, INGEST_TOKEN: 'ingest-test-token-123', ADMIN_TOKEN: 'admin-test-token-123456', ...env } as never, {} as ExecutionContext);
 }
 async function get(path: string) {
@@ -45,4 +45,52 @@ describe('screening routes', () => {
     seedItem('lead:1', { tier: 'P3' }); seedItem('lead:2', { tier: 'P0' });
     expect((await (await get('screening/queue?limit=2')).json() as { items: { itemId: string }[] }).items.map(i => i.itemId)).toEqual(['lead:2', 'lead:1']);
   });
+});
+
+it.each(['daily', 'monthly'])('atomically limits %s screening reservations', async cap => {
+  const reserve = () => post('model-budget/reserve', { provider: 'openrouter', line: 'screening', tokens: 10, costCny: 1.1, dailyCny: cap === 'daily' ? 2 : 100 }, { SCREENING_MONTHLY_CAP_CNY: cap === 'monthly' ? '2' : '72' });
+  expect((await Promise.all([reserve(), reserve()])).map(r => r.status).sort()).toEqual([200, 429]);
+});
+
+it.each(['limit', 'owner', 'resolved'])('guards invalid retries against %s', async reason => {
+  seedLead({ id: 7, status: 'new' }); seedItem('lead:7');
+  const invalid = verdictBody({ verdict: { ...dup('offer:o1'), verdict: 'unsure', matchId: null }, downgradeReasons: ['model_output_invalid'] });
+  const queue = async () => (await (await get('screening/queue')).json() as { items: { retryOf: string }[] }).items;
+  await post('screening/verdicts', invalid);
+  for (let i = 1; i <= 2; i++) {
+    const [item] = await queue();
+    expect(item.retryOf).toBeTruthy();
+    if (reason === 'owner') f.sqlite.exec("UPDATE screening_decisions SET owner_outcome='confirmed'");
+    if (reason === 'resolved') f.sqlite.exec("UPDATE leads SET status='rejected'");
+    await post('screening/verdicts', { ...invalid, retryOf: item.retryOf, requestId: 'retry-' + i });
+    if (reason !== 'limit') break;
+  }
+  expect(await queue()).toEqual([]);
+  expect(f.sqlite.prepare('SELECT count(*) n FROM screening_decisions').get()).toEqual({ n: reason === 'limit' ? 3 : 1 });
+});
+
+it('trusts only the configured model, its free counterpart and dated releases', async () => {
+  const { trustedLeadModels } = await import('../src/worker/screening/routes');
+  const { trustedDuplicateModels } = await import('../src/worker/screening/model-duplicate');
+  expect(trustedLeadModels({ SCREENING_LEAD_MODELS: 'a/b:free' })).toContain('a/b');
+  expect(trustedDuplicateModels({ SCREENING_DUPLICATE_MODELS: 'a/b' })).toContain('a/b:free');
+  seedLead({ id: 7, status: 'new' }); seedItem('lead:7');
+  f.sqlite.exec("UPDATE leads SET title='足球比赛' WHERE id=7");
+  for (const [model, routed, applied] of [['a/b-other', false, false], ['a/b', true, false], ['a/b-2026-12-12', false, true]] as const) {
+    const r = await post('screening/verdicts', verdictBody({ model, routed, requestId: model, verdict: { ...dup('offer:o1'), verdict: 'not_a_perk', reasonCategory: 'non_ai', matchId: null } }), { SCREENING_LEAD_MODELS: 'a/b:free' });
+    expect(await r.json()).toMatchObject({ applied });
+  }
+});
+
+it('shares the run limit and orders P3 retries by earliest deadline then oldest discovery', async () => {
+  for (const id of [7, 8, 9]) {
+    seedLead({ id, status: 'new' });
+    await post('screening/verdicts', verdictBody({
+      requestId: 'first-' + id, itemId: 'lead:' + id, subject: { kind: 'lead', leadId: id, discoveredAt: '2026-12-0' + (id - 6) },
+      verdict: { ...dup('offer:o1'), verdict: 'unsure', matchId: null, urgency: { ...none, deadline: id === 7 ? null : '2026-12-29T00:00:00.000Z' } },
+      downgradeReasons: ['model_output_invalid'],
+    }));
+  }
+  const queue = await (await get('screening/queue?limit=2')).json() as { items: { itemId: string }[] };
+  expect(queue.items.map(item => item.itemId)).toEqual(['lead:8', 'lead:9']);
 });

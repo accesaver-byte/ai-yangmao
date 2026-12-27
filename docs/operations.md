@@ -64,11 +64,11 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 | Worker → GitHub Actions | UTC每6小时第17分钟 | 全量采集 |
 | Worker → GitHub Actions | UTC每小时第27分钟 | 快速线索与官方补证 |
 | Hermes | 调度器时区每日09:00 | Telegram日报 |
-| Hermes | 调度器时区每小时第7分钟 | Telegram加急、审核提醒及健康检查 |
+| Hermes | 调度器时区每小时第7分钟 | 重置、72 小时临期、故障及恢复提醒，另检查健康接口可达性 |
 
 Worker UTC 00:00对应东京09:00、上海08:00。Hermes未设置独立任务时区时使用调度器时区，不能从脚本“东京时间”注释推断；2026-10-09实际安装为纽约时间09:00，详见整理凭证。安装脚本会重建定时任务，不能作为文档同步命令运行。
 
-**仓库通知机器人（2026-11-26 管理员要求与 Hermes 对话分开）**：Hermes 只负责定时调度。`.prod.secrets` 写入 `YM_TELEGRAM_BOT_TOKEN`（BotFather 新建的机器人）与 `YM_TELEGRAM_CHAT_ID` 后，`ym dispatch` 与每小时健康告警（`ym send`）直接调用 Telegram Bot API 发出，Hermes 定时任务的输出为空、不再转发；任一未配置时沿用 `hermes send`（Hermes 的机器人）。`ym telegram-status` 查看当前通道，`ym telegram-chats` 在给新机器人发过一条消息后列出 chat_id。机器人发送失败时健康告警回退由 Hermes 送达；脚本异常的失败通知仍走 Hermes。修改 `integrations/hermes/scripts/` 后须把脚本同步到 `~/.hermes/scripts/`（安装脚本会一并重建定时任务）。
+**仓库通知机器人（2026-11-26 管理员要求与 Hermes 对话分开）**：Hermes 只负责定时调度。`.prod.secrets` 写入 `YM_TELEGRAM_BOT_TOKEN`（BotFather 新建的机器人）与 `YM_TELEGRAM_CHAT_ID` 后，`ym dispatch` 与接口不可用时的兜底提醒（`ym send`）直接调用 Telegram Bot API 发出，Hermes 定时任务的输出为空、不再转发；任一未配置时沿用 `hermes send`（Hermes 的机器人）。`ym telegram-status` 查看当前通道，`ym telegram-chats` 在给新机器人发过一条消息后列出 chat_id。健康接口不可用时，兜底提醒若发送失败则由 Hermes 转发；脚本异常的失败通知仍走 Hermes。修改 `integrations/hermes/scripts/` 后须把脚本同步到 `~/.hermes/scripts/`（安装脚本会一并重建定时任务）。
 
 **Discord 通道**：进程环境变量 `YM_HERMES_DISCORD_CHANNEL`（17–20 位频道 ID，不从 `.prod.secrets` 读取）存在时，`ym dispatch` 与 `ym send` 改经 `hermes send --to discord:<频道 ID>` 发出，优先于 Telegram 机器人；ID 格式不对则报失败、不发送。由 `scripts/install-hermes.sh` 写入 `~/.hermes/scripts/ai-yangmao-*.sh`，定时任务的投递目标同步设为该频道；重新安装时沿用已装的频道，首次启用或更换用 `YM_HERMES_DISCORD_CHANNEL=<频道 ID> bash scripts/install-hermes.sh`，改回 Telegram 则把它显式设为空。`ym telegram-status` 不反映 Discord 通道。
 
@@ -110,7 +110,23 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 
 公开 offers/platforms 最多使用 5 分钟边缘缓存；offers 响应要求浏览器每次重验证，评论接口 no-store，后台 no-store。内部 memo、suggestion、officialReview 及完整修订明细不公开；公开简介和步骤只写领取者需要的权益与条件，核验过程写内部记录。后台不定时重画输入表单；编辑延迟挂载并保留草稿，心得持续显示未保存/保存中/已保存/失败。待审链接 `#admin-offer-ID` 登录后定位；提交带 reviewVersion，内容变化或竞争返回 409。更新提案展示公开值与候选值的增删改对比，证据拆项，忽略单纯抓取元数据变化。
 
-Telegram审核提醒按对象版本去重，每批最多10条，临期优先并保留积压名额。`digest`/`urgent`仅预览；`dispatch digest|urgent`实际发送（仓库机器人或 Hermes，见上文），须有授权。发送前占位，成功后ack；pending/unknown不能换批次重发，人工确认后用delivery-delivered或delivery-unsent结案。正常定时任务可能已送达新条目，手动推送前查台账。
+### 管理员提醒和故障恢复（2026-12-27）
+
+- Mac 仍在每小时 :07 运行 `ym dispatch urgent` 和 `ym health`。客户端先单独占位并发送 `reset`，再独立处理 `urgent`。任一路失败仍尝试另一路，有内容却占位失败时输出一行并退出 1，已确认的同一内容静默跳过。`ym urgent` 预览两路。只有 `telegram` 支持 `reset`，该通道也包含经 Hermes 转发到 Discord 的管理员消息。占位超时为 60 秒，其他管理请求为 12 秒。飞书临期窗口仍为 48 小时。
+- 每次成功读取 AIHOT 重置历史，采集器用采集密钥向 `POST /api/ingest/reset-events` 提交 `{product,events:[…]}`，每批最多 100 条。上游历史缺失或为空按信源失败处理，过滤后无新事件则上报空数组。逐条验证，合格事件落库，拒绝 ID 写入采集错误。全部合格才更新 `reset_heartbeats.ok_at`，否则保留上次时间并记录原因。
+- 按产品和事件 ID 区分同帖不同套餐。已公告且尚未到期的事件无论多久都发首次提醒，无截止事件仅限最近 72 小时。待核实和失败事件也通知。按美东显示截止，新增或改变截止时间另报一次。距首次确认至少 6 小时且还剩不超过 24 小时时再提醒一次。已过期不发。绑定条目不重复走普通加急上架提醒。
+- `urgent` 只发 72 小时内截止的新上架与待办，以及故障和恢复。Worker 变量 `RESET_NOTICE_PRODUCTS` 默认 `codex,antigravity,claude,grok`，控制重置提醒、心跳和失败事件监测。首次检查按产品开始 3 小时宽限，不伪造成功心跳。`reset_lane` 表示超过 3 小时未收到成功心跳，或所选产品的事件公告满 2 小时、最近 24 小时内仍有上报且状态为 failed。`digest_missing` 表示管理员日报超过 26 小时未确认送达或从未确认。
+- `GET /api/admin/health` 的 `alarms` 返回当前告警的 `key`、`since`、`textZh`。`screening_invalid` 表示近 24 小时至少 10 次筛选且至少半数输出无效。`no_auto_decisions` 表示同期新增至少 10 张身份审核卡，且没有已应用筛选、policy: 开头的决策或已应用自动条款更新。管线同页重读和拒绝记忆不计。`collect_stale` 表示从未完整采集成功或已超过 8 小时。五类故障首次提醒，持续时至少间隔 24 小时，恢复报一次。`ym health` 默认仅在接口不可用时输出一行，`--verbose` 展示详情。
+- 09:00 日报即使没有变化也发“今天没有新变化”。新上架、3 天内结束、条款变化、已结束各显示最多 10 行及余数，确认覆盖全部条目。撤回条目仅可出现在已结束栏。常规审核按截止时间列总数、前 10 条和余数，未列出的待办保留给下一批。覆盖、复核、线索、快速研判、信源及投递异常合并为“采集状况”。
+- `D1_DAILY_READ_LIMIT` 为每日读取行数阈值，默认 5000000。超过 70% 在日报提醒。付费账号请根据实际监控预算设正整数，配置后按自设阈值表述，不能据此推断停服。
+- `ym digest`、`ym urgent` 只预览，首次告警检查可登记宽限起点。`ym dispatch digest|urgent` 须发送授权，成功确认才记账。明确失败立即释放。每次管理员通道占位前，pending 超过 15 分钟、unknown 超过 2 小时自动释放，可能重复，迟到确认返回 409。飞书继续人工核对。人工结案用 `ym delivery-delivered <ID> <理由>` 或 `ym delivery-unsent <ID> <理由>`。
+
+**发布顺序**（须另获生产授权）
+
+1. 先检查待执行迁移，按序执行 `npx wrangler d1 migrations apply ai-yangmao --remote`，确认 `0053_reset_events.sql` 成功且回填完成。
+2. 在两次调度之间先将 Mac 实际运行目录的 `scripts/ym.ts`、`scripts/notice-client.ts` 和 `scripts/admin-http.ts` 一起更新到本版，避免旧客户端看不到新字段却确认已送达。核对重置产品列表和付费账号的 D1 读取阈值。
+3. 部署配套 Worker（`npx wrangler deploy --keep-vars --tag <Git短SHA> --message <说明>`），再启用发送报告的采集版本。不要让旧客户端跨版本运行。
+4. 核对首轮采集入账、`ym urgent` 预览和 `ym health --verbose`，等授权定时任务投递后检查 deliveries、reset_heartbeats、reset_events 和 notice_incidents。预览不会确认发送。
 
 飞书日报选常驻5、新星3、末班车3，跨榜去重。新星为近14天未通知，末班车为3天内截止；不含待审、独立变更或已结束榜。webhook未配置或未验证时不能声称送达。
 
@@ -126,7 +142,7 @@ Telegram审核提醒按对象版本去重，每批最多10条，临期优先并�
 
 Agent 数据缓存按公开 generation 失效，同实例冷并发合并读取；边缘缓存故障可回退数据库，额度失败使用网站共用熔断，后续跳过 D1。搜索只输出有体积预算的摘要与详情地址，groups 引用 ID，客户端按 nextOffset 翻页。会员非空清单默认不完整，只有显式 subscriptionsComplete 才作闭合匹配。安装器校验全部独立文件、使用互斥锁，最终替换失败时恢复原技能。
 
-健康页展示最近全量尝试与coverageDegraded、快速任务、重要线索积压，以及官方补证的待处理/退避/耗尽/超时。抓取成功不等于核验成功，sweep不冒充完整collect成功。D1用量依赖`CF_ANALYTICS_TOKEN`；代码门槛读500万、写10万行/UTC日，读取超过70%按日去重提醒。未配置/读取失败不报零，实际配额以账户为准。
+健康页展示最近全量尝试与coverageDegraded、快速任务、重要线索积压，以及官方补证的待处理/退避/耗尽/超时。抓取成功不等于核验成功，sweep不冒充完整collect成功。D1用量依赖`CF_ANALYTICS_TOKEN`；代码门槛读500万、写10万行/UTC日，读取阈值可由 D1_DAILY_READ_LIMIT 覆盖，超过70%按日去重提醒。未配置/读取失败不报零，实际配额以账户为准。
 
 本机管理HTTP凭据经curl stdin传入；只重试尚未发出HTTP的DNS、连接、TLS握手失败。写请求超时或空响应不能盲目重试，须读回业务状态或投递台账。
 
@@ -171,7 +187,28 @@ OpenRouter默认备用为`openrouter/free`；404须检查模型可用性，不�
 
 待审页紧急区及核实队列的排序偏好使用 `0051_review_urgency_preferences.sql`（PR #90 原 0049 已重编号，避免与主线迁移冲突）。发布负责人须先核对目标环境迁移台账、备份相关数据，应用迁移后再部署。未应用时队列仍可读，只有偏好写入明确返回 503；其他数据库错误仍上报。偏好只随权益内容或材料版本变化失效，领取核实租约不会清除；管理员调整时清理已结束且超过 30 天的旧偏好，保留活跃对象。回滚 Worker 不需要删除此独立表，不能由回滚代码推断数据库已回滚。2026-10-28 生产已登记并应用 0051（同时补登已生效未记账的 0050），随 PR #140 部署。
 
-里程碑 1（2026-10-13 上线）在身份系统之前为每条新线索记录筛选判定与紧急度（P0–P3），**不关闭、不关联、不重排、不发布**（管理员批准的入口过滤规则除外，见下）。开关为 Worker 与 GitHub 变量 `SCREENING_MODE=off|shadow|suggest|auto`（现为 `shadow`）；`SCREENING_MODELS` 为固定的 OpenRouter `:free` 模型（逗号分隔，校准前按顺序兜底）；可选 `SCREENING_PAID_MODEL` 与 `SCREENING_PAID_PRICE_IN/OUT` 仅供 P0 兜底。每次调用经预算台账预留/结算：筛选单独记账（`SCREENING_MONTHLY_CAP_CNY`，默认 72），免费池每日 1000 次（P0/P1 预留 200、非紧急 ≤800、回填 ≤400）。后续阶段与门槛见[实施计划](superpowers/plans/2026-10-12-lead-screening-redesign.md)。
+里程碑 1（2026-10-13 上线）在身份系统之前为每条新线索记录筛选判定与紧急度（P0–P3），**不关闭、不关联、不重排、不发布**（管理员批准的入口过滤规则除外，见下）。开关为 Worker 与 GitHub 变量 `SCREENING_MODE=off|shadow|suggest|auto`（现为 `shadow`）；`SCREENING_MODELS` 为固定的 OpenRouter `:free` 模型（逗号分隔，校准前按顺序兜底）。每次调用经预算台账预留/结算：筛选单独记账（`SCREENING_MONTHLY_CAP_CNY`，默认 72），免费池每日 1000 次（P0/P1 预留 200、非紧急 ≤800、回填 ≤400）。后续阶段与门槛见[实施计划](superpowers/plans/2026-10-12-lead-screening-redesign.md)。
+
+### 筛选模型兜底与预算
+
+先部署 Worker，再启用 GitHub Actions 变量。沿用现有 GitHub Secrets `OPENROUTER_API_KEY` 和可选的 `GEMINI_API_KEY`。以下是单一固定模型的配置，已有其他批准模型时保留原名单并用逗号分隔。
+
+| 位置 | 名称 | 建议值 |
+|---|---|---|
+| GitHub Variables 和 Worker | `SCREENING_MODE` | `shadow` |
+| GitHub Variables | `SCREENING_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| GitHub Variables | `SCREENING_PAID_MODEL` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| GitHub Variables | `SCREENING_PAID_PRICE_IN` | `2.16` |
+| GitHub Variables | `SCREENING_PAID_PRICE_OUT` | `8.64` |
+| GitHub Variables | `SCREENING_PAID_DAILY_CNY` | `2` |
+| Worker Secret | `SCREENING_MONTHLY_CAP_CNY` | `72` |
+| Worker Secret | `SCREENING_DUPLICATE_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| Worker Secret | `SCREENING_LEAD_MODELS` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+
+- 按校准精度降序的免费模型 → 固定免费模型 → 付费备用（普通和紧急，回填跳过）→ Gemini → `openrouter/free`。免费名单只填 `:free`，去重后调用。任一单价缺失、非正或日限额为 0 时停用付费。单价均为**人民币元/百万 token**，按输入 $0.30、输出 $1.20、假设汇率 7.20 换算，价格或汇率变化时同步调整。
+- 每次付费尝试（含纠错）在 Worker 同一条 SQL 中检查 UTC 日限额和筛选月限额并预留，余额不足则继续下一个模型。按实际用量结算，付费超时或缺用量时保守按预留额结算。测试 `tests/screening-model.test.ts` 的 60 条同平台历史样本，系统和用户提示词合计 29,790 字节，用 cl100k_base 估算 9,024 输入 token。每天筛选 50–100 条，取 75 条估算。按每次输出 100 token、每条付费一次、每月 30 天计算，费用约为 `2250 × (9024 × 2.16 + 100 × 8.64) / 1000000 = ¥45.80`。每日上限 ¥2，30 天最多 ¥60。免费模型优先回答，实际费用通常更低，具体取决于供应商分词、上下文、兜底比例和重试次数。
+- 每个模型遇到解析或校验失败时带原因重试一次，仍失败则换模型。连续 3 条失败后本轮跳过。查看 `stats.screening.byModel` 每个请求端点的成功、无效、不可用次数和费用（`ok`、`invalid`、`unavailable`、`paidCny`）。随机路由记在 `openrouter/free`，判定以 `routed:` 标注实际返回名，永不参与自动结案。固定模型按返回名精确匹配，仅允许末尾的 `:free` 和版本日期 `-YYYYMMDD` 或 `-YYYY-MM-DD`（日期在 `:free` 前），其他后缀均不认可。既有置信度和业务守卫照旧。
+- 全链无有效答案才将无效输出记作 `unsure / model_output_invalid`。后续轮次共用每轮 50 条限额，按紧急度、临近截止时间、发现时间排序，最多再筛两次。人工处理或已结案的对象跳过，写入时再次检查。全链未实际调用不消耗次数。首次全不可用仍按原策略推迟或升级 P0。
 
 ### 里程碑 2：gate0 自动生效（2026-10-21）
 
@@ -257,7 +294,7 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 
 - **同页重读自动确认**（`findSameSourceReread`）：按同平台 + 同一官方页面（规范化 URL）匹配已批准条目，不再要求模型生成相同的条目 ID；已批准的权益原文须仍在页面上（`pageContains` 折叠换行、全半角、标点、千分位），候选的金额、模型、门槛须都已在批准条款里（`introducesNothingNew`）。同页多条已批准条目时须恰好一条符合，否则人工。命中后默认沿用批准条款；页面写明的延期、提前结束或模型减少按上文「自动条款更新」自动应用。
 - **同一权益合并一张卡**（`identity/perk-group.ts`）：同平台、金额/模型一致且文字相近（或文字高度相近）的未决候选并入 21 天内已开的同类卡（每卡最多 10 条），金额或模型冲突一律不并。卡片上的“关联/新建”作用于所选来源，其余来源随后按 `duplicate` 一并结案；拒绝整组拒绝。2026-11-24 起同一官方页面（规范化 URL）且标题相近（≥0.5）、金额/模型不冲突的也并卡，即使只有一条写了金额。存量卡用 `POST /api/admin/identity/regroup`（默认演练，`dryRun:false` 执行）合并。
-- **积压提醒**：Telegram 每日至多一次，查重卡超过 20 张或最久超过 48 小时即置顶提醒（`IDENTITY_BACKLOG_MAX`）。
+- **积压提醒**：Telegram 每日至多一次，查重卡超过 20 张或最久超过 48 小时即加入日报队列（`IDENTITY_BACKLOG_MAX`）。
 - **真实分工统计**：`GET /api/admin/review-stats?days=7`，后台「准确率」页显示。查重决定按请求 ID 区分：`ui-` 为网页点击、`fast-track-` 为快速上架、其余管理员请求为代理/脚本；线索区分系统、入口规则、人工。
 
 ### 查重卡“系统核查中”死锁（2026-10-16 修复）

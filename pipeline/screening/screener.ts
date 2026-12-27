@@ -1,6 +1,6 @@
 import { parseModelJson } from '../llm';
-import { callScreeningModel } from './model';
-import { buildScreeningContext, contextHash, type ScreeningContext, type ScreeningSubject } from './context';
+import { callScreeningModel, type ModelRun } from './model';
+import { buildScreeningContext, contextHash, type ScreeningSubject } from './context';
 import { buildScreeningPrompt, SCREENING_PROMPT_VERSION } from './prompt';
 import { validateVerdict } from '../../src/shared/screening/validate';
 import type { MemorySnapshot, ScreeningVerdict } from '../../src/shared/screening/types';
@@ -12,23 +12,14 @@ function unsure(subject: ScreeningSubject): ScreeningVerdict {
   return { verdict: 'unsure', matchId: null, ruleId: null, reasonCategory: null, occurrenceCheck: null, confidence: 0, evidenceQuote: '', explanation: '', urgency: subject.deterministicUrgency };
 }
 
-export async function screenSubject(subject: ScreeningSubject, memory: MemorySnapshot, o: { purpose: 'urgent' | 'normal' | 'backfill'; deadlineAt: number }): Promise<{ verdict: ScreeningVerdict; model: string; calibrated: boolean; contextHash: string; downgradeReasons: string[] }> {
+export async function screenSubject(subject: ScreeningSubject, memory: MemorySnapshot, o: { purpose: 'urgent' | 'normal' | 'backfill'; deadlineAt: number; run?: ModelRun; retryOf?: string }): Promise<{ verdict: ScreeningVerdict; model: string; routed: boolean; calibrated: boolean; contextHash: string; downgradeReasons: string[] }> {
   const context = buildScreeningContext(subject, memory);
   const hash = contextHash(context, subject, SCREENING_PROMPT_VERSION);
   const prompt = buildScreeningPrompt(context, subject);
-  let note = '';
-  let lastReasons: string[] = [];
-  let model = 'unavailable';
-  let calibrated = false;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await callScreeningModel({ system: prompt.system, user: prompt.user + note, purpose: o.purpose, deadlineAt: o.deadlineAt, calibrations: memory.calibrations });
-    model = response.model;
-    calibrated = response.calibrated;
+  function check(text: string) {
     let raw: unknown;
-    try { raw = parseModelJson(response.text); } catch {
-      lastReasons = ['model_output_invalid'];
-      note = `\n上一次输出无法解析：${lastReasons.join(',')}`;
-      continue;
+    try { raw = parseModelJson(text); } catch {
+      return { verdict: unsure(subject), downgradeReasons: ['model_output_invalid'], note: '\n上一次输出无法解析：model_output_invalid' };
     }
     const checked = validateVerdict(raw, {
       subjectText: `${subject.title}\n${subject.text}`,
@@ -39,11 +30,14 @@ export async function screenSubject(subject: ScreeningSubject, memory: MemorySna
       subjectDates: { claimStart: typeof subject.extracted?.claimStart === 'string' ? subject.extracted.claimStart : null, claimEnd: typeof subject.extracted?.claimEnd === 'string' ? subject.extracted.claimEnd : null },
       deterministicUrgency: subject.deterministicUrgency,
     });
-    if (!checked.downgradeReasons.length || (checked.downgradeReasons.length === 1 && checked.downgradeReasons[0] === 'urgency_quote_missing')) {
-      return { verdict: checked.verdict, model, calibrated, contextHash: hash, downgradeReasons: checked.downgradeReasons };
-    }
-    lastReasons = checked.downgradeReasons;
-    note = `\n上一次输出未通过校验：${lastReasons.join(',')}`;
+    const invalid = checked.downgradeReasons.some(reason => reason !== 'urgency_quote_missing');
+    return { ...checked, note: invalid ? '\n上一次输出未通过校验：' + checked.downgradeReasons.join(',') : '' };
   }
-  return { verdict: unsure(subject), model, calibrated, contextHash: hash, downgradeReasons: lastReasons.includes('model_output_invalid') && lastReasons.length === 1 ? ['model_output_invalid'] : lastReasons };
+  const { text, model, calibrated, routed } = await callScreeningModel({
+    ...prompt, ...o, calibrations: memory.calibrations, retryNote: text => check(text).note,
+  });
+  const checked = check(text);
+  if (model === 'unavailable') checked.downgradeReasons.push('model_unavailable');
+  return { model, calibrated, routed, contextHash: hash, verdict: checked.note ? unsure(subject) : checked.verdict,
+    downgradeReasons: checked.note ? [...new Set(['model_output_invalid', ...checked.downgradeReasons])] : checked.downgradeReasons };
 }

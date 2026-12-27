@@ -1,3 +1,4 @@
+import {dispatchNotices} from './notice-client';
 import { adminHttp } from './admin-http';
 import { botConfig, sendTelegram } from './telegram-send';
 // ym：AI 羊毛牧场的命令行工具，给 Hermes Agent 的技能调用（也可以自己在终端用）。
@@ -40,7 +41,7 @@ const HELP = `用法：ym <命令>
   send                  把标准输入发到同一 Telegram 通道（空输入不发）
   telegram-status       看通知走仓库机器人还是 Hermes
   telegram-chats        配好机器人令牌后列出给它发过消息的 chat_id
-  health                采集健康状况（有问题才输出，--verbose 总是输出）
+  health                检查健康接口可达性，--verbose 显示告警和详情
   platform-approve <平台id> / platform-reject <平台id>
   auto-publish <信源id> on|off
   withdraw <短码> <官方撤回链接> <具体理由>  核实后结束活动
@@ -93,7 +94,7 @@ ${revisions.length ? `修订：${revisions.map((r: any) => r.diff.map((x: any) =
     const CODES: [RegExp, string][] = [[/证据不足|缺少官方证据/, 'insufficient_evidence'], [/付费套餐|套餐自带/, 'paid_bundle'], [/非\s*AI|不是\s*AI/, 'not_ai'], [/平台(错|归属)/, 'wrong_platform'], [/重复/, 'duplicate'], [/过期|已结束/, 'expired'], [/额度不明|没写额度/, 'vague'], [/分类错|类型错/, 'wrong_type']];
     const reasonCode = cmd === 'reject' ? (CODES.find(([re]) => re.test(text))?.[1] ?? (text ? 'other' : undefined)) : undefined;
     const r = await call(`/offers/${rest[0]}/${cmd}`, { reason: text || undefined, reasonCode,expectedReviewVersion:version });
-    console.log(`${cmd === 'approve' ? '已通过' : '已拒绝'}：[${r.code}] ${r.title}${r.sourceCleanStreak != null ? `（该信源连续原样通过 ${r.sourceCleanStreak} 条）` : ''}${r.urgent ? '\n⚠️ 48 小时内截止，下一次整点检查会发加急提醒' : ''}`);
+    console.log(`${cmd === 'approve' ? '已通过' : '已拒绝'}：[${r.code}] ${r.title}${r.sourceCleanStreak != null ? `（该信源连续原样通过 ${r.sourceCleanStreak} 条）` : ''}${r.urgent ? '\n⚠️ 72 小时内截止，下一次整点检查会发加急提醒' : ''}`);
     break;
   }
   case 'withdraw': {
@@ -140,27 +141,11 @@ ${revisions.length ? `修订：${revisions.map((r: any) => r.diff.map((x: any) =
   case 'digest': case 'urgent': case 'dispatch': {
     const kind = cmd === 'dispatch' ? rest[0] : cmd;
     if (kind !== 'digest' && kind !== 'urgent') { console.error('dispatch 只接受 digest 或 urgent'); process.exitCode = 2; break; }
-    const r = cmd === 'dispatch'
-      ? await call('/notify/claim', { kind, channel: 'telegram' })
-      : await call(`/notify?kind=${kind}&channel=telegram`);
-    if (r.empty) break; // 没有变化不输出 → Hermes 定时任务不发空消息
-    const d = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric' }).format(new Date());
-    const sec = (t: string, a: any[]) => a.length ? `\n${t}（${a.length}）\n${a.map(line).join('\n')}\n` : '';
-    const alert = r.d1Alert ? `🚨 数据库读取已用 ${Math.round(r.d1Alert.rowsRead / 10000)} 万 / ${r.d1Alert.limit / 10000} 万行（免费额度 ${Math.round(r.d1Alert.rowsRead / r.d1Alert.limit * 100)}%）。用满后全站无法加载，到东京 9 点才恢复。先停手动采集和批量操作，或在 Cloudflare 升级 Workers 付费版。\n` : '';
-    const review = r.reviewAlerts?.length ? `\n📝 审核提醒（${r.reviewAlerts.length} 条）\n${r.reviewAlerts.map((a: any)=>`${a.state}｜${a.title}\n${a.url}`).join('\n')}\n请在后台“待审 / 线索”核验；这些内容尚未批准上架。\n` : '';
-    const message = review + alert + (kind === 'urgent'
-      ? (r.items.urgent.length ? `⚡ 加急：48 小时内截止\n${r.items.urgent.map(line).join('\n')}` : '')
-      : `🐑 AI 羊毛牧场日报 · ${d}\n${sec('🆕 新上架', r.items.new)}${sec('⏰ 3 天内结束', r.items.ending)}${sec('🔄 条款变化', r.items.changed)}${sec('❌ 已结束', r.items.ended)}${r.pendingCount ? `\n📝 待审 ${r.pendingCount} 条，回复"看待审"处理` : ''}${r.needsVerificationCount ? `\n⚠️ ${r.needsVerificationCount} 条权益证据待核验，回复"看待审"处理` : ''}${r.coverageDegraded ? '\n⚠️ 部分抓取、抽取或官方核验未完成；请查看采集健康，自动任务会继续重试' : ''}${r.suggestAutoPublish?.length ? `\n🔓 建议审核自动上架信源：${r.suggestAutoPublish.join('、')}` : ''}\n\n网页：https://ai-yangmao.com`);
-    if (cmd !== 'dispatch') { console.log(message); break; }
-    const sent = await sendTelegram(env, message);
-    if (sent.status !== 'sent') {
-      // 台账只有 sent/unknown；Telegram 明确拒绝时在错误里写明“未送达”，管理员可直接按 delivery-unsent 结案。
-      await call(`/notify/${r.deliveryId}/ack`, { status: 'unknown', error: `${sent.status === 'failed' ? '确定未送达：' : ''}${sent.via === 'bot' ? '仓库机器人' : 'Hermes'} ${sent.error ?? ''}`.slice(0, 500) });
-      console.error('Telegram 投递结果不明，已留待人工核对，未自动重发。');
-      process.exitCode = 1;
-      break;
-    }
-    await call(`/notify/${r.deliveryId}/ack`, { status: 'sent' });
+    process.exitCode=await dispatchNotices(kind,cmd==='dispatch',async(path,body)=>{
+      const result=adminHttp(BASE+'/api/admin'+path,env.ADMIN_TOKEN??'',body);
+      if(result.status<200||result.status>=300)throw Error('管理接口 HTTP '+result.status);
+      return result.data;
+    },message=>sendTelegram(env,message),console.log,console.error);
     break;
   }
   case 'send': {
@@ -192,10 +177,18 @@ ${revisions.length ? `修订：${revisions.map((r: any) => r.diff.map((x: any) =
     break;
   }
   case 'health': {
+    if(!flag('--verbose')){
+      try {
+        const result=adminHttp(`${BASE}/api/admin/health?ping=1`,env.ADMIN_TOKEN??'');
+        if(result.status!==200)throw new Error();
+      } catch { console.log('🚨 牧场健康接口不可用，请检查采集与投递'); process.exitCode=1; }
+      break;
+    }
     const h = await call('/health');
+    for(const a of h.alarms??[])console.log(`🚨 ${a.textZh}（自 ${a.since}）`);
     const uncertain = (h.uncertainDeliveries ?? []).filter((d: any) => d.status === 'unknown' || Date.now() - Date.parse(d.createdAt) > 10 * 60_000);
     const leadStalled = h.leadWorkflow?.oldestImportantNewAt && Date.now()-Date.parse(h.leadWorkflow.oldestImportantNewAt)>2*3600_000;
-    const bad = h.officialReviewCounts?.stalled || h.officialReviewCounts?.exhausted || h.coverageDegraded || leadStalled || h.leadWorkflow?.lastRun?.ok === false || h.collectStale || h.failingSources.length || uncertain.length;
+    const bad = h.alarms?.length || h.officialReviewCounts?.stalled || h.officialReviewCounts?.exhausted || h.coverageDegraded || leadStalled || h.leadWorkflow?.lastRun?.ok === false || h.collectStale || h.failingSources.length || uncertain.length;
     if (!bad && !flag('--verbose')) break;
     console.log(`${bad ? '🚨 采集或投递告警' : '✅ 采集正常'}：最近一次完整成功采集 ${h.lastSuccessfulCollect ? `${h.hoursSince.toFixed(1)} 小时前` : '从未成功'}${h.coverageDegraded ? `\n⚠️ 最近采集覆盖不完整：核验失败 ${h.lastCollectAttempt?.stats?.verificationFailed ?? '未记录'}、核验延期 ${h.lastCollectAttempt?.stats?.verificationDeferred ?? '未记录'}，其余失败见采集健康页` : ''}${h.officialReviewCounts ? `\n官方出处复核：待处理 ${h.officialReviewCounts.waiting ?? 0} · 重试中 ${h.officialReviewCounts.retrying ?? 0} · 耗尽待人工 ${h.officialReviewCounts.exhausted ?? 0} · 占位超时 ${h.officialReviewCounts.stalled ?? 0} · 进行中 ${h.officialReviewCounts.checking} · 已匹配 ${h.officialReviewCounts.matched} · 待补证 ${h.officialReviewCounts.unresolved} · 受阻 ${h.officialReviewCounts.failed}` : ''}${h.leadWorkflow ? `\n线索：新 ${h.leadWorkflow.new} · 线索复核 ${h.leadWorkflow.reviewing} · 需人工判断 ${h.leadWorkflow.rescueManual??0} · 定时重试 ${h.leadWorkflow.rescueRetrying??0} · 重要 ${h.leadWorkflow.important}${leadStalled ? '；重要线索已积压超过 2 小时' : ''}${h.leadWorkflow.lastRun?.ok === false ? '；快速研判最近一次失败' : ''}` : ''}${h.failingSources.length ? `\n失效或连续失败的信源：\n${h.failingSources.map((s: any) => `• ${s.id}：${s.reason ?? s.lastError ?? '超过 12 小时未成功'}`).join('\n')}` : ''}${uncertain.length ? `\n需人工核对的推送：\n${uncertain.map((d: any) => `• ${d.id}（${d.kind} / ${d.status}）：ym delivery-delivered ${d.id} <理由> 或 ym delivery-unsent ${d.id} <理由>`).join('\n')}` : ''}`);
     break;

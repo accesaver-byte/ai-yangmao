@@ -1,4 +1,4 @@
-import {publishAiHotResets} from './aihot-resets';
+import {publishAiHotResets,uploadResetEvents} from './aihot-resets';
 import {collectDiscord} from './discord';
 import {fetchedSource} from './fetch-evidence';
 import type {FetchedPage} from './lib';
@@ -257,16 +257,22 @@ async function runSource(src: Source) {
   try {
     const fetchedLeads=async(leads:LeadIn[])=>{noteSourceFetched(src);await postLeads(leads);await report(src,true);};
     if (src.kind === 'aihot') {
-      const publishReset=async(leads:LeadIn[],resume:boolean)=>{
-        const reset=await publishAiHotResets(src,leads,{dry:DRY,log,resume,canContinue:()=>Date.now()<deadline});
+      const publishReset=async(leads:LeadIn[],resume:boolean,persisted=true)=>{
+        const reset=await publishAiHotResets(persisted?src:{...src,autoPublish:false},leads,{dry:DRY,log,resume,canContinue:()=>Date.now()<deadline});
+        if(!persisted)for(const event of reset.events){event.lane='failed';event.reason='线索或采集快照保存失败，等待下次重试';}
         stats.aihotResets.published+=reset.published;stats.aihotResets.manual+=reset.manual;stats.aihotResets.failed+=reset.failed;stats.aihotResets.manualReasons.push(...reset.manualReasons);
         if(reset.published||reset.manual||reset.failed)log('AIHOT 重置自动上架',reset);
+        if(!DRY&&!resume)try{await uploadResetEvents(src,reset.events);}
+        catch(error){const warning='AIHOT 重置事件上报失败：'+(error as Error).message;log(warning);stats.aihotResets.failed++;stats.errors.push(warning);}
         if(reset.failed){src.deferThisRun=true;stats.deferred+=reset.failed;stats.errors.push(...reset.errors);}
       };
       await publishReset([],true); // 已绑定的官方候选不依赖 AIHOT 上游此刻可用。
       const leads=await aihot(src);
-      await fetchedLeads(leads.map(({aihotEvent:_event,...lead})=>lead));
-      await publishReset(leads,false);
+      let persisted=false;
+      try{
+        await fetchedLeads(leads.filter(l=>l.url).map(({aihotEvent:_event,...lead})=>lead));
+        persisted=true;
+      }finally{await publishReset(leads,false,persisted);}
     }
     else if (src.kind === 'hn') await fetchedLeads(await hn(src));
     else if (src.kind === 'reddit') await fetchedLeads(await reddit(src));

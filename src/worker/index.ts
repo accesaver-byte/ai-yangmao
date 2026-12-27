@@ -1,3 +1,5 @@
+import {resetEnvelope,resetEventReport,type ResetEventReport} from '../shared/reset-ledger';
+import {recordResets} from './reset-notices';
 import {aiHotResetRoutes} from './aihot-resets';
 import { sourceUnhealthy } from '../shared/source-health';
 import {readCollectionStatus} from './collection-status';
@@ -42,6 +44,7 @@ import { reasonCodeForCategory, screeningMode } from '../shared/screening/types'
 import type { ScreeningRule } from '../shared/screening/types';
 import { classifyUrgency, systemDueAt } from '../shared/screening/urgency';
 import { ScreeningStore } from './screening/store';
+import { trustedModelSql } from './screening/model-duplicate';
 import { screeningIngestRoutes, applyModelLead, trustedLeadModels } from './screening/routes';
 import { activeOnDate, isClaimable, liveStatus, missingEvidence } from '../shared/lifecycle';
 import { admin } from './admin';
@@ -49,6 +52,8 @@ import { feishuAdmin, runScheduled } from './feishu';
 import { fastTrackReviewInput, advanceFastTrack, claimFastTrack, FastTrackError, fastTrackQueue, submitFastTrackResult } from './fast-track';
 
 export interface Env {
+  RESET_NOTICE_PRODUCTS?: string;
+  D1_DAILY_READ_LIMIT?: string;
   DB: D1Database;
   AGENT_FORCE_SNAPSHOT?:boolean;
   AGENT_READ_KEY?:D1Database;
@@ -242,6 +247,25 @@ ingest.use('*', async (c, next) => {
 
 ingest.route('/', identityIngestRoutes);
 ingest.route('/aihot-resets',aiHotResetRoutes);
+ingest.post('/reset-events',async c=>{
+ // AIHOT 也提供精确到分钟的 ISO 时间；补零秒后仍由共享合同校验。
+ const body=await c.req.json().catch(()=>null);
+ if(Array.isArray(body?.events))for(const event of body.events)for(const field of ['announcedAt','useBefore']){
+  if(typeof event?.[field]==='string')event[field]=event[field].replace(/(T\d\d:\d\d)(Z|[+-]\d\d:\d\d)$/, '$1:00$2');
+ }
+ const parsed=resetEnvelope.safeParse(body);
+ if(!parsed.success)return c.json({error:'重置事件格式不正确'},400);
+ const {product,events}=parsed.data,valid:ResetEventReport[]=[],rejected:string[]=[],errors:string[]=[];
+ for(const [i,event] of events.entries()){
+  const r=resetEventReport.safeParse(event);
+  if(r.success&&r.data.product===product){valid.push(r.data);continue;}
+  const id=String((event as {eventId?:unknown}|null)?.eventId||'#'+i).slice(0,200);
+  rejected.push(id);
+  errors.push(id+' '+(r.success?'产品不一致':r.error.issues.map(issue=>issue.path.join('.')).join('、')+' 格式错误'));
+ }
+ await recordResets(c.env.DB,product,valid,errors.join('；').slice(0,500)||null);
+ return c.json({ok:!rejected.length,count:valid.length,rejected});
+});
 ingest.route('/screening', screeningIngestRoutes);
 ingest.route('/official-reviews', officialReviewRoutes);
 ingest.route('/lead-reviews', leadReviewRoutes);
@@ -645,7 +669,7 @@ ingest.post('/leads/:id/status', async c => {
   // 2026-10-29：未准入厂商的线索会留给人工发现平台；但固定筛选模型已判“不是 AI 羊毛”（≥0.9）时按同一守卫结案（农行返现、库库ai 网盘会员）。
   if(b.data.status==='reviewing'&&b.data.note?.startsWith('白名单外的平台')){
     const models=trustedLeadModels(c.env);
-    const verdict=models.length?await c.env.DB.prepare(`SELECT verdict,match_ref,confidence,explanation,model FROM screening_decisions WHERE item_id=? AND model IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC LIMIT 1`).bind('lead:'+lead.id,JSON.stringify(models)).first<{verdict:string;match_ref:string|null;confidence:number;explanation:string;model:string}>():null;
+    const verdict=models.length?await c.env.DB.prepare(`SELECT verdict,match_ref,confidence,explanation,model FROM screening_decisions WHERE item_id=? AND ${trustedModelSql('model')} ORDER BY created_at DESC LIMIT 1`).bind('lead:'+lead.id,JSON.stringify(models)).first<{verdict:string;match_ref:string|null;confidence:number;explanation:string;model:string}>():null;
     if(verdict?.verdict==='not_a_perk'&&await applyModelLead(c.env.DB,lead.id,{verdict:verdict.verdict,matchId:verdict.match_ref,confidence:verdict.confidence,explanation:verdict.explanation??''},verdict.model))return c.json({ok:true,closedByScreening:true});
   }
   const originOfferId=b.data.offerId;
@@ -738,7 +762,7 @@ ingest.get('/offers-index', async c => {
 ingest.post('/model-budget/reserve', async c => {
   const body = z.object({
     provider: z.string().max(40), tokens: z.number().int().positive().max(400000), costCny: z.number().nonnegative().max(1000),
-    line: z.enum(['extraction', 'screening']).optional(), pool: z.enum(['openrouter-free']).optional(), purpose: z.enum(['urgent', 'normal', 'backfill']).optional(),
+    dailyCny: z.number().nonnegative().optional(), line: z.enum(['extraction', 'screening']).optional(), pool: z.enum(['openrouter-free']).optional(), purpose: z.enum(['urgent', 'normal', 'backfill']).optional(),
   }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: '预算预留参数不正确' }, 400);
   const line = body.data.line ?? 'extraction';
@@ -761,12 +785,14 @@ ingest.post('/model-budget/reserve', async c => {
         (?9 = 'screening' AND json_extract(stats,'$.line')='screening')
         OR (?9 <> 'screening' AND (json_extract(stats,'$.line') IS NULL OR json_extract(stats,'$.line')='extraction'))
       )) + ?4 <= ?8
+      AND (?9 <> 'screening' OR ?4 = 0 OR (SELECT COALESCE(SUM(cost_cny),0) FROM runs
+        WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.line')='screening') + ?4 <= ?15)
       AND (?10 IS NULL OR (
         (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free') + 1 <= ?11
         AND (?12 = 'urgent' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose') IN ('normal','backfill')) + 1 <= ?13)
         AND (?12 <> 'backfill' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose')='backfill') + 1 <= ?14)
       ))
-    RETURNING id`).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily).first<{ id: number }>();
+    RETURNING id`).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily, body.data.dailyCny ?? 2).first<{ id: number }>();
   if (reserved) return c.json({ id: reserved.id });
   const poolFull = body.data.pool === 'openrouter-free';
   return c.json({ error: '模型预算不足，本次调用已推迟', quota: poolFull ? 'pool_exhausted' : 'cost_exhausted' }, 429);

@@ -740,7 +740,7 @@ describe('notification delivery receipts', () => {
     const ack = await call(`admin/notify/${first.body.deliveryId}/ack`, { status: 'sent' }, 'admin');
     expect(ack.status).toBe(200);
     expect((sqlite.prepare("SELECT status FROM notifications WHERE offer_id='vendor-free' AND stage='new'").get() as { status: string }).status).toBe('sent');
-    expect((await call('admin/notify?kind=digest', undefined, 'admin')).body.empty).toBe(true);
+    expect((await call('admin/notify?kind=digest', undefined, 'admin')).body).toMatchObject({empty:false,marks:[]});
   });
 
   it('keeps unknown outcomes for human reconciliation and excludes admin edits from public change alerts', async () => {
@@ -794,7 +794,7 @@ describe('notification delivery receipts', () => {
     await call(`admin/notify/${first.body.deliveryId}/ack`, { status: 'sent' }, 'admin');
     const next = await call('admin/notify?kind=digest', undefined, 'admin');
     expect((next.body.items as { changed: unknown[] }).changed).toEqual([]);
-    expect(next.body.empty).toBe(true);
+    expect(next.body).toMatchObject({empty:false,noChanges:true});
   });
 
   it('keeps an approved expiring offer eligible for an urgent preview despite an old verification date', async () => {
@@ -868,19 +868,20 @@ describe('lead to review workflow', () => {
     expect(rows.slice(0,2).map(l=>l.title)).toEqual(['Codex 重置卡已发放','Anthropic Max 每月赠送 API 额度']);
     expect(rows.map(l=>l.title)).toContain('Old free API credits');
   });
-  it('alerts about untriaged reset leads and new pending offers hourly, without publishing or repeating', async () => {
+  it('alerts about untriaged reset leads and new pending offers in the digest, without publishing or repeating', async () => {
     sqlite.prepare("INSERT INTO leads(origin,url,title) VALUES ('aihot','https://example.org/reset','Codex 重置卡已发放')").run();
     await call('ingest/offers',[offer]);
-    const first = await call('admin/notify/claim',{kind:'urgent',channel:'telegram'},'admin');
+    expect((await call('admin/notify?kind=urgent',undefined,'admin')).body.reviewAlerts).toEqual([]);
+    const first = await call('admin/notify/claim',{kind:'digest',channel:'telegram'},'admin');
     expect(first.body.empty).toBe(false);
     expect(first.body.reviewAlerts).toHaveLength(2);
     expect((sqlite.prepare("SELECT review_state FROM offers WHERE id='vendor-free'").get() as {review_state:string}).review_state).toBe('pending');
-    const concurrent = await call('admin/notify/claim',{kind:'urgent',channel:'telegram'},'admin');
+    const concurrent = await call('admin/notify/claim',{kind:'digest',channel:'telegram'},'admin');
     expect(concurrent.body.empty).toBe(true);
     await call(`admin/notify/${first.body.deliveryId}/ack`,{status:'sent'},'admin');
-    expect((await call('admin/notify?kind=urgent',undefined,'admin')).body.empty).toBe(true);
+    expect((await call('admin/notify?kind=digest',undefined,'admin')).body).toMatchObject({empty:false,reviewAlerts:[]});
     sqlite.prepare("INSERT INTO leads(origin,url,title) VALUES ('aihot','https://example.org/reset2','Codex 第二次重置卡发放')").run();
-    expect((await call('admin/notify?kind=urgent',undefined,'admin')).body.reviewAlerts).toHaveLength(1);
+    expect((await call('admin/notify?kind=digest',undefined,'admin')).body.reviewAlerts).toHaveLength(1);
   });
 });
 
@@ -910,8 +911,10 @@ it('creates a new pending reset event even when the model reuses a historical ID
 it('does not bury a new pending Max benefit behind routine review backlog',async()=>{
   for (let i=0;i<20;i++) await call('ingest/offers',[{...offer,id:`vendor-noise-${i}`,title:`工具体验 ${i}`,valueText:`${i+1} credits`}]);
   await call('ingest/offers',[{...offer,id:'vendor-max',title:'Anthropic Max 每月免费 API 额度',valueText:'700 API credits'}]);
-  const notice = await call('admin/notify?kind=urgent',undefined,'admin');
+  expect((await call('admin/notify?kind=urgent',undefined,'admin')).body.reviewAlerts).toEqual([]);
+  const notice = await call('admin/notify?kind=digest',undefined,'admin');
   const alerts=notice.body.reviewAlerts as {title:string}[];
+  expect(notice.body.reviewCount).toBe(21);
   expect(alerts[0].title).toContain('Anthropic Max');
   expect(alerts).toHaveLength(10);
 });

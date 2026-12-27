@@ -9,10 +9,10 @@ import { platformProfileSchema, screeningMode, screeningVerdictSchema } from '..
 import { putProfile } from './profiles';
 import { compareQueueOrder, latestUsefulReviewAt, systemDueAt } from '../../shared/screening/urgency';
 import { buildMemoryPage, reviewerNames } from './memory';
-import { ScreeningStore } from './store';
+import { ScreeningStore, retryableScreening } from './store';
 import { confirmAutoClosed, listAutoClosed, markWronglyClosed } from './spot-check';
 import { listNoisySources, listPageRefusals, undoPageRefusal } from './page-refusals';
-import { applyModelDuplicate, applyRecordedModelDuplicates, confirmModelClosedCard, listModelClosedCards, trustedDuplicateModels, undoModelClosedCard } from './model-duplicate';
+import { applyModelDuplicate, applyRecordedModelDuplicates, confirmModelClosedCard, listModelClosedCards, trustedDuplicateModels, trustedModels, isTrustedModel, trustedModelSql, undoModelClosedCard } from './model-duplicate';
 import { activeTitleRules, applyRuleToOpenLeads, createIntakeRule, listIntakeRules, retireIntakeRule, RuleError, suggestIntakeRules } from './intake-rules';
 import type { Env } from '../index';
 import { missingUrgencyPreferences, readUrgentReview, urgentReviewQueue } from './urgent-review';
@@ -31,7 +31,7 @@ screeningIngestRoutes.get('/memory', async c => {
 });
 
 const verdictBody = z.object({
-  requestId: z.string().min(1),
+  requestId: z.string().min(1), retryOf: z.string().min(1).optional(), routed: z.boolean().optional(),
   itemId: z.string().min(1),
   subject: z.object({
     kind: z.enum(['lead', 'task']), leadId: z.number().optional(), taskId: z.string().optional(), candidateId: z.string().optional(),
@@ -45,6 +45,9 @@ screeningIngestRoutes.post('/verdicts', async c => {
   const body = verdictBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: 'invalid verdict' }, 400);
   const verdict = body.data.verdict;
+  const model = body.data.routed ? 'routed:' + body.data.model : body.data.model;
+  const retryOf = body.data.retryOf;
+  if (retryOf && body.data.itemId !== (body.data.subject.kind === 'lead' ? 'lead:' + body.data.subject.leadId : 'task:' + body.data.subject.taskId)) return c.json({ error: 'subject mismatch' }, 400);
   if (verdict.matchId) {
     const [kind, id] = verdict.matchId.split(':');
     const row = kind === 'offer'
@@ -59,7 +62,7 @@ screeningIngestRoutes.post('/verdicts', async c => {
   const ownerTier = existing?.tierBy === 'owner';
   const tier = ownerTier ? existing!.tier : verdict.urgency.tier;
   const discoveredAt = existing?.discoveredAt ?? body.data.subject.discoveredAt;
-  await store.upsertItem({
+  if (!retryOf) await store.upsertItem({
     subjectKind: body.data.subject.kind, subjectId: body.data.subject.kind === 'lead' ? String(body.data.subject.leadId ?? body.data.itemId.slice(5)) : String(body.data.subject.taskId ?? body.data.itemId.slice(5)),
     platformId: body.data.subject.platformId ?? null, origin: body.data.subject.origin ?? null,
     state: existing?.state ?? 'awaiting_screen', tier, deadline: ownerTier ? existing!.deadline : verdict.urgency.deadline,
@@ -67,16 +70,17 @@ screeningIngestRoutes.post('/verdicts', async c => {
     discoveredAt, dueAt: systemDueAt(tier, discoveredAt),
   });
   const decision = await store.recordDecision({
-    requestId: body.data.requestId, itemId: body.data.itemId, verdict: verdict.verdict, matchRef: verdict.matchId, ruleId: verdict.ruleId,
+    requestId: retryOf ? 'retry:' + retryOf : body.data.requestId, itemId: body.data.itemId, verdict: verdict.verdict, matchRef: verdict.matchId, ruleId: verdict.ruleId,
     reasonCategory: verdict.reasonCategory, occurrenceCheck: verdict.occurrenceCheck, confidence: verdict.confidence, evidenceQuote: verdict.evidenceQuote,
-    explanation: verdict.explanation, urgency: verdict.urgency, model: body.data.model, calibrated: body.data.calibrated, promptVersion: body.data.promptVersion,
+    explanation: verdict.explanation, urgency: verdict.urgency, model, calibrated: body.data.calibrated, promptVersion: body.data.promptVersion,
     contextHash: body.data.contextHash, downgrade: body.data.downgradeReasons, mode: mode === 'off' ? 'shadow' : mode,
-  });
-  const applied = body.data.model === 'gate0' && c.env.SCREENING_GATE0_MODE === 'auto' && body.data.subject.kind === 'lead'
+  }, retryOf);
+  if (decision.duplicate) return c.json({ decisionId: decision.id, mode, applied: false, duplicate: true });
+  const applied = model === 'gate0' && c.env.SCREENING_GATE0_MODE === 'auto' && body.data.subject.kind === 'lead'
     ? await applyGate0(c.env.DB, Number(body.data.subject.leadId ?? body.data.itemId.slice(5)), verdict)
-    : body.data.subject.kind === 'task' && trustedDuplicateModels(c.env).includes(body.data.model)
+    : body.data.subject.kind === 'task' && isTrustedModel(trustedDuplicateModels(c.env), model)
       ? await applyModelDuplicate(c.env.DB, String(body.data.subject.taskId ?? body.data.itemId.slice(5)), verdict, { decisionId: decision.id, model: body.data.model })
-      : body.data.subject.kind === 'lead' && trustedLeadModels(c.env).includes(body.data.model)
+      : body.data.subject.kind === 'lead' && isTrustedModel(trustedLeadModels(c.env), model)
         ? await applyModelLead(c.env.DB, Number(body.data.subject.leadId ?? body.data.itemId.slice(5)), verdict, body.data.model) : null;
   if (applied) await store.markApplied(decision.id, applied);
   return c.json({ decisionId: decision.id, mode, applied: !!applied });
@@ -120,7 +124,7 @@ async function applyGate0(db: D1Database, leadId: number, verdict: { verdict: st
  * Both land in 「自动关闭抽查」 and can be undone (links carry gate0 so the existing system-link undo applies).
  */
 export function trustedLeadModels(env: { SCREENING_LEAD_MODELS?: string }): string[] {
-  return (env.SCREENING_LEAD_MODELS ?? '').split(',').map(m => m.trim()).filter(Boolean);
+  return trustedModels(env.SCREENING_LEAD_MODELS);
 }
 const LEAD_PERK_WORDS = /免费|赠送|送|额度|限免|补偿|返还|体验金|代金券|积分|credits?|tokens?|\bfree\b|bonus|giveaway|trial|试用|白嫖|羊毛|\$\d|￥|¥|美元|美刀|刀/i;
 /** Launch/news posts often hide a free tier (Flint on OpenRouter, iFlytek X2.6): never closed by a model. */
@@ -171,7 +175,7 @@ export async function applyModelLead(db: D1Database, leadId: number, verdict: { 
 screeningIngestRoutes.get('/queue', async c => {
   const limit = Math.min(50, Math.max(1, Number(c.req.query('limit') ?? 50) || 50));
   const ids = (c.req.query('ids') ?? '').split(',').map(id => id.trim()).filter(Boolean);
-  const rows = await c.env.DB.prepare(`SELECT i.id, i.subject_kind, i.subject_id, i.tier, i.discovered_at, i.deadline, i.origin, i.platform_id,
+  const rows = await c.env.DB.prepare(`SELECT i.id, i.latest_decision_id, i.subject_kind, i.subject_id, i.tier, i.discovered_at, i.deadline, i.origin, i.platform_id,
       l.title AS lead_title, l.url AS lead_url, l.raw AS lead_raw, l.origin AS lead_origin,
       c.id AS candidate_id, c.raw_candidate_json, o.text AS source_text
     FROM screening_items i
@@ -179,7 +183,7 @@ screeningIngestRoutes.get('/queue', async c => {
     LEFT JOIN task_candidates tc ON i.subject_kind='task' AND tc.task_id=i.subject_id
     LEFT JOIN intake_candidates c ON c.id=tc.candidate_id
     LEFT JOIN source_observations o ON o.id=c.observation_id
-    WHERE i.state='awaiting_screen' AND i.latest_decision_id IS NULL`).all<QueueRow>();
+    WHERE i.state='awaiting_screen' AND (i.latest_decision_id IS NULL OR (${retryableScreening}))`).all<QueueRow>();
   const chosen = new Map<string, QueueRow>();
   for (const row of rows.results) {
     const prev = chosen.get(row.id);
@@ -188,9 +192,15 @@ screeningIngestRoutes.get('/queue', async c => {
   const platforms = (await c.env.DB.prepare(`SELECT id, name, aliases FROM platforms WHERE status='approved'`).all<{ id: string; name: string; aliases: string }>()).results
     .map(p => ({ id: p.id, name: p.name, aliases: JSON.parse(p.aliases || '[]') as string[] }));
   const items = [...chosen.values()].filter(row => !ids.length || ids.includes(row.id)).map(row => ({
-    itemId: row.id, subject: row.subject_kind === 'lead' ? leadSubject(row, platforms) : taskSubject(row), tier: row.tier, discoveredAt: row.discovered_at,
+    itemId: row.id, retryOf: row.latest_decision_id ?? undefined, subject: row.subject_kind === 'lead' ? leadSubject(row, platforms) : taskSubject(row), tier: row.tier, discoveredAt: row.discovered_at,
     latestUsefulReviewAt: latestUsefulReviewAt(row.deadline, row.tier),
-  })).sort(compareQueueOrder).slice(0, limit).map(({ latestUsefulReviewAt: _review, ...item }) => item);
+  })).sort((a, b) => {
+    if (a.tier === 'P3' && b.tier === 'P3') {
+      const first = a.retryOf && a.latestUsefulReviewAt || '', second = b.retryOf && b.latestUsefulReviewAt || '';
+      if (first !== second) return !first ? 1 : !second ? -1 : first.localeCompare(second);
+    }
+    return compareQueueOrder(a, b);
+  }).slice(0, limit).map(({ latestUsefulReviewAt: _review, ...item }) => item);
   return c.json({ items });
 });
 
@@ -219,6 +229,7 @@ screeningIngestRoutes.post('/items/:id/escalate', async c => {
 const TEXT_LIMIT = 12000;
 
 type QueueRow = {
+  latest_decision_id: string | null;
   id: string; subject_kind: 'lead' | 'task'; subject_id: string; tier: 'P0' | 'P1' | 'P2' | 'P3'; discovered_at: string; deadline: string | null;
   origin: string | null; platform_id: string | null; lead_title: string | null; lead_url: string | null; lead_raw: string | null; lead_origin: string | null;
   candidate_id: string | null; raw_candidate_json: string | null; source_text: string | null;
@@ -261,7 +272,7 @@ screeningAdminRoutes.post('/lead-verdicts/apply', async c => {
   if (!models.length) return c.json({ error: 'SCREENING_LEAD_MODELS 未设置，线索判断仍为影子模式' }, 409);
   const input = z.object({ dryRun: z.boolean().default(true), cursor: z.coerce.number().int().nonnegative().default(0) }).parse(await c.req.json().catch(() => ({})));
   const rows = (await c.env.DB.prepare(`SELECT l.id, d.verdict, d.match_ref, d.confidence, d.explanation, d.model FROM leads l
-    JOIN screening_decisions d ON d.id=(SELECT d2.id FROM screening_decisions d2 WHERE d2.item_id='lead:'||l.id AND d2.model IN (SELECT value FROM json_each(?)) ORDER BY d2.created_at DESC LIMIT 1)
+    JOIN screening_decisions d ON d.id=(SELECT d2.id FROM screening_decisions d2 WHERE d2.item_id='lead:'||l.id AND ${trustedModelSql('d2.model')} ORDER BY d2.created_at DESC LIMIT 1)
     WHERE l.status IN ('new','reviewing') AND l.id>? ORDER BY l.id LIMIT 21`).bind(JSON.stringify(models), input.cursor).all<{ id: number; verdict: string; match_ref: string | null; confidence: number; explanation: string; model: string }>()).results;
   const results = [];
   for (const r of rows.slice(0, 20)) {
