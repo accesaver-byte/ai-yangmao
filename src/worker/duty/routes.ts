@@ -1,0 +1,97 @@
+import { Hono } from 'hono';
+import { z } from 'zod';
+import type { Env } from '../index';
+import { pages, vendor, vendors, work } from './work';
+export const duty = new Hono<{ Bindings: Env }>();
+export const caps = { new: 15, update: 15, close: 60 };
+export const runId = z.string().min(1).max(100);
+duty.use('*', async (c, next) => {
+  const key = c.env.DUTY_TOKEN;
+  if (
+    !key ||
+    key.length < 32 ||
+    key === c.env.ADMIN_TOKEN ||
+    key === c.env.INGEST_TOKEN ||
+    c.req.header('Authorization') !== 'Bearer ' + key
+  )
+    return c.json({ error: 'unauthorized' }, 401);
+  try {
+    await next();
+  } catch (e) {
+    if (e instanceof z.ZodError || e instanceof SyntaxError) return c.json({ error: 'invalid' }, 400);
+    throw e;
+  }
+});
+duty.post('/runs', async (c) => {
+  const { runId: id } = z.object({ runId }).parse(await c.req.json());
+  const result = await c.env.DB.prepare(
+    'insert or ignore into duty_runs(id,started_at) select ?,? where not exists(select 1 from duty_runs where finished_at is null and started_at>?)',
+  )
+    .bind(id, new Date().toISOString(), new Date(Date.now() - 5400000).toISOString())
+    .run();
+  if (!result.meta.changes) return c.json({ error: 'busy' }, 409);
+  return c.json({ stage: { newWaitHours: 20, updates: 'confirm' }, caps });
+});
+duty.get('/vendors', async (c) => c.json({ platforms: await vendors(c.env.DB) }));
+duty.get('/vendors/:id', async (c) => {
+  const v = await vendor(c.env.DB, c.req.param('id'));
+  return v ? c.json(v) : c.json({ error: 'missing' }, 404);
+});
+duty.get('/work', async (c) => {
+  const kind = z.enum(['card', 'lead', 'offer']).parse(c.req.query('kind')),
+    limit = { card: 20, lead: 50, offer: 100 }[kind];
+  const rows = (await work(c.env.DB, kind))
+    .map((x) => x.item)
+    .filter((i) => i.ref > (c.req.query('cursor') ?? ''))
+    .sort((a, b) => (a.ref < b.ref ? -1 : 1));
+  return c.json({ items: rows.slice(0, limit), nextCursor: rows.length > limit ? rows[limit - 1].ref : null });
+});
+duty.post('/pages', async (c) => {
+  const { checks } = z
+    .object({
+      checks: z
+        .array(
+          z.object({
+            offerId: z.string(),
+            url: z.url(),
+            state: z.enum(['same', 'unreadable']),
+            snippets: z.array(z.string().max(2000)).max(10).optional(),
+          }),
+        )
+        .max(50),
+    })
+    .parse(await c.req.json());
+  await pages(c.env.DB, checks);
+  return c.json({ ok: true });
+});
+duty.post('/runs/:id/finish', async (c) => {
+  const { ok, stats, note } = z
+    .object({
+      ok: z.boolean(),
+      stats: z.record(
+        z.enum([
+          'seen',
+          'checked',
+          'changed',
+          'unreadable',
+          'calls',
+          'done',
+          'waiting',
+          'asked',
+          'parked',
+          'refused',
+          'dropped',
+          'left',
+        ]),
+        z.int().nonnegative(),
+      ),
+      note: z.string().max(500).nullable(),
+    })
+    .parse(await c.req.json());
+  const r = await c.env.DB.prepare(
+    'update duty_runs set finished_at=?,ok=?,stats_json=?,note=? where id=? and finished_at is null',
+  )
+    .bind(new Date().toISOString(), Number(ok), JSON.stringify(stats), note, c.req.param('id'))
+    .run();
+  return r.meta.changes ? c.json({ ok: true }) : c.json({ error: 'missing' }, 409);
+});
