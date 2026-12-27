@@ -104,23 +104,33 @@ async function close(db: D1Database, r: Row, d: Detail) {
       return (await closeIdentityLead(db, l, resolution, l.raw || l.title || reason, { actor, reasonCode }))?.decisionId;
     const linked = await db
       .prepare(
-        "update leads set status='linked',offer_id=?,resolution=? where id=? and status='reviewing' and json(resolution)=json(?) and title is ? and raw is ? and url=?",
+        "update leads set status='linked',offer_id=?,resolution=? where id=? and status='reviewing' and json(resolution)=json(?) and title is ? and raw is ? and url=? and exists(select 1 from offers where id=? and review_state!='rejected')",
       )
-      .bind(target!.id, JSON.stringify(resolution), l.id, JSON.stringify(l.resolution), l.title, l.raw, l.url)
+      .bind(target!.id, JSON.stringify(resolution), l.id, JSON.stringify(l.resolution), l.title, l.raw, l.url, target!.id)
       .run();
     if (!linked.meta.changes) throw new IdentityError(409, 'changed');
     d.linked = r.id;
     return;
   }
-  const decision = await new IdentityService(db).decideTask(id, {
-    requestId: r.id + ':close',
-    expectedRevision: Number(item.revision),
-    actor,
-    action: 'reject',
-    role: 'reviewer',
-    reason,
-    reasonCode,
-  });
+  const decision = await new IdentityService(db).decideTask(
+    id,
+    {
+      requestId: r.id + ':close',
+      expectedRevision: Number(item.revision),
+      actor,
+      action: 'reject',
+      role: 'reviewer',
+      reason,
+      reasonCode,
+    },
+    !reject && target?.status === 'pending'
+      ? {
+          // Two concurrent same decisions must not both reject the other's target.
+          sql: "exists(select 1 from offers where id=? and platform_id=? and review_state='pending')",
+          args: [target.id, item.platformId],
+        }
+      : undefined,
+  );
   return decision.decisionId;
 }
 async function save(db: D1Database, r: Row, d: Detail): Promise<Result> {
@@ -270,7 +280,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     }
   }
   const v = i.platformId && a.verdict !== 'park' ? await vendor(db, i.platformId) : null;
-  const entries = v?.entries.filter((e) => !(w.taskKind === 'initial' && w.offerId === e.id)) ?? [],
+  const entries = v?.entries.filter((e) => !(w.offerId === e.id && e.status === 'pending')) ?? [],
     target = entries.find((e) => e.id === a.entryId);
   const d: Detail = { answer: a, source: w, target, problems: [] };
   let state: State = 'done',
@@ -295,7 +305,14 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         officialTier(p.finalUrl, v.platform, v.sources);
       checked.push({ url: p.originalUrl, text, official: !!tier, tier });
     }
-    const problems = checkAnswer({ item: i, answer: a, entries, pages: checked, today: now.slice(0, 10) });
+    const problems = checkAnswer({
+      item: i,
+      answer: a,
+      entries,
+      pages: checked,
+      site: v?.platform.site,
+      today: now.slice(0, 10),
+    });
     if (problems.length) return refuse(...problems);
     const evidence = checked.find((p) => p.official && page(p.url) === page(a.officialUrl));
     a.snippets = a.snippets.filter((s) => evidence && pageContains(evidence.text, s));
@@ -306,7 +323,6 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       );
       if (edit && !Object.keys(changes).length && !a.membership) return refuse('nothing_changed');
       if (a.membership) {
-        if (edit && a.aspects.audience.state !== 'changed') return refuse('field_not_covered:membership');
         const { productId, planIds, anyPaid } = a.membership;
         changes.membershipRequirement = {
           schemaVersion: 'membership-v1',
@@ -403,7 +419,6 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         }
       }
     }
-    if (same && target?.status === 'pending') return refuse('entry_unknown');
   }
   if (state === 'asked' && !d.reuse && (await dutyStage(db)).updates === 'wait') {
     state = 'waiting';

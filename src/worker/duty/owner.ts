@@ -55,7 +55,9 @@ export async function listDuty(db: D1Database, days: number) {
       line: decisionLine(r, d),
       verdict: r.verdict,
       state: r.state,
-      reason: [a?.reason, ...(d.problems ?? [])].filter(Boolean).join(' · '),
+      reason: [a?.reason, ...(a?.explained ?? []).map((x) => x.fact + '：' + x.why), ...(d.problems ?? [])]
+        .filter(Boolean)
+        .join(' · '),
       quotes: [
         ...new Set([
           ...(a?.snippets ?? []),

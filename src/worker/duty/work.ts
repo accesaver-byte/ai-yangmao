@@ -28,7 +28,7 @@ function terms(o: Display): DutyTerms {
     claimStart: o.claimStart ?? null,
     claimEnd: o.claimEnd ?? null,
     endKind: o.endKind ?? 'unknown',
-    sourceTz: o.sourceTz ?? 'UTC',
+    sourceTz: o.sourceTz ?? '',
     steps: o.steps ?? [],
     tags: o.tags ?? [],
   };

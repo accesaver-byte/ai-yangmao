@@ -86,6 +86,7 @@ export function parked(ref: string): DutyAnswer {
     officialUrl: null,
     snippets: [],
     differs: [],
+    explained: [],
     rejectCategory: null,
     reason: '未能取得可核实的判断，暂时搁置。',
     aspects: Object.fromEntries(ASPECTS.map((k) => [k, { state: 'not_mentioned', now: null, quote: null }])),

@@ -217,3 +217,116 @@ it('keeps approved display and same-page matching intact through refused owner e
   }
   expect(JSON.parse(approved().display_candidate_json).models).toEqual(models.slice(0, 6));
 });
+it('asks about US Google AI Pro student eligibility f4hb and retains supported steps only', async () => {
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const old = await f.seed('live', 'live', { title: 'Google AI Pro 美国学生' });
+  await f.seed('student');
+  const r = await request(f, 'card', { entryId: old.canonicalOfferId, verdict: 'update' });
+  const page = 'New and existing students qualify with a payment method. Go to one.google.com.';
+  r.pages[0].sourceText = page;
+  r.pages[0].sourceFetch.contentHash = await sha256(page);
+  r.answer.aspects.audience = { state: 'changed', now: '老会员也能领，需要付款方式', quote: page };
+  r.answer.snippets = [page];
+  r.answer.fields = Object.fromEntries(Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [k, null]));
+  Object.assign(r.answer.fields, {
+    audience: 'all',
+    requirements: ['student', 'card'],
+    steps: ['打开 one.google.com，添加付款方式'],
+    models: ['unverified'],
+    claimMethod: 'code',
+  });
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  const draft = JSON.parse(String(row('select candidate from offer_proposals')?.candidate));
+  expect(draft).toMatchObject({
+    audience: 'all',
+    requirements: ['student', 'card'],
+    steps: r.answer.fields.steps,
+    models: ['model-v1'],
+    claimMethod: 'signup',
+  });
+});
+it('Samsung Galaxy XR gift can wait with no supplied time zone and an age in steps', async () => {
+  const r = await listing(f);
+  Object.assign(r.answer.fields, { title: 'Samsung Galaxy XR 礼物', steps: ['年满 18 岁后申请'], sourceTz: null });
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  expect(row('select source_tz from offers')).toEqual({ source_tz: 'UTC' });
+});
+it('OnePlus 15 may repeat another pending draft but never itself or a rejected draft', async () => {
+  const { auditTerms } = await import('./fixtures/identity/audit');
+  const drafts = [];
+  for (const id of ['oneplus-first', 'oneplus-second']) {
+    const text = 'OnePlus gift ' + id + ' 10 USD';
+    const c = await f.candidate(
+      id,
+      await f.observation(id, text),
+      text,
+      { ...auditTerms(id), benefitPools: [] },
+      { id, title: 'OnePlus 15 gift' },
+    );
+    const receipt = await f.service.resolveCandidate(c.candidateId, id);
+    expect(receipt.outcome).toBe('created_pending');
+    drafts.push(receipt);
+  }
+  const cards = (await f.call('work?kind=card')).body.items;
+  const [a, b] = drafts;
+  const input = await request(f, 'card', { verdict: 'same', entryId: b.canonicalOfferId });
+  function target(source: any, dest: any) {
+    const card = cards.find((c: any) => c.ref === 'card:' + source.taskId);
+    return {
+      ...input,
+      item: { ref: card.ref, revision: card.revision },
+      answer: { ...input.answer, ref: card.ref, entryId: dest.canonicalOfferId },
+    };
+  }
+  expect((await submit(f, target(a, a))).problems).toContain('entry_unknown');
+  expect(await submit(f, target(a, b))).toMatchObject({ state: 'done' });
+  expect((await submit(f, target(b, a))).problems).toContain('entry_unknown');
+  expect(row("select count(*) n from offers where review_state='pending'")).toEqual({ n: 1 });
+});
+it('Muse Ember 1.1 free until 15 December x0au is rejected as expired before listing', async () => {
+  await f.seed('ember', 'initial', { title: 'Muse Ember 1.1', claimEnd: '2026-12-15', endKind: 'date' });
+  const r = await request(f, 'card', { verdict: 'reject', rejectCategory: 'expired', reason: '12 月 15 日已结束，从未上架' });
+  expect(await submit(f, r)).toMatchObject({ state: 'done' });
+  expect(row("select reason_code from review_decisions where action='reject'")).toEqual({ reason_code: 'expired' });
+});
+it('persists named exceptions on Higgsfield and exposes them to the owner', async () => {
+  const old = await f.seed('live', 'live', { title: 'Higgsfield' });
+  await f.seed('examples', 'identity', { models: ['GPT Image 2.6', 'Gemini 3.8 Flash'] });
+  const explained = ['GPT Image 2.6', 'Gemini 3.8 Flash'].map((fact) => ({ fact, why: '原文只举例说明用途' }));
+  const r = await request(f, 'card', { verdict: 'same', entryId: old.canonicalOfferId, explained });
+  expect(await submit(f, r)).toMatchObject({ state: 'done' });
+  expect(JSON.parse(String(row('select detail_json from duty_decisions')?.detail_json)).answer.explained).toEqual(explained);
+  const { admin } = await import('./duty-fixture');
+  const decision = (await f.call('admin/screening/spot-check/duty', undefined, admin)).body.decisions[0];
+  expect(decision.reason).toContain('GPT Image 2.6');
+  expect(decision.reason).toContain('原文只举例说明用途');
+});
+it('guards reciprocal pending closures in the same mutation as rejection', async () => {
+  const { auditTerms } = await import('./fixtures/identity/audit');
+  const { decide } = await import('../src/worker/duty/decide');
+  const drafts = [];
+  for (const id of ['oneplus-a', 'oneplus-b']) {
+    const text = 'OnePlus gift ' + id + ' 10 USD';
+    const c = await f.candidate(
+      id,
+      await f.observation(id, text),
+      text,
+      { ...auditTerms(id), benefitPools: [] },
+      { id, title: 'OnePlus 15 gift' },
+    );
+    drafts.push(await f.service.resolveCandidate(c.candidateId, id));
+  }
+  const cards = (await f.call('work?kind=card')).body.items;
+  const input = await request(f, 'card', { verdict: 'same' });
+  await Promise.all(
+    drafts.map((draft, n) => {
+      const card = cards.find((c: any) => c.ref === 'card:' + draft.taskId);
+      return decide(f.db, {
+        ...input,
+        item: { ref: card.ref, revision: card.revision },
+        answer: { ...input.answer, ref: card.ref, entryId: drafts[1 - n].canonicalOfferId },
+      } as any);
+    }),
+  );
+  expect(row("select count(*) n from offers where review_state='pending'")).toEqual({ n: 1 });
+});

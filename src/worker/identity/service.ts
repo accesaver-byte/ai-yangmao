@@ -307,13 +307,14 @@ export class IdentityService {
   return this.resolveCandidate(input.candidateId,'human:'+input.requestId,undefined,{task,actor:input.actor,action:input.action,facts:input.facts,entityId:input.entityId,reason:input.reason,ownerOverride:input.ownerOverride});
  }
 
- private async rejectClaimTask(task:TaskRow,input:TaskDecisionInput,command:string,hash:string):Promise<{decisionId:string;publicationRevision:number}> {
+ private async rejectClaimTask(task:TaskRow,input:TaskDecisionInput,command:string,hash:string,guard?:Predicate):Promise<{decisionId:string;publicationRevision:number}> {
   if(input.scope&&input.scope.kind!=='claim'&&input.scope.kind!=='observation_only')throw new IdentityError(403,'unresolved claims require a narrow refusal scope');
   const rows=await this.db.prepare('SELECT c.* FROM task_candidates tc JOIN intake_candidates c ON c.id=tc.candidate_id WHERE tc.task_id=? AND c.task_id=tc.task_id ORDER BY c.id LIMIT 11').bind(task.id).all<CandidateRow>();
   if(!rows.results.length||rows.results.length>10)throw new IdentityError(409,'claim group requires an explicit bounded selection');
   const rejectionSources=await this.db.prepare('SELECT final_url,text FROM source_observations WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...new Set(rows.results.map(row=>row.observation_id))])).all<{final_url:string;text:string}>();
   for(const source of rejectionSources.results)await assertOfficialLeadRejection(this.db,{url:source.final_url,text:source.text,reason:input.reason,reasonCode:input.reasonCode});
   const builder=new MutationBuilder(this.db,command,hash);let firstDecision='';
+  if(guard)builder.require(guard.sql,guard.args);
   for(const candidate of rows.results){
    if(input.scope?.kind==='claim'&&input.scope.candidateId!==candidate.id)throw new IdentityError(400,'foreign claim scope');
    if(input.scope?.kind==='observation_only'&&input.scope.observationId!==candidate.observation_id)throw new IdentityError(400,'foreign observation scope');
@@ -625,7 +626,7 @@ export class IdentityService {
    if(origins.results.length>10)throw new IdentityError(409,'official lead origin set requires bounded review');
    for(const origin of origins.results)await assertOfficialLeadRejection(this.db,{url:origin.url,text:origin.raw??origin.title??'',reason:input.reason,reasonCode:input.reasonCode});
   }
-  if(input.action==='reject'&&!task.entity_id)return this.rejectClaimTask(task,input,command,hash);
+  if(input.action==='reject'&&!task.entity_id)return this.rejectClaimTask(task,input,command,hash,publicationGuard);
   if(!['initial','terms_change','evidence_reopen'].includes(task.kind))throw new IdentityError(400,'identity conflict requires explicit identity resolution');
   if(!task.entity_id||!task.version_id)throw new IdentityError(400,'identity must be resolved before a publication decision');
   const entity=await this.entity(task.entity_id);if(!entity)throw new IdentityError(409,'task entity missing');
@@ -685,7 +686,7 @@ export class IdentityService {
    const revision=(await this.db.prepare('SELECT revision FROM identity_blocks WHERE block_key=?').bind(block).first<{revision:number}>())?.revision??0;
    expected.push({kind:'block',id:block,revision});builder.insert('identity_blocks',{block_key:block,revision},'nothing');builder.update('identity_blocks',{revision:revision+1},'block_key=?',[block]);
   }
-  if(input.action==='approve'&&publicationGuard)builder.require(publicationGuard.sql,publicationGuard.args);
+  if(publicationGuard)builder.require(publicationGuard.sql,publicationGuard.args);
   const decisionId=crypto.randomUUID(),publicationRevision=entity.publication_revision+(input.action==='approve'?1:0);
   if(original)builder.require('EXISTS(SELECT 1 FROM offers WHERE id=? AND updated_at=?)',[original.id,original.updatedAt]);
   const priorRefusal=await this.db.prepare("SELECT d.id FROM review_decisions d WHERE entity_id=? AND (version_id=? OR json_extract(scope_json,'$.kind')='entity_alias') AND action='reject' AND NOT EXISTS(SELECT 1 FROM review_decisions later WHERE later.supersedes_id=d.id) ORDER BY created_at DESC LIMIT 2").bind(entity.id,task.version_id).all<{id:string}>();

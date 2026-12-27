@@ -76,6 +76,7 @@ export async function request(f: ReturnType<typeof fixture>, kind = 'card', patc
     officialUrl: address,
     snippets: [quote, 'fabricated text'],
     differs: [],
+    explained: [],
     rejectCategory: null,
     reason: '核实官方条款',
     ...patch,

@@ -42,6 +42,58 @@ type Decision = {
 type Work = { item: DutyItem; priority: number; vendorId: string | null; candidates?: Candidate[] };
 type Source = Extract<ReadPage, { sourceText: string }>;
 
+const problemNames: Record<string, string> = {
+  entry_unknown: '目标条目不存在或状态不符',
+  new_facts: '原条目未包含的事实',
+  aspect_changed: '条款有变化，不能按重复关闭',
+  quote_missing: '缺少变更内容或引文',
+  quote_not_on_page: '官网找不到变更引文',
+  nothing_changed: '没有可保存的变更',
+  value_not_quoted: '原文未证明该数值或模型',
+  date_not_quoted: '原文未证明该日期',
+  ended_without_proof: '缺少结束依据',
+  incomplete: '缺少必填字段',
+  similar_unexplained: '未说明与相似条目的区别',
+  official_page_missing: '未找到官方页面',
+  snippets_missing: '缺少可核实的原文',
+  category_missing: '缺少有效的拒绝类别',
+  public_text: '公开文案含不允许的链接或联系方式',
+  membership: '会员资格不符合当前目录',
+  invalid_fields: '字段格式不符合要求',
+  identity_guard: '身份审核未通过',
+  invalid_hash: '页面内容与摘要不符',
+  block: '上架检查未通过',
+  reset: '重置由云端处理',
+  invalid_answer: '判断格式不符合要求',
+};
+const fieldNames: Record<string, string> = {
+  amount: '额度',
+  models: '模型',
+  audience: '对象',
+  claim: '领取',
+  deadline: '截止',
+  available: '状态',
+  title: '标题',
+  type: '类型',
+  modalities: '模态',
+  valueText: '权益描述',
+  claimMethod: '领取方式',
+  requirements: '门槛',
+  steps: '步骤',
+  claimEnd: '截止日期',
+  claimStart: '开始日期',
+  endKind: '截止类型',
+  tags: '标签',
+};
+function problemText(code: string) {
+  const [key, ...rest] = code.split(':'),
+    detail = rest.join(':');
+  if (!Object.hasOwn(problemNames, key)) return code;
+  return (
+    problemNames[key] +
+    (detail ? '（' + (Object.hasOwn(fieldNames, detail) ? fieldNames[detail] : detail) + '）' : '')
+  );
+}
 class IncompleteDecision extends Error {}
 function failure(error: unknown) {
   if (error instanceof JudgeUnavailable)
@@ -55,7 +107,8 @@ function failure(error: unknown) {
     return { code: 'DutyHttpError_' + error.status, note: '接口返回 ' + error.status };
   if (error instanceof IncompleteDecision) return { code: 'IncompleteDecision', note: '提交三次仍未完成' };
   if (error instanceof TypeError) return { code: 'TypeError', note: '连接或数据处理失败' };
-  if (error instanceof Error && error.name === 'TimeoutError') return { code: 'TimeoutError', note: '请求超时' };
+  if (error instanceof Error && error.name === 'TimeoutError')
+    return { code: 'TimeoutError', note: '请求超时' };
   return { code: 'Error', note: '请求或数据处理失败' };
 }
 export async function workQueue(api: Api, kind: DutyItem['kind']) {
@@ -232,8 +285,18 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       if (expired()) return [];
       const views = await Promise.all(pages.map((p) => evidence(p, vendor)));
       const official = views.find((p) => p.official && pageKey(p.url) === pageKey(answer.officialUrl));
-      answer = { ...answer, snippets: answer.snippets.filter((s) => official && pageContains(official.text, s)) };
-      const problems = checkAnswer({ item, answer, entries, pages: views, today });
+      answer = {
+        ...answer,
+        snippets: answer.snippets.filter((s) => official && pageContains(official.text, s)),
+      };
+      const problems = checkAnswer({
+        item,
+        answer,
+        entries,
+        pages: views,
+        today,
+        site: vendor?.platform.site,
+      });
       if (problems.length) {
         stats.refused++;
         return problems;
@@ -268,8 +331,13 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         const answer = answers.find((a) => a.ref === item.ref) ?? parked(item.ref);
         const errors = await submit(item, answer);
         if (!errors.length) continue;
-        if (attempt || retried) await submit(item, parked(item.ref));
-        else problems[item.ref] = errors;
+        if (attempt || retried) {
+          log(JSON.stringify({ ref: item.ref, refused: errors }));
+          await submit(item, {
+            ...parked(item.ref),
+            reason: '核对未通过：' + errors.map(problemText).join('；'),
+          });
+        } else problems[item.ref] = errors;
       }
       if (!Object.keys(problems).length) return;
       const retryItems = items.filter((i) => problems[i.item.ref]);
@@ -302,7 +370,9 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       enqueue(
         item,
         3,
-        item.platformId ? undefined : platforms.filter((p) => platformMentioned(item.title + ' ' + item.text, p)),
+        item.platformId
+          ? undefined
+          : platforms.filter((p) => platformMentioned(item.title + ' ' + item.text, p)),
       );
     stats.left += work.length;
     const queue = batches(work);
