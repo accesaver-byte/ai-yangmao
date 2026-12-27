@@ -28,7 +28,11 @@ it('isolates owner operations', async () => {
 it('reports missed runs only after the first finish and clears on recovery', async () => {
   const alarm = async () => (await noticeAlarms({ DB: f.db } as any, new Date())).alarms.some((x) => x.key === 'duty_missing');
   expect(await alarm()).toBe(false);
-  f.sqlite.exec("update duty_runs set finished_at='2020-01-01'");
+  f.sqlite.exec("update duty_runs set ok=1,finished_at='2020-01-01'");
+  expect(await alarm()).toBe(true);
+  f.sqlite
+    .prepare("insert into duty_runs(id,started_at,finished_at,ok) values('failed','2026-01-01',?,0)")
+    .run(new Date().toISOString());
   expect(await alarm()).toBe(true);
   f.sqlite.prepare('update duty_runs set finished_at=?').run(new Date().toISOString());
   expect(await alarm()).toBe(false);
@@ -112,4 +116,22 @@ it('groups weekly results by New York calendar days and reports promotion', asyn
   expect(monday?.week).toEqual({ updates: 1, wrong: 1, ownerActions: 1 });
   expect(monday?.stageChange).toContain('20 小时');
   expect((await dutyDigest(f.db, new Date('2026-12-29T14:00:00Z')))?.week).toBeNull();
+});
+it('separates waiting updates and describes changed amounts in both lists', async () => {
+  const { dutyDigest } = await import('../src/worker/duty/owner');
+  const r = await kiro(f, 'offer');
+  r.answer.aspects.amount = { state: 'changed', now: '10 美元', quote: r.answer.snippets[0] };
+  r.answer.fields.valueText = '每月免费 10 美元';
+  await submit(f, r);
+  const digest = () => dutyDigest(f.db, new Date());
+  expect((await digest())?.asked[0].title).toContain('额度 10 美元；模型 5 个 → 7 个');
+  f.sqlite.exec("update duty_decisions set state='waiting'");
+  const result = await digest();
+  expect(result?.updating[0].title).toContain('额度 10 美元；模型 5 个 → 7 个');
+  expect(result?.waiting).toEqual([]);
+});
+it('omits unchanged page checks from spot checks', async () => {
+  const old = await f.seed('live', 'live');
+  await submit(f, await request(f, 'offer', { entryId: old.canonicalOfferId, verdict: 'same' }));
+  expect((await f.call(path, undefined, admin)).body.decisions).toEqual([]);
 });

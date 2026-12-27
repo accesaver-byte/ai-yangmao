@@ -32,3 +32,9 @@ it('shows duty results first with bounded lists and optional lines',()=>{
  for(const s of ['留到明天 3 条','4 个官方页面连续三天读不到','新福利当天上架','上周查到条款更新 5 处，判错 6 条，你处理了 7 次']){expect(text).not.toContain(s);expect(extra).toContain(s)}
  expect(formatNotice('digest',{items,duty:{ran:false,note:'额度用完'}})).toContain('值班编辑今天没有完成：额度用完');
 });
+it('separates scheduled updates from new listings',()=>{
+ const duty={ran:true,seen:1,checked:1,same:0,rejected:0,parked:0,updating:[{title:'Kiro｜额度 20 美元',url:'https://example.test/3'}]};
+ const text=formatNotice('digest',{duty,items:{new:[],ending:[],changed:[],ended:[]}});
+ expect(text).toContain('✏️ 明早自动更新 1 条，不同意就点开拒绝\n• Kiro｜额度 20 美元  https://example.test/3');
+ expect(text).not.toContain('明早上架');
+});

@@ -8,7 +8,12 @@ import { leadReviewVersion } from '../../shared/lead-review';
 import { shortCode } from '../admin';
 import { readMembershipCatalog } from '../membership';
 export const resetSources = new Set(Object.values(AIHOT_RESET_PROFILES).map((x) => x.source));
-type Display = Partial<DutyTerms> & { platformId?: string; evidence?: Evidence; sourceId?: string | null };
+type Display = Partial<DutyTerms> & {
+  membershipRequirement?: unknown;
+  platformId?: string;
+  evidence?: Evidence;
+  sourceId?: string | null;
+};
 function terms(o: Display): DutyTerms {
   return {
     title: o.title ?? '',
@@ -80,7 +85,14 @@ export async function vendor(db: D1Database, id: string) {
       .where(and(eq(sources.platformId, id), eq(sources.enabled, true))),
   };
 }
-export type Work = { item: DutyItem; candidateId?: string; taskKind?: string; offerId?: string; entityId?: string };
+export type Work = {
+  membership?: unknown;
+  item: DutyItem;
+  candidateId?: string;
+  taskKind?: string;
+  offerId?: string;
+  entityId?: string;
+};
 type Card = {
   id: string;
   revision: number;
@@ -118,6 +130,7 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
       continue;
     }
     result.set(r.id, {
+      membership: o.membershipRequirement,
       candidateId: r.candidate,
       taskKind: r.kind,
       offerId: r.offer,
@@ -221,7 +234,16 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
 export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string) {
   const excluded = await db
     .prepare(
-      `select ref,revision,state,count(*) n,max(created_at) last from duty_decisions where ((state='undone' and ref not like 'offer:%') or state='parked' or (state in ('waiting','asked') and (task_id is null or exists(select 1 from review_tasks t where t.id=duty_decisions.task_id and t.state in ('open','manual','checking'))))) and not (coalesce(json_extract(detail_json,'$.step'),'')='close' or json_extract(detail_json,'$.problems[0]') is 'source_changed') and (? is null or ref=?) group by ref,revision,state`,
+      `with exclusions as (
+        select ref,revision,state,created_at,1 attempts from duty_decisions d
+        where ((state='undone' and ref not like 'offer:%') or state='parked' or
+         (state in ('waiting','asked') and (task_id is null or exists(select 1 from review_tasks t where t.id=d.task_id and t.state in ('open','manual','checking')))))
+         and not (coalesce(json_extract(detail_json,'$.step'),'')='close' or json_extract(detail_json,'$.problems[0]') is 'source_changed')
+        union all
+        -- Resolving an identity card can create a different initial task. The guard failed on that draft, at its post-edit revision.
+        select 'card:'||task_id,cast(max(task_revision) as text),state,max(created_at),count(*) from duty_decisions
+         where state='parked' and json_extract(detail_json,'$.problems[0]')='approval_guard' and verdict='new' group by task_id,state
+      ) select ref,revision,state,sum(attempts) n,max(created_at) last from exclusions where (? is null or ref=?) group by ref,revision,state`,
     )
     .bind(ref ?? null, ref ?? null)
     .all<{ ref: string; revision: string; state: string; n: number; last: string }>();

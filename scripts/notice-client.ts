@@ -14,10 +14,10 @@ export function formatNotice(kind:Kind,r:any){
  if(kind==='digest'&&duty){
   const clean=(s:string)=>String(s).replace(/[\r\n]+/g,' ');
   lines.push(duty.ran?`值班编辑：看了 ${duty.seen} 条，查了 ${duty.checked} 个老条目`:'值班编辑今天没有完成'+(duty.note?'：'+clean(duty.note):''));
-  for(const key of ['waiting','asked']){
+  for(const key of ['waiting','updating','asked']){
    const list=duty[key]??[];
    if(!list.length)continue;
-   lines.push(key==='waiting'?`🆕 明早上架 ${list.length} 条，不同意就点开拒绝`:`✏️ 等你确认 ${list.length} 条`);
+   lines.push(key==='waiting'?`🆕 明早上架 ${list.length} 条，不同意就点开拒绝`:key==='updating'?`✏️ 明早自动更新 ${list.length} 条，不同意就点开拒绝`:`✏️ 等你确认 ${list.length} 条`);
    for(const item of list.slice(0,10))lines.push(`• ${clean(item.title)}  ${item.url}`);
   }
   if(duty.ran||duty.same||duty.rejected||duty.parked)lines.push(`已并入老条目 ${duty.same} · 不收 ${duty.rejected} · 搁置 ${duty.parked}`);

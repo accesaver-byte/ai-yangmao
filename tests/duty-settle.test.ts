@@ -50,7 +50,12 @@ it.each(['edit', 'reject', 'guard'])('drops %s and never retries', async (action
   if (action === 'guard') f.sqlite.exec('update review_tasks set base_version_id=version_id');
   expect((await settle()).dropped).toBe(1);
   expect((await settle()).dropped).toBe(0);
-  expect(decision().state).toBe('dropped');
+  expect(decision().state).toBe(action === 'guard' ? 'parked' : 'dropped');
+  if (action === 'guard') {
+    f.sqlite.exec("update duty_runs set finished_at='2020-01-01';update duty_decisions set created_at=datetime('now','-1 day')");
+    await f.call('runs', { runId: 'tomorrow' });
+    expect((await f.call('work?kind=card')).body.items).toEqual([]);
+  }
   if (action === 'guard') expect(JSON.parse(decision().detail_json).problems).toContain('approval_guard');
   if (action === 'reject') expect(decision().outcome).toBe('wrong');
 });
@@ -118,4 +123,53 @@ it('settles a promoted listing via a bounded continuation', async () => {
   r.runId = 'today';
   expect(await submit(f, r)).toMatchObject({ state: 'done' });
   expect(f.sqlite.prepare('select review_state from offers').get()).toEqual({ review_state: 'approved' });
+});
+it.each(['v1', 'v2'] as const)('publishes all-unknown %s identity candidates via the real service', async (shape) => {
+  const { request } = await import('./duty-fixture');
+  await f.seed('candidate', 'identity', {}, shape);
+  const fields = (await f.call('work?kind=card')).body.items[0].terms;
+  const membership = shape === 'v2' ? { productId: 'vendor', planIds: ['vendor-pro'], anyPaid: false } : null;
+  if (membership) {
+    const product = {
+      id: 'vendor',
+      name: 'Vendor',
+      aliases: [],
+      status: 'verified',
+      sourceUrl: 'https://vendor.example',
+      verifiedAt: '2026-12-01',
+      revision: 1,
+    };
+    f.sqlite.prepare('update membership_catalog set data_json=? where id=1').run(
+      JSON.stringify({
+        products: [product],
+        plans: [{ ...product, id: 'vendor-pro', productId: 'vendor', name: 'Vendor Pro', billing: 'paid' }],
+      }),
+    );
+  }
+  const input = await request(f, 'card', { verdict: 'new', fields, membership });
+  expect(await submit(f, input)).toMatchObject({ state: 'waiting' });
+  due();
+  expect(await settle()).toMatchObject({ published: 1, dropped: 0 });
+  const stored = f.sqlite.prepare('select review_state, membership_requirement from offers').get() as any;
+  expect(stored.review_state).toBe('approved');
+  if (membership) expect(JSON.parse(stored.membership_requirement).status).toBe('confirmed');
+});
+it('updates a legacy listing with all facts unknown', async () => {
+  const { request, models, quote } = await import('./duty-fixture');
+  const old = await f.seed('legacy', 'live', {}, 'legacy');
+  const r = await request(f, 'offer', { verdict: 'update', entryId: old.canonicalOfferId });
+  r.answer.aspects.models = { state: 'changed', now: '7', quote };
+  r.answer.fields = Object.fromEntries(
+    Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [k, k === 'models' ? models : null]),
+  );
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  const d = decision();
+  await f.service.decideTask(d.task_id, {
+    actor: 'owner',
+    requestId: 'owner',
+    role: 'admin',
+    action: 'approve',
+    expectedRevision: d.task_revision,
+  });
+  expect(f.sqlite.prepare('select models from offers').get()).toEqual({ models: JSON.stringify(models) });
 });
