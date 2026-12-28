@@ -17,6 +17,7 @@ export const AIHOT_RESET_SOURCE=AIHOT_RESET_PROFILES.codex.source;
 export const AIHOT_RESET_URL=AIHOT_RESET_PROFILES.codex.url;
 export const AIHOT_RESET_ACTOR=AIHOT_RESET_PROFILES.codex.actor;
 const profiles=Object.values(AIHOT_RESET_PROFILES);
+export const CLOUD_RESET_REASON='重置由云端处理';
 /** Duty routing only. Never grants a source permission to auto-publish. */
 export function isCloudReset(platformId?:string|null,tags?:readonly string[]|null,sourceId?:string|null):boolean {
  if(profiles.some(p=>p.source===sourceId))return true;

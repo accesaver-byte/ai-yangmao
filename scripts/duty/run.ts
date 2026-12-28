@@ -1,4 +1,4 @@
-import { isCloudReset } from '../../src/shared/aihot-reset';
+import { CLOUD_RESET_REASON, isCloudReset } from '../../src/shared/aihot-reset';
 import { randomUUID } from 'node:crypto';
 import {
   benefitFacts,
@@ -76,7 +76,7 @@ const problemNames: Record<string, string> = {
   identity_guard: '身份审核未通过',
   invalid_hash: '页面内容与摘要不符',
   block: '上架检查未通过',
-  reset: '重置由云端处理',
+  reset: CLOUD_RESET_REASON,
   invalid_answer: '判断格式不符合要求',
 };
 const fieldNames: Record<string, string> = {
