@@ -613,3 +613,100 @@ it('switches only once if the model alternates official vendors', async () => {
     f.sqlite.close();
   }
 });
+
+it('checks a retained passage on a truncated 250k page after an official cross-host redirect', async () => {
+  const f = fixture();
+  try {
+    const { api } = localRoutes(f);
+    const old = await f.seed('long', 'live');
+    const address = 'https://docs.lovable.dev/plans',
+      finalUrl = 'https://krea.ai/docs/changelog';
+    f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?,'$.tier','docs')").run(address);
+    f.sqlite
+      .prepare("insert into sources(id,platform_id,kind,url,tier) values('docs','vendor','manual',?,'docs')")
+      .run(finalUrl);
+    const quote = 'Campaign signup-2026 grants 10 USD.';
+    const read = pageReader(async (url) => ({
+      text: quote.padEnd(250000, 'x'),
+      via: 'direct',
+      originalUrl: url,
+      finalUrl,
+      fetchedUrl: finalUrl,
+      sourceVerified: true,
+      truncated: true,
+    }));
+    const verified: boolean[] = [];
+    const judge: Judge = async (b) =>
+      b.items.map(({ item, pages }) => {
+        verified.push(pages[0]?.official);
+        return {
+          ...parked(item.ref),
+          entryId: old.canonicalOfferId!,
+          verdict: 'same',
+          officialUrl: address,
+          snippets: [quote],
+        };
+      });
+    const result = await runDuty(
+      { api, judge, read, now: Date.now, log: () => {} },
+      { backfill: 3, maxCalls: 3, minutes: 5 },
+    );
+    expect(verified).toEqual([true]);
+    expect(result.stats.done).toBe(1);
+    expect(f.sqlite.prepare('select snippets_json from offer_passages').get()).toEqual({
+      snippets_json: JSON.stringify([quote]),
+    });
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});
+
+it('opens search when the watched discussion is not eligible to support an update', async () => {
+  const f = fixture();
+  try {
+    const { api } = localRoutes(f);
+    const old = await f.seed('github', 'live'),
+      address = 'https://github.com/orgs/community/discussions/189268';
+    const quote = 'Campaign signup-2026 grants 10 USD.';
+    f.sqlite
+      .prepare("insert into sources(id,platform_id,kind,url,tier) values('gh-staff','vendor','manual',?,'staff')")
+      .run(address);
+    f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?, '$.tier','staff')").run(address);
+    const read = pageReader(async (url) => ({
+      text: quote + ' Community discussion details.'.repeat(12),
+      originalUrl: url,
+      finalUrl: url,
+      fetchedUrl: url,
+      sourceVerified: true,
+      via: 'direct',
+    }));
+    const calls: { search: boolean; codes: string[] }[] = [];
+    const judge: Judge = async (b) => {
+      const { item } = b.items[0],
+        a = parked(item.ref);
+      calls.push({ search: b.search, codes: b.problems?.[item.ref] ?? [] });
+      a.entryId = old.canonicalOfferId!;
+      a.officialUrl = address;
+      a.snippets = [quote];
+      if (calls.length === 1) {
+        a.verdict = 'update';
+        a.aspects.amount = { state: 'changed', now: '10 USD', quote };
+        a.fields = Object.fromEntries(
+          Object.keys(item.terms!).map((k) => [k, k === 'valueText' ? '10 美元' : null]),
+        ) as DutyAnswer['fields'];
+      } else a.verdict = 'same';
+      return [a];
+    };
+    const result = await runDuty(
+      { api, judge, read, now: Date.now, log: () => {} },
+      { backfill: 2, minutes: 5, maxCalls: 3 },
+    );
+    expect(result.stats).toMatchObject({ done: 1, refused: 1 });
+    expect(calls[1].codes).toContain('official_page_missing:github.com');
+    expect(calls[1].search).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});

@@ -1,3 +1,4 @@
+import { registrableDomain, sameOrganization } from './domain';
 import { platformMentioned } from './lead-scope';
 import { officialTier, type OfficialPlatform, type OfficialSource } from './official-review';
 import { z } from 'zod';
@@ -39,6 +40,7 @@ export type DutyItem = {
   snippets: string[] | null;
 };
 export type DutyEntry = {
+  evidenceTier?: string | null;
   id: string;
   code: string;
   status: 'live' | 'ended' | 'pending' | 'rejected';
@@ -170,17 +172,39 @@ export function page(url: string | null) {
     return null;
   }
 }
-type VendorEvidence = { platform: OfficialPlatform; sources: OfficialSource[] };
-/** A registered corporate domain can also host articles by unrelated community authors. */
-export function dutyOfficialTier(value: string, vendor: VendorEvidence, entry?: DutyEntry) {
-  const tier = officialTier(value, vendor.platform, vendor.sources);
-  if (!tier) return null;
+export type VendorEvidence = { platform: OfficialPlatform; sources: OfficialSource[] };
+type EvidenceEntry = Pick<DutyEntry, 'status' | 'url' | 'evidenceTier'>;
+function trustedTier(tier?: string | null) {
+  return tier === 'site' || tier === 'docs' || tier === 'official' || tier === 'staff' ? tier : null;
+}
+/** Exact exceptions never grant authority to sibling URLs or to another entry. */
+function exactDutyTier(value: string, sources: OfficialSource[], entry?: EvidenceEntry) {
+  if (!URL.canParse(value)) return null;
   const url = new URL(value);
-  const community = communityPage(url);
-  if (!community) return tier;
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    (url.port && !['80', '443'].includes(url.port))
+  )
+    return null;
   const exact = (address: string | null) => !!address && URL.canParse(address) && new URL(address).href === url.href;
-  if (entry && ['live', 'ended'].includes(entry.status) && exact(entry.url)) return tier;
-  return vendor.sources.some((s) => ['site', 'docs', 'official', 'staff'].includes(s.tier) && exact(s.url)) ? tier : null;
+  for (const source of sources) {
+    const tier = trustedTier(source.tier);
+    if (tier && exact(source.url)) return tier;
+  }
+  return entry && ['live', 'ended'].includes(entry.status) && exact(entry.url) ? trustedTier(entry.evidenceTier) : null;
+}
+// Only the watched entry may supply an exception to publication's ordinary URL check.
+// Community pages that already pass that check still need an exact registration.
+export function dutyOfficialTier(value: string, vendor: VendorEvidence, watched?: EvidenceEntry) {
+  const tier = officialTier(value, vendor.platform, vendor.sources);
+  if (watched && ['live', 'ended'].includes(watched.status)) {
+    const exact = exactDutyTier(value, vendor.sources, watched);
+    if (exact) return exact;
+  }
+  if (!tier) return null;
+  return communityPage(new URL(value)) && !exactDutyTier(value, vendor.sources) ? null : tier;
 }
 function communityPage(url: URL) {
   const host = url.hostname
@@ -206,7 +230,11 @@ export function leadVendor(item: DutyItem, address: string, current: string | nu
   if (!URL.canParse(address)) return null;
   const url = new URL(address),
     text = item.title + ' ' + item.text;
-  const matches = platforms.filter((p) => dutyOfficialTier(address, { platform: p, sources: p.sources ?? [] }));
+  // A watch-only source is still a known issuer, never a new-vendor suggestion.
+  // This only selects the vendor. Publication must independently pass dutyOfficialTier.
+  const matches = platforms.filter(
+    (p) => dutyOfficialTier(address, { platform: p, sources: p.sources ?? [] }) || exactDutyTier(address, p.sources ?? []),
+  );
   if (matches.some((p) => p.id === current)) return current;
   const named = matches.filter((p) => platformMentioned(text, p));
   const choices = named.length ? named : matches;
@@ -232,9 +260,15 @@ export function leadVendor(item: DutyItem, address: string, current: string | nu
 }
 // Evidence for an admission suggestion only. It never grants a publication tier.
 export function admissionPage(original: string, final: string) {
-  return [original, final].every(
-    (value) => URL.canParse(value) && /^https?:$/.test(new URL(value).protocol) && !communityPage(new URL(value)),
-  );
+  if (
+    ![original, final].every(
+      (value) => URL.canParse(value) && /^https?:$/.test(new URL(value).protocol) && !communityPage(new URL(value)),
+    )
+  )
+    return false;
+  const from = new URL(original).hostname,
+    to = new URL(final).hostname;
+  return registrableDomain(from) === registrableDomain(to) && sameOrganization(from, to) && sameOrganization(to, from);
 }
 function rank(item: DutyItem, e: DutyEntry) {
   const platformId = item.platformId ?? '';
@@ -511,12 +545,7 @@ export function checkAnswer({
     changed = ASPECTS.filter((k) => a.aspects[k].state === 'changed');
   if ((edit || fresh) && !official.length) {
     const url = a.officialUrl;
-    if (
-      url &&
-      vendor &&
-      dutyOfficialTier(url, vendor, edit ? entry : undefined) &&
-      !pages.some((p) => page(p.url) === page(url) && p.text.trim())
-    )
+    if (url && vendor && dutyOfficialTier(url, vendor) && !pages.some((p) => page(p.url) === page(url) && p.text.trim()))
       errors.push('official_page_unreadable:' + url);
     else errors.push('official_page_missing' + (url && URL.canParse(url) ? ':' + new URL(url).hostname : ''));
   }
@@ -546,13 +575,25 @@ export function checkAnswer({
     }
   }
   if (a.verdict === 'reject' && (!a.rejectCategory || a.rejectCategory === 'unverifiable')) errors.push('category_missing');
+  const prior =
+    edit && entry
+      ? [
+          entry.terms.title,
+          entry.terms.valueText,
+          entry.terms.creditValidity,
+          entry.terms.claimStart,
+          entry.terms.claimEnd,
+          ...entry.terms.steps,
+        ].join('\n')
+      : '';
+  const quoted = [...quotes, prior].join('\n');
   if (ending) {
     const endQuote = a.aspects.available.quote;
     if (!changed.includes('available') || !endQuote?.trim()) errors.push('ended_without_proof');
     else {
       if (!quotes.some((q) => a.snippets.includes(q))) a.snippets = [endQuote];
       const date = a.fields?.claimEnd;
-      const proof = [endQuote, a.aspects.deadline.quote].join('\n');
+      const proof = quoted;
       const verified = date && z.iso.date().safeParse(date).success && dateSupported(date, proof, benefitFacts(proof, []).dates);
       a.fields = {
         ...(a.fields ?? fields.parse({ ...optionalListingFields, title: null, type: null, valueText: null })),
@@ -595,9 +636,6 @@ export function checkAnswer({
   }
   if (f && (edit || fresh)) {
     const old = edit ? entry?.terms : null;
-    const prior = [old?.title, old?.valueText, old?.creditValidity, old?.claimStart, old?.claimEnd, ...(old?.steps ?? [])].join(
-      '\n',
-    );
     const proof = [...official.map((p) => p.text), ...quotes, prior].join('\n');
     const folded = foldText(proof),
       previous = modelSet(old?.models);
@@ -625,28 +663,23 @@ export function checkAnswer({
     const offending = unsafe(body, quotes.join('\n'), pages, entry);
     if (offending) errors.push('public_text:' + offending);
     errors.push(...missing(body));
-    // The rest of a pricing page may describe unrelated plans. Changed benefits and deadlines need their own evidence.
-    if (edit) {
+    // A change may span several verified excerpts. Numbers on unrelated parts of the page do not count.
+    if (edit && (changed.includes('amount') || changed.includes('deadline'))) {
+      const confirmed = evidenceFacts(quoted, models);
       for (const key of ['amount', 'deadline'] as const) {
         const aspect = a.aspects[key];
-        if (aspect.state !== 'changed' || !aspect.quote) continue;
-        const source = aspect.quote + '\n' + prior,
-          confirmed = evidenceFacts(source, models);
-        errors.push(...missing(aspect.now ?? '', source, confirmed));
-        const introduced = benefitFacts([f.title, f.valueText, f.creditValidity].join('\n'), models);
-        if (key === 'amount')
-          for (const n of introduced.numbers) if (!confirmed.numbers.has(n)) errors.push('value_not_quoted:' + n);
-        if (key === 'deadline')
-          for (const date of introduced.dates)
-            if (!dateSupported(date.key, source, confirmed.dates)) errors.push('date_not_quoted:' + date.key);
+        if (aspect.state === 'changed') errors.push(...missing(aspect.now ?? '', quoted, confirmed));
       }
+      const introduced = benefitFacts([f.title, f.valueText, f.creditValidity].join('\n'), models);
+      if (changed.includes('amount'))
+        for (const n of introduced.numbers) if (!confirmed.numbers.has(n)) errors.push('value_not_quoted:' + n);
+      if (changed.includes('deadline'))
+        for (const date of introduced.dates)
+          if (!dateSupported(date.key, quoted, confirmed.dates)) errors.push('date_not_quoted:' + date.key);
     }
     if (fresh) f.models = (f.models ?? []).filter(supported);
     else for (const m of f.models ?? []) if (!supported(m)) errors.push('value_not_quoted:' + m);
-    const deadlineProof =
-      edit && (changed.includes('deadline') || changed.includes('available'))
-        ? ((changed.includes('deadline') ? a.aspects.deadline.quote : a.aspects.available.quote) ?? '')
-        : proof;
+    const deadlineProof = edit ? quoted : proof;
     const dates = deadlineProof === proof ? known.dates : benefitFacts(deadlineProof, models).dates;
     for (const k of ['claimStart', 'claimEnd'] as const) {
       const value = f[k];

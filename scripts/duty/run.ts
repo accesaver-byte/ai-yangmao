@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import {
   checkAnswer,
   leadVendor,
-  admissionPage,
   type DutyPlatform,
   dutyOfficialTier,
   type DutyEntry,
@@ -13,7 +12,7 @@ import {
   type DutyAnswer,
 } from '../../src/shared/duty';
 import { platformMentioned } from '../../src/shared/lead-scope';
-import { verifyFetchProvenance } from '../../src/worker/identity/fetch-provenance';
+import { verifyDutyPage } from '../../src/worker/duty/provenance';
 import {
   JudgeBreach,
   JudgeFailed,
@@ -157,13 +156,9 @@ function batches(work: Work[]) {
   }
   return result;
 }
-async function evidence(source: Source, vendor: VendorView | null, approved?: DutyEntry) {
-  const { sourceFetch: proof, sourceText: text, url } = source;
-  const official =
-    !!vendor &&
-    !!dutyOfficialTier(url, vendor, approved) &&
-    !!dutyOfficialTier(proof.finalUrl, vendor, approved) &&
-    (await verifyFetchProvenance(proof, url, proof.finalUrl, text)).direct;
+async function evidence(source: Source, vendor: VendorView | null, approved?: DutyEntry, admission = false) {
+  const { url, sourceText: text, sourceFetch } = source;
+  const { official } = await verifyDutyPage(sourceFetch, url, text, vendor, approved, admission);
   return { url, text, official };
 }
 export async function runDuty({ api, read, judge, now, log }: Dependencies, opts: Options): Promise<Result> {
@@ -273,11 +268,9 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     const entries = (vendor?.entries ?? []).filter((e) => !ownDrafts.has(e.id));
 
     const approved = (item: DutyItem, answer?: DutyAnswer) =>
-      item.kind === 'offer'
+      item.kind === 'offer' && (!answer || answer.verdict === 'same' || answer.verdict === 'park')
         ? entries.find((e) => 'offer:' + e.id === item.ref)
-        : answer && ['same', 'update', 'ended'].includes(answer.verdict)
-          ? entries.find((e) => e.id === answer.entryId)
-          : undefined;
+        : undefined;
     async function add(item: DutyItem, url: string | null) {
       const pages = sources.get(item.ref)!;
       if (!url || pages.some((p) => p.url === url)) return;
@@ -304,6 +297,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }),
     );
     function needsSearch({ item, pages }: Batch['items'][number]) {
+      if (issues?.[item.ref]?.some((code) => /^official_page_(missing|unreadable)(:|$)/.test(code)))
+        return true;
       const official = pages.filter((p) => p.official);
       if (!official.length) return true;
       const anchors = [...(item.snippets ?? []), ...item.quotes];
@@ -336,22 +331,14 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         admission = !selected && answer.verdict === 'new';
       }
       const views = await Promise.all(
-        pages.map(async (p) => {
-          if (admission && pageKey(p.url) === pageKey(answer.officialUrl)) {
-            const proof = await verifyFetchProvenance(
-              p.sourceFetch,
-              p.url,
-              p.sourceFetch.finalUrl,
-              p.sourceText,
-            );
-            return {
-              url: p.url,
-              text: p.sourceText,
-              official: proof.direct && admissionPage(p.url, p.sourceFetch.finalUrl),
-            };
-          }
-          return evidence(p, vendor, approved(item, answer));
-        }),
+        pages.map((p) =>
+          evidence(
+            p,
+            vendor,
+            approved(item, answer),
+            admission && pageKey(p.url) === pageKey(answer.officialUrl),
+          ),
+        ),
       );
       const official = views.find((p) => p.official && pageKey(p.url) === pageKey(answer.officialUrl));
       if (

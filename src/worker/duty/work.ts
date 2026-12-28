@@ -86,6 +86,7 @@ export async function vendor(db: D1Database, id: string) {
       code: shortCode(o.id),
       status: o.reviewState !== 'approved' ? o.reviewState : o.withdrawnAt || liveStatus(o) === 'ended' ? 'ended' : 'live',
       url: o.evidence.url,
+      evidenceTier:o.reviewState==='approved'?o.evidence.tier:null,
       terms: terms(o),
       quotes: quotes(o),
     }));

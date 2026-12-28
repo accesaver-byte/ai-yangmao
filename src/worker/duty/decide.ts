@@ -7,16 +7,7 @@ import { z } from 'zod';
 import { drizzle } from 'drizzle-orm/d1';
 import { eq } from 'drizzle-orm';
 import { leads, offers } from '../../db/schema';
-import {
-  leadVendor,
-  admissionPage,
-  checkAnswer,
-  dutyAnswer,
-  dutyOfficialTier,
-  page,
-  type DutyAnswer,
-  type DutyEntry,
-} from '../../shared/duty';
+import { leadVendor, checkAnswer, dutyAnswer, page, type DutyAnswer, type DutyEntry } from '../../shared/duty';
 import { sourceFetchSchema } from '../../shared/identity/fetch-evidence';
 import { pageContains } from '../../shared/identity/perk-anchors';
 import { stableJson } from '../../shared/identity/normalize';
@@ -26,7 +17,7 @@ import { reasonCodeForCategory } from '../../shared/screening/types';
 import { offerIn } from '../../shared/ingest';
 import { claimEndAt } from '../../shared/lifecycle';
 import { blocking, checkOffer } from '../../shared/spec';
-import { verifyFetchProvenance } from '../identity/fetch-provenance';
+import { verifyDutyPage } from './provenance';
 import { IdentityService } from '../identity/service';
 
 import { IdentityError } from '../identity/store';
@@ -312,7 +303,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
   const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId) : null;
   const entries = v?.entries.filter((e) => !(w.offerId === e.id && e.status === 'pending')) ?? [],
     target = entries.find((e) => e.id === a.entryId);
-  const approved = i.kind === 'offer' ? entries.find((e) => e.id === w.offerId) : edit || same ? target : undefined;
+  const approved = i.kind === 'offer' && (same || watchPark) ? entries.find((e) => e.id === w.offerId) : undefined;
   const d: Detail = { answer: a, source: w, target, problems: [] };
   let state: State = 'done',
     due: string | null = null,
@@ -329,14 +320,9 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     const verified: string[] = [];
     if (watchPark && v) {
       for (const { sourceText: text, sourceFetch: p } of input.pages) {
-        if (
-          page(p.originalUrl) !== page(a.officialUrl ?? i.sourceUrl) ||
-          !dutyOfficialTier(p.originalUrl, v, approved) ||
-          !dutyOfficialTier(p.finalUrl, v, approved)
-        )
-          continue;
-        const proof = await verifyFetchProvenance(p, p.originalUrl, p.finalUrl, text);
-        if (proof.valid && proof.direct) verified.push(...a.snippets.filter((q) => pageContains(text, q)));
+        if (page(p.originalUrl) !== page(a.officialUrl ?? i.sourceUrl)) continue;
+        const proof = await verifyDutyPage(p, p.originalUrl, text, v, approved);
+        if (proof.official) verified.push(...a.snippets.filter((q) => pageContains(text, q)));
       }
       a.officialUrl ??= i.sourceUrl;
     }
@@ -344,21 +330,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
   } else {
     const checked = [];
     for (const { sourceText: text, sourceFetch: p } of input.pages) {
-      const proof = await verifyFetchProvenance(p, p.originalUrl, p.finalUrl, text);
+      const candidate = admission && page(p.originalUrl) === page(a.officialUrl);
+      const proof = await verifyDutyPage(p, p.originalUrl, text, v, approved, candidate);
       if (!proof.valid) return refuse('invalid_hash');
-      const tier =
-        proof.direct &&
-        !!text.trim() &&
-        v &&
-        dutyOfficialTier(p.originalUrl, v, approved) &&
-        dutyOfficialTier(p.finalUrl, v, approved);
-      const candidate =
-        admission &&
-        proof.direct &&
-        !!text.trim() &&
-        page(p.originalUrl) === page(a.officialUrl) &&
-        admissionPage(p.originalUrl, p.finalUrl);
-      checked.push({ url: p.originalUrl, text, official: !!tier || candidate, tier });
+      checked.push({ url: p.originalUrl, text, official: proof.official, tier: proof.tier });
     }
     // Keep the plain-language restriction when the draft has no mappable catalog selection.
     const own = membershipSchema.safeParse(w.membership);

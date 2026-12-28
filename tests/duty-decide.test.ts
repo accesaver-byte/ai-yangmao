@@ -582,3 +582,186 @@ it('the server selects the official issuer over a misleading lead title', async 
   expect(await submit(f, { ...r, vendorId: 'vendor' })).toEqual({ state: 'parked', problems: [] });
   expect(row("select json_extract(raw,'$.platformId') pid from leads where origin='telegram'")).toEqual({ pid: 'opencode' });
 });
+
+it.each([
+  ['https://requesty.ai/pricing', 'https://www.requesty.ai/pricing'],
+  ['https://www.volcengine.com/docs/42', 'https://docs.volcengine.com/42'],
+  ['https://platform.xiaomimimo.com/terms', 'https://mimo.mi.com/free'],
+  ['https://x.ai/news/models', 'https://grok.com/news/models'],
+])('verifies redirects from %s only to the same vendor', async (original, final) => {
+  const old = await f.seed('redirect', 'live');
+  f.sqlite.prepare("update platforms set site=? where id='vendor'").run(new URL(original).origin);
+  f.sqlite
+    .prepare("insert into sources(id,platform_id,kind,url,tier) values('redirect','vendor','manual',?,'docs')")
+    .run(new URL(final).origin);
+  const r = await request(f, 'offer', { verdict: 'same', entryId: old.canonicalOfferId }, original);
+  const proof = r.pages[0].sourceFetch;
+  proof.finalUrl = proof.fetchedUrl = 'https://wrong.invalid/page';
+  expect((await submit(f, r)).state).toBe('refused');
+  proof.finalUrl = proof.fetchedUrl = final;
+  proof.sourceVerified = false;
+  expect((await submit(f, r)).state).toBe('refused');
+  proof.sourceVerified = true;
+  expect((await submit(f, r)).state).toBe('done');
+  expect(row('select url from offer_passages')).toEqual({ url: original });
+});
+it('verifies the author and post ID even on a truncated X embed', async () => {
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const address = 'https://x.com/zcode_ai/status/2136417258276569553';
+  f.sqlite.exec(`update platforms set x_handles='["@zcode_ai"]' where id='vendor'`);
+  const initial = await listing(f);
+  const r = await request(f, 'card', { verdict: 'new', fields: initial.answer.fields }, address);
+  const p = r.pages[0];
+  Object.assign(p.sourceFetch, {
+    method: 'first_party_embed',
+    truncated: true,
+    fetchedUrl: 'https://cdn.syndication.twimg.com/tweet-result?id=2136417258276569553',
+  });
+  p.sourceText = '@wrong\n' + quote;
+  p.sourceFetch.contentHash = await sha256(p.sourceText);
+  expect((await submit(f, r)).state).toBe('refused');
+  p.sourceText = '@zcode_ai\n' + quote;
+  p.sourceFetch.contentHash = await sha256(p.sourceText);
+  p.sourceFetch.fetchedUrl = 'https://cdn.syndication.twimg.com/tweet-result?id=1';
+  expect((await submit(f, r)).state).toBe('refused');
+  p.sourceFetch.fetchedUrl = 'https://publish.x.com/oembed?url=' + encodeURIComponent(address);
+  expect((await submit(f, r)).state).toBe('waiting');
+});
+it('keeps new vendor forwarding on the same registrable domain only', async () => {
+  f.sqlite.exec(`update leads set title='new issuer',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: '新权益', type: 'trial', valueText: '免费试用' } },
+    'https://app.example.co.uk/plan',
+  );
+  const p = r.pages[0].sourceFetch;
+  p.finalUrl = p.fetchedUrl = 'https://other.co.uk/plan';
+  expect((await submit(f, r)).state).toBe('refused');
+  p.finalUrl = p.fetchedUrl = 'https://www.example.co.uk/plan';
+  expect(await submit(f, r)).toEqual({ state: 'parked', problems: ['new_vendor'] });
+});
+it.each(['same', 'park'])('watches exact GitHub discussion for %s but refuses a proposal and sibling URL', async (verdict) => {
+  const old = await f.seed('github', 'live');
+  const address = 'https://github.com/orgs/community/discussions/189268';
+  f.sqlite
+    .prepare("insert into sources(id,platform_id,kind,url,tier,enabled) values('staff-post','vendor','manual',?,'staff',0)")
+    .run(address);
+  const answer = { entryId: old.canonicalOfferId, verdict };
+  if (verdict === 'same') expect((await submit(f, await request(f, 'offer', answer, address + '1'))).state).toBe('refused');
+  const r = await request(f, 'offer', { ...answer, verdict: 'update' }, address);
+  r.answer.aspects.amount = { state: 'changed', now: '10 USD', quote };
+  const fields = Object.fromEntries(Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [k, null]));
+  r.answer.fields = { ...fields, valueText: '赠送 10 美元' };
+  expect((await submit(f, r)).problems).toContain('official_page_missing:github.com');
+  expect(row('select count(*) n from offer_proposals')).toEqual({ n: 0 });
+  expect((await submit(f, await request(f, 'offer', answer, address))).state).toBe(verdict === 'same' ? 'done' : 'parked');
+  expect(row('select url,snippets_json from offer_passages')).toEqual({ url: address, snippets_json: JSON.stringify([quote]) });
+});
+it('does not use the watch-only GitHub exception for a new listing', async () => {
+  const initial = await listing(f);
+  const address = 'https://github.com/orgs/community/discussions/189268';
+  f.sqlite
+    .prepare("insert into sources(id,platform_id,kind,url,tier,enabled) values('staff-post','vendor','manual',?,'official',0)")
+    .run(address);
+  expect(
+    (await submit(f, await request(f, 'card', { verdict: 'new', fields: initial.answer.fields }, address))).problems,
+  ).toContain('official_page_missing:github.com');
+});
+it.each(['site', 'docs', 'official', 'staff', 'tested', 'media'])(
+  'scopes prior approved %s evidence to the exact page and entry',
+  async (tier) => {
+    const old = await f.seed('approved', 'live'),
+      address = 'https://support.google.com/g/answer/16551831';
+    f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?,'$.tier',?)").run(address, tier);
+    const answer = { entryId: old.canonicalOfferId, verdict: 'same' };
+    expect((await submit(f, await request(f, 'offer', answer, address + 'x'))).state).toBe('refused');
+    expect((await submit(f, await request(f, 'offer', answer, address))).state).toBe(
+      ['tested', 'media'].includes(tier) ? 'refused' : 'done',
+    );
+  },
+);
+it('accepts only verified passages for TokenHub amounts and the deadline through a truncated redirect', async () => {
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const old = await f.seed('approved', 'live'),
+    address = 'https://klingai.kuaishou.com/rewards';
+  f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?,'$.tier','docs')").run(address);
+  const clips = [
+    '视频生成 50 积分',
+    '3D 生成 100 积分',
+    '高级 3D 生成 500 积分',
+    '活动截止 2030 年 1 月 15 日',
+    '这是新的限时福利',
+  ];
+  const r = await request(
+    f,
+    'offer',
+    { verdict: 'update', entryId: old.canonicalOfferId, snippets: [clips[2], clips[4]] },
+    address,
+  );
+  r.pages[0].sourceText = clips.join('。');
+  r.pages[0].sourceFetch.contentHash = await sha256(r.pages[0].sourceText);
+  r.answer.aspects.amount = { state: 'changed', now: '50、100、500 积分', quote: clips[2] };
+  r.answer.aspects.deadline = { state: 'changed', now: '2030-01-15', quote: clips[4] };
+  const fields = Object.fromEntries(Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [k, null]));
+  r.answer.fields = {
+    ...fields,
+    valueText: '视频生成 50 积分，3D 生成 100 或 500 积分',
+    claimEnd: '2030-01-15',
+    endKind: 'date',
+  };
+  expect((await submit(f, r)).problems).toEqual(
+    expect.arrayContaining(['value_not_quoted:50', 'value_not_quoted:100', 'date_not_quoted:2030-01-15']),
+  );
+  r.answer.snippets = clips;
+  expect((await submit(f, r)).problems).toContain('official_page_missing:klingai.kuaishou.com');
+  f.sqlite.exec(
+    "insert into sources(id,platform_id,kind,url,tier) values('official-docs','vendor','manual','https://klingai.kuaishou.com/','docs')",
+  );
+  Object.assign(r.pages[0].sourceFetch, { truncated: true, finalUrl: url, fetchedUrl: url });
+  expect((await submit(f, r)).state).toBe('asked');
+  const d = row('select * from duty_decisions') as any;
+  await f.service.decideTask(d.task_id, {
+    actor: 'owner',
+    role: 'admin',
+    requestId: 'publish-updated',
+    action: 'approve',
+    expectedRevision: d.task_revision,
+  });
+  expect(row("select value_text,claim_end,json_extract(evidence,'$.tier') tier from offers")).toEqual({
+    value_text: r.answer.fields.valueText,
+    claim_end: '2030-01-15',
+    tier: 'docs',
+  });
+});
+it('settles a new listing from the retained part after a cross-domain official redirect', async () => {
+  const initial = await listing(f);
+  const address = 'https://x.ai/news/offer',
+    final = 'https://grok.com/news/offer';
+  f.sqlite.exec(
+    "update platforms set site='https://x.ai' where id='vendor'; insert into sources(id,platform_id,kind,url,tier) values('docs','vendor','manual','https://grok.com','docs')",
+  );
+  const r = await request(f, 'card', { verdict: 'new', fields: initial.answer.fields }, address);
+  Object.assign(r.pages[0].sourceFetch, { truncated: true, finalUrl: final, fetchedUrl: final });
+  expect((await submit(f, r)).state).toBe('waiting');
+  f.sqlite.exec("update duty_decisions set due_at='2020-01-01'");
+  expect((await f.call('settle', { runId: 'run' })).body.published).toBe(1);
+  expect(row("select json_extract(evidence,'$.url') url,json_extract(evidence,'$.tier') tier from offers")).toEqual({
+    url: address,
+    tier: 'site',
+  });
+});
+it('does not turn an exact watch-only discussion into an unregistered issuer', async () => {
+  const address = 'https://github.com/orgs/community/discussions/189268';
+  f.sqlite.exec(`update leads set title='Vendor 免费活动',resolution='{"status":"manual"}' where id=1`);
+  f.sqlite
+    .prepare("insert into sources(id,platform_id,kind,url,tier) values('staff-post','vendor','manual',?,'official')")
+    .run(address);
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: '免费活动', valueText: '赠送 10 美元', type: 'trial' } },
+    address,
+  );
+  expect((await submit(f, r)).problems).toContain('official_page_missing:github.com');
+});

@@ -379,7 +379,7 @@ it('drops only unsupported structured facts, never invented prose', () => {
   expect(sparse({ title: '12 月 23 日免费体验' }).errors).toContain('date_not_quoted:12-23');
   expect(sparse({ steps: ['打开 bad.example.com'] }).errors).toContain('public_text:bad.example.com');
 });
-it('uses the specific changed aspect quote for new amounts and deadlines', () => {
+it('accepts new amounts and deadlines in verified snippets but not the rest of the page', () => {
   const pageText = 'Free 20 credits. Until January 15, 2027. Free 30 credits. Until January 16, 2027.';
   const a = {
     ...same,
@@ -392,13 +392,17 @@ it('uses the specific changed aspect quote for new amounts and deadlines', () =>
       deadline: { ...changed, now: '2027-01-16', quote: 'Until January 15, 2027' },
     },
   };
-  const errors = checkAnswer({
-    item,
-    answer: a,
-    entries: [entry],
-    pages: [{ url, text: pageText, official: true }],
-    today: '2026-12-27',
-  } as any);
+  const validate = () =>
+    checkAnswer({
+      item,
+      answer: a,
+      entries: [entry],
+      pages: [{ url, text: pageText, official: true }],
+      today: '2026-12-27',
+    } as any);
+  expect(validate()).toEqual([]);
+  a.snippets = ['Free 20 credits', 'invented offer of 30 credits until January 16, 2027'];
+  const errors = validate();
   expect(errors).toContain('value_not_quoted:30');
   expect(errors).toContain('date_not_quoted:2027-01-16');
 });
