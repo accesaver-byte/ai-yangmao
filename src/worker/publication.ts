@@ -30,7 +30,7 @@ export async function publicationError(env: Pick<Env, 'DB'>, offer: OfferRow, op
   if (!valid.success) return '活动字段或日期不符合共享校验规则';
   const membershipIssue=options.preserveExistingMembership?null:await membershipPublicationError(env.DB,offer);if(membershipIssue)return membershipIssue;
   if (offer.verifyResult === 'evidence_missing' && replacesMissingEvidence(options.original, offer)) offer = {...offer, verifyResult:null};
-  if (offer.verifyResult === 'evidence_missing') return '当前官方页面未能再次确认原条款，先核验再通过';
+  if (offer.verifyResult === 'evidence_missing' && !options.preserveExistingEvidence) return '当前官方页面未能再次确认原条款，先核验再通过';
   const [platform] = await db(env).select().from(s.platforms).where(eq(s.platforms.id, offer.platformId));
   if (!platform || platform.status !== 'approved') return '平台尚未准入';
   if (offer.evidence.tier === 'media') return '媒体或社区转述不能作为上架证据，请先补齐官方出处';

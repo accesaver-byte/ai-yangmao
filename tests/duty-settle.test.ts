@@ -268,7 +268,7 @@ it.each(['fresh', 'same', 'empty', 'older', 'automatic'])('checks missing eviden
     const approval = f.service.decideTask(d.task_id, {
       expectedRevision: d.task_revision, requestId: 'review', action: 'approve', role: 'admin', actor: 'owner',
     });
-    if (mode !== 'fresh') {
+    if (mode === 'empty' || mode === 'older') {
       await expect(approval).rejects.toMatchObject({ status: 400 });
       return;
     }
