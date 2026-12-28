@@ -36,8 +36,9 @@ it('returns vendor history but only watches active web evidence', async () => {
   expect(o.ref).toBe('offer:' + live.canonicalOfferId);
   const check = { offerId: live.canonicalOfferId, url: o.sourceUrl, state: 'unreadable' };
   expect((await f.call('pages', { checks: Array(50).fill(check) })).status).toBe(200);
+  f.sqlite.exec(`update offers set tags='["reset"]'`);
+  expect(await work()).toHaveLength(1);
   for (const change of [
-    'tags=\'["reset"]\'',
     "tags='[]',withdrawn_at='2020-01-01'",
     "withdrawn_at=null,end_kind='date',claim_end='2020-01-01'",
     "end_kind='unknown', evidence=json_set(evidence,'$.url','https://x.com/a/status/1')",

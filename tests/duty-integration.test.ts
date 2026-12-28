@@ -799,3 +799,58 @@ it.each(['lead', 'card'])(
     }
   },
 );
+
+it.each([2, 3, 4])('keeps one pending listing for %i cards sharing an official page across batches', async (count) => {
+  const f = fixture();
+  try {
+    const { api } = localRoutes(f);
+    for (const id of ['alpha', 'beta', 'gamma', 'delta'].slice(0, count))
+      await f.seed(id, 'identity', {
+        title: id,
+        valueText: id,
+        models: [],
+        evidence: { ...displayOffer().evidence, url: 'https://vendor.example/' + id },
+      });
+    const url = 'https://vendor.example/bonus';
+    const text = 'Campaign lifecycle grants 10 USD. All new accounts qualify. Sign up to claim. '.repeat(6);
+    const read = pageReader(async (address) => ({
+      text,
+      originalUrl: address,
+      finalUrl: address,
+      fetchedUrl: address,
+      via: 'direct',
+      sourceVerified: true,
+    }));
+    const batches: number[] = [];
+    const judge: Judge = async ({ items, problems }) => {
+      if (!problems) batches.push(items.length);
+      return items.map(({ item, entries }) => {
+        const a = parked(item.ref);
+        a.officialUrl = url;
+        a.snippets = ['Campaign lifecycle grants 10 USD.'];
+        const draft = entries.find((e) => e.status === 'pending');
+        if (draft) {
+          a.verdict = 'same';
+          a.entryId = draft.id;
+        } else {
+          a.verdict = 'new';
+          a.fields = { ...item.terms!, title: '注册赠额', valueText: '注册赠送 10 美元 API 额度' };
+        }
+        return a;
+      });
+    };
+    const result = await runDuty(
+      { api, judge, read, now: Date.now, log: () => {} },
+      { minutes: 75, maxCalls: 10, backfill: 0 },
+    );
+    expect(batches.sort()).toEqual(count === 4 ? [1, 3] : [count]);
+    expect(result.stats).toMatchObject({ waiting: 1, done: count - 1, parked: 0, left: 0 });
+    expect(f.sqlite.prepare('select id from offers').all()).toHaveLength(1);
+    expect(f.sqlite.prepare("select ref from duty_decisions where verdict='same' and state='done'").all()).toHaveLength(
+      count - 1,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});

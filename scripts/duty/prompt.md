@@ -56,10 +56,13 @@
 | official_page_unreadable:X | X 是登记过的官方页面，但程序读不到正文。换这家厂商另一个能读到的官方页面，例如帮助中心、文档、博客。确实没有才选 `park` |
 | official_page_missing:X | X 未登记，换用已登记的官网，找不到才 `park`。如果实际发放方不是这家厂商，选 `reject` + `wrong_platform`，officialUrl 填实际发放方的页面，程序会换厂商再问你。 |
 | quote_not_on_page:K、quote_missing:K | 从官方页面重新逐字复制一段能证明 K 变化的原文。找不到，就说明这一项没有变 |
-| similar_unexplained:ID | 在 differs 里写清和这个老条目差在哪。说不清，就是同一个福利 |
+| similar_unexplained:ID | 在 differs 里写清和这个老条目差在哪。说不清，就是同一个福利。点名的条目可能是本轮另一张卡刚建的草稿（`pending`），是同一个福利就选 `same`，entryId 填它 |
+| fact_lost:X | 老条目有 X，官网还写着，新文案漏了。没变就写回去；确实不再适用就保持 previousAnswer 原答案。只提醒一次 |
+| reset | OpenAI、Google、Anthropic、xAI 的订阅用量重置由云端自动上架。entries 已有这一次就选 `same`；没有就选 `park`，reason 以 reset 开头，写明哪一次 |
 | new_facts:X | 见下面 explained 的说明 |
 | nothing_changed | 没有哪一项真的变了，选 `same` |
 | invalid_fields:X | X 写明了哪个字段、哪里不合格。只改那个字段，太长就缩短 |
+| shorten_only | 只缩短 previousAnswer 中超长的公开文字，不改其他内容或判断 |
 | category_missing | rejectCategory 只能用「不收」表里的代码。拿不到官方依据不是拒绝，选 `park` |
 | ended_already | 已经结束，改选 `reject` + `expired` |
 | ended_without_proof | available 填 changed，并给出官方写明已停止的原文。官方没写哪天结束，claimEnd 填 null，程序会按核对日记录 |
@@ -89,6 +92,9 @@
 - 只有媒体或社区说变了、官方页面还是老样子：以官方为准，选 `same`。
 
 # 常见错法
+
+- 支持 Apple Pay 或 Google Pay 就删掉 `card`。例如 ElevenLabs Starter 仍须付款，钱包支付也保留海外信用卡门槛。
+- 把每天刷新的免费额度、加赠积分或补发额度标成 `reset`。只有官方一次性把订阅用量清零重来才用 `reset`。每天自动刷新用 `daily`，每月自动刷新不填。OpenAI、Google、Anthropic、xAI 的重置交给云端，已有同一次就选 `same`，否则 `park` 并写明重置时间和对象。
 
 - 数字变了，就当成新福利。正确：`update`。
 - 标题很像，就判重复，漏看额度、模型或截止日变了。正确：先逐项比，再下结论。
@@ -136,10 +142,12 @@
 
 字段写法：
 
-- title：不超过 40 字，写清哪家、什么福利。valueText：不超过 120 字，写给什么、用在哪，数量已知时再写数量。
+- `update` 的 title、valueText、creditValidity、steps 在老条目原文上只改有变化的部分。没变的数量、期限、比例、适用范围、限制和排除对象照抄，只有官方说明已变才可去掉。
+- Google Cloud 试用（08j1）若只改入口，正例是仅修改 steps，保留“须从未是 Google Cloud、Maps Platform、Firebase 付费用户；试用账号不能用 GPU 和 Marketplace”。反例是把整段压缩成“新用户可领取 $300 试用金”，漏掉资格和使用限制。
+- title：不超过 40 字，写清哪家、什么福利。valueText：`update` 目标 180 字以内，硬上限 200 字，放不下的使用限制原样追加到 steps 最后一步，`new` 不超过 120 字，写给什么、用在哪，数量已知时再写数量。
 - steps：一步一句，写在哪、点什么。creditValidity：到账后的有效期。这几项只写用户权益和领取条件，不写核对过程。
 - type：new 注册礼，只给新账号；trial 首次使用某个应用就送，新老都行；standing 常驻免费或按天按月刷新；free 限时免费开放；perk 会员额外加赠；gift 符合身份就直接送；apply 要交材料、由对方审批。
 - claimMethod：auto 自动到账；signup 注册开通；app 下载应用登录；form 填表申请；member 会员领取；code 兑换码；topup 充值触发。
-- requirements：net 国外厂商和国内厂商的国际版都要写，写了它就不写 none；none 只用于国内产品且没有任何门槛；phone 海外手机号；card 海外信用卡；student 学生或教师；biz 企业；realname 实名；invite 受限邀请码；targeted 定向发放，只有被选中的账号看得到入口（只限部分国家不算，写进 valueText）。
+- requirements：net 国外厂商和国内厂商的国际版都要写，写了它就不写 none；none 只用于国内产品且没有任何门槛；phone 海外手机号；card 海外信用卡；国外产品需要付款或验证付款方式就要写，支持 Apple Pay、Google Pay 也照写；student 学生或教师；biz 企业；realname 实名；invite 受限邀请码；targeted 定向发放，只有被选中的账号看得到入口（只限部分国家不算，写进 valueText）。
 - 要会员才能领且目录里有对应套餐的，用 membership 选产品和套餐，不要重复写进 requirements。
 - claimStart、claimEnd 照官方原文，时区填 sourceTz。只有日期写 YYYY-MM-DD；写了领取或使用的截止时刻，claimEnd 填带时区的 ISO，不要只写进 creditValidity。没写填 null。endKind 有截止日填 date，长期填 standing，不清楚填 unknown。个人到账后有效期不算截止日。有截止日的常驻福利或申请计划，type 填 free。

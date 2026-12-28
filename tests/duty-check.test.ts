@@ -617,3 +617,18 @@ it('uses the verified explicit end before a conflicting now date', () => {
   expect(a.fields?.claimEnd).toBe('2026-02-12');
   expect(a.reason).not.toContain('按核对日');
 });
+
+it('allows an unchanged restriction moved to the final step of an amount update', () => {
+  const restriction = '试用账号不能用 GPU 和 Marketplace';
+  const old = { ...entry, terms: { ...terms, valueText: '旧额度。' + restriction } };
+  const answer = {
+    ...same,
+    verdict: 'update',
+    aspects: { ...aspects, amount: changed },
+    fields: { valueText: '10K credits', steps: ['登录', restriction] },
+  };
+  expect(
+    checkAnswer({ answer, item, entries: [old], pages: [{ url, text, official: true }], today: '2026-12-27' } as any),
+  ).toEqual([]);
+  expect(answer.fields.steps).toEqual(['登录', restriction]);
+});

@@ -1,6 +1,9 @@
+import { isCloudReset } from '../../src/shared/aihot-reset';
 import { randomUUID } from 'node:crypto';
 import {
+  benefitFacts,
   admissionPage,
+  appendedRestriction,
   checkAnswer,
   leadVendor,
   type DutyPlatform,
@@ -131,7 +134,7 @@ export async function workQueue(api: Api, kind: DutyItem['kind']) {
     const page: { items: DutyItem[]; nextCursor: string | null } = await api(
       '/work?kind=' + kind + '&cursor=' + encodeURIComponent(cursor),
     );
-    items.push(...page.items.filter((i) => !i.terms?.tags.includes('reset')));
+    items.push(...page.items.filter((i) => !isCloudReset(i.platformId, i.terms?.tags)));
     cursor = page.nextCursor;
   } while (cursor);
   return items;
@@ -225,6 +228,55 @@ async function evidence(source: Source, vendor: VendorView | null, approved?: Du
   const { official } = await verifyDutyPage(sourceFetch, url, text, vendor, approved, admission);
   return { url, text, official };
 }
+const genericWords = new Set(
+  'api ai faq url token credit http https www the and for from with of to or in on an is are'.split(' '),
+);
+function termWords(text: string) {
+  const result = new Map<string, string>();
+  for (const [word] of text.normalize('NFKC').matchAll(/[a-z]{2,}/gi)) {
+    const lower = word.toLowerCase();
+    if (genericWords.has(lower)) continue;
+    const key = lower.endsWith('ies')
+      ? lower.slice(0, -3) + 'y'
+      : /(ches|shes|xes|zes|sses)$/.test(lower)
+        ? lower.slice(0, -2)
+        : lower.replace(/(?<!s)s$/, '');
+    if (!genericWords.has(key) && !result.has(key)) result.set(key, word);
+  }
+  return result;
+}
+// An omission is a request to reconsider the copy, never a Worker validation failure.
+function missingFacts(old: DutyEntry['terms'], fields: DutyAnswer['fields'], page: string) {
+  if (
+    !fields ||
+    ((fields.valueText ?? old.valueText) === old.valueText &&
+      (fields.creditValidity ?? old.creditValidity) === old.creditValidity)
+  )
+    return [];
+  const before = [old.valueText, old.creditValidity].join('\n');
+  const after = [
+    fields.title ?? old.title,
+    fields.valueText ?? old.valueText,
+    fields.creditValidity ?? old.creditValidity,
+    ...(fields.steps ?? old.steps),
+  ].join('\n');
+  const present = termWords(after),
+    official = termWords(page);
+  const missing = [...termWords(before)]
+    .filter(([key]) => !present.has(key) && official.has(key))
+    .map(([, word]) => word);
+  const models = [...old.models, ...(fields.models ?? [])];
+  const original = benefitFacts(before, models),
+    merged = benefitFacts(after, models),
+    proof = benefitFacts(page, models);
+  for (const n of original.numbers) if (!merged.numbers.has(n) && proof.numbers.has(n)) missing.push(n);
+  for (const date of original.dates) {
+    const matches = (other: typeof date) =>
+      date.md === other.md && (!date.year || !other.year || date.year === other.year);
+    if (!merged.dates.some(matches) && proof.dates.some(matches)) missing.push(date.key);
+  }
+  return [...new Set(missing)];
+}
 export async function runDuty({ api, read, judge, now, log }: Dependencies, opts: Options): Promise<Result> {
   const stats: DutyStats = {
     seen: 0,
@@ -248,6 +300,32 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
   const work: Work[] = [];
   let stopped = false;
   const vendors = new Map<string, Promise<VendorView>>();
+  function loadVendor(id: string) {
+    const cached = vendors.get(id);
+    if (cached) return cached;
+    const request = api<VendorView>('/vendors/' + encodeURIComponent(id)).catch((error) => {
+      if (vendors.get(id) === request) vendors.delete(id);
+      throw error;
+    });
+    vendors.set(id, request);
+    return request;
+  }
+  // Keep model calls parallel, but finish all identity rounds before another card can create a draft.
+  const writes = new Map<string, Promise<void>>();
+  async function serialize(id: string | null, write: () => Promise<string[]>) {
+    if (!id) return write();
+    const action = (writes.get(id) ?? Promise.resolve()).then(write);
+    const tail = action.then(
+      () => {},
+      () => {},
+    );
+    writes.set(id, tail);
+    try {
+      return await action;
+    } finally {
+      if (writes.get(id) === tail) writes.delete(id);
+    }
+  }
   const remainingMs = () => end - now();
   const expired = () => stopped || remainingMs() <= 0;
   const reserve = () => {
@@ -317,6 +395,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }));
   const originalCards = new Map<string, string | null>();
   const breaches: string[] = [];
+  const reminded = new Set<string>();
   const searched = new Set<string>();
   const added = new Set<string>(),
     cleared = new Set<string>(),
@@ -329,15 +408,19 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
   ): Promise<'breach' | void> {
     if (expired() || stats.calls >= opts.maxCalls) return;
     const id = group[0].vendorId;
-    if (id && !vendors.has(id))
-      vendors.set(
-        id,
-        api<VendorView>('/vendors/' + encodeURIComponent(id)).catch((error) => {
-          vendors.delete(id);
-          throw error;
-        }),
-      );
-    const vendor = id ? await vendors.get(id)! : null;
+    const named = (ref: string) =>
+      (issues?.[ref] ?? [])
+        .filter((p) => p.startsWith('similar_unexplained:'))
+        .map((p) => p.slice('similar_unexplained:'.length));
+    let vendor = id ? await loadVendor(id) : null;
+    if (
+      id &&
+      vendor &&
+      group.some(({ item }) => named(item.ref).some((key) => !vendor?.entries.some((e) => e.id === key)))
+    ) {
+      vendors.delete(id);
+      vendor = await loadVendor(id);
+    }
     const ownDrafts = new Set(group.map((w) => w.item.ownDraftId));
     const entries = (vendor?.entries ?? []).filter((e) => !ownDrafts.has(e.id));
 
@@ -359,6 +442,11 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         const pages = await Promise.all(
           sources.get(item.ref)!.map((p) => evidence(p, vendor, approved(item))),
         );
+        const shown = shortlist(item, entries);
+        for (const key of named(item.ref)) {
+          const match = entries.find((e) => e.id === key);
+          if (match && !shown.includes(match)) shown.push(match);
+        }
         return {
           item,
           candidates,
@@ -366,7 +454,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
             ...p,
             text: pageForModel(p.text, [...(item.snippets ?? []), ...item.quotes]),
           })),
-          entries: shortlist(item, entries),
+          entries: shown,
         };
       }),
     );
@@ -390,6 +478,23 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       remainingMs,
     };
     batch.reserveRetry = reserve;
+    async function ask(input: Batch) {
+      try {
+        const visible = new Set(input.items.flatMap((i) => i.entries.map((e) => e.id)));
+        const replies = await judge(input);
+        return replies.map((a) => ({ ...a, differs: a.differs.filter((d) => visible.has(d.entryId)) }));
+      } catch (error) {
+        if (!(error instanceof JudgeBreach)) throw error;
+        const refs = input.items.map(({ item }) => safeRef(item));
+        log(JSON.stringify({ refs, error: 'JudgeBreach', tool: error.tool }));
+        breaches.push(error.tool);
+        if (breaches.length >= 3) {
+          stopped = true;
+          result.ok = false;
+        }
+        return undefined;
+      }
+    }
     async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false): Promise<string[]> {
       const pages = sources.get(item.ref)!;
       const reassigned = item.kind === 'card' && (cleared.has(item.ref) || switched.has(item.ref));
@@ -539,6 +644,40 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         stats.refused++;
         return problems;
       }
+      if (!parkChange && answer.verdict === 'update' && !reminded.has(item.ref)) {
+        const old = entries.find((e) => e.id === answer.entryId);
+        const batchPages = items.filter((i) => i.item.ref !== item.ref).flatMap((i) => i.pages);
+        const text = [...views, ...batchPages]
+          .filter((p) => p.official)
+          .map((p) => p.text)
+          .join('\n');
+        const lost = old ? missingFacts(old.terms, answer.fields, text) : [];
+        if (lost.length && reserve()) {
+          reminded.add(item.ref);
+          const current = items.find((i) => i.item.ref === item.ref)!;
+          let revision: DutyAnswer | undefined;
+          try {
+            const replies = await ask({
+              ...batch,
+              items: [{ ...current, pages: views.map((p) => ({ ...p, text: pageForModel(p.text, lost) })) }],
+              now: new Date(now()).toISOString().slice(0, 16) + 'Z',
+              previousAnswer: answer,
+              problems: { [item.ref]: ['fact_lost:' + lost.join('、')] },
+              reserveRetry: () => false,
+            });
+            revision = replies?.find((a) => a.ref === item.ref);
+          } catch (error) {
+            if (error instanceof JudgeUnavailable && !expired()) await submit(item, answer, canRetry);
+            if (!(error instanceof JudgeFailed)) throw error;
+          }
+          if (expired()) return [];
+          // A missing, parked or invalid revision cannot displace the checked original.
+          if (revision?.verdict === 'update' && revision.entryId === answer.entryId) {
+            const errors = await submit(item, revision, canRetry);
+            if (!errors.length) return [];
+          }
+        }
+      }
       // Preserve the difference between a model-supplied member gate and a client-side draft fallback.
       if (
         answer.verdict === 'new' &&
@@ -556,35 +695,31 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         answer: decision,
         pages: pages.map(({ sourceText, sourceFetch }) => ({ sourceText, sourceFetch })),
       };
-      let response: Decision;
-      for (let round = 1; ; round++) {
-        response = await api<Decision>('/decisions', body);
-        if (!response.more) break;
-        if (round === 3) throw new IncompleteDecision();
+      return serialize(id, async () => {
         if (expired()) return [];
-      }
-      stats[response.state]++;
-      if (response.state !== 'refused') {
-        stats.left--;
-        return [];
-      }
-      return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
+        let response: Decision;
+        for (let round = 1; ; round++) {
+          response = await api<Decision>('/decisions', body);
+          if (!response.more) break;
+          if (round === 3) throw new IncompleteDecision();
+          if (expired()) return [];
+        }
+        if (['waiting', 'asked', 'done'].includes(response.state)) {
+          if (id) vendors.delete(id);
+          const original = originalCards.get(ref);
+          if (original) vendors.delete(original);
+        }
+        stats[response.state]++;
+        if (response.state !== 'refused') {
+          stats.left--;
+          return [];
+        }
+        return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
+      });
     }
     if (!reserve()) return;
-    let answers: DutyAnswer[];
-    try {
-      answers = await judge(batch);
-    } catch (error) {
-      if (!(error instanceof JudgeBreach)) throw error;
-      const refs = group.map(({ item }) => safeRef(item));
-      log(JSON.stringify({ refs, error: 'JudgeBreach', tool: error.tool }));
-      breaches.push(error.tool);
-      if (breaches.length >= 3) {
-        stopped = true;
-        result.ok = false;
-      }
-      return 'breach';
-    }
+    const answers = await ask(batch);
+    if (!answers) return 'breach';
     // Corrections can split a mixed batch. Carry the fetched pages forward but rebuild each vendor's shortlist.
     const retries = new Map<string | null, { rows: Work[]; problems: Record<string, string[]> }>();
     for (const row of group) {
@@ -592,7 +727,44 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       const { item } = row,
         ref = item.ref;
       const answer = answers.find((a) => a.ref === ref) ?? parked(ref);
-      const errors = await submit(item, answer, attempt < 2);
+      let errors = await submit(item, answer, attempt < 2);
+      if (
+        attempt === 2 &&
+        answer.fields &&
+        errors.length &&
+        errors.every((p) =>
+          /^invalid_fields:(title|valueText|creditValidity|steps) 现有 [0-9]+ [字条]，上限 /.test(p),
+        ) &&
+        reserve()
+      ) {
+        const replies = await ask({
+          ...batch,
+          items: items.filter((i) => i.item.ref === ref),
+          previousAnswer: answer,
+          problems: { [ref]: ['shorten_only', ...errors] },
+          reserveRetry: () => false,
+        });
+        if (!replies) return 'breach';
+        const fix = replies.find(
+          (a) => a.ref === ref && a.verdict === answer.verdict && a.entryId === answer.entryId,
+        );
+        if (fix?.fields) {
+          const fields = { ...answer.fields };
+          for (const key of ['title', 'valueText', 'creditValidity', 'steps'] as const) {
+            if (errors.some((p) => p.startsWith('invalid_fields:' + key + ' ')) && fix.fields[key] != null)
+              Object.assign(fields, { [key]: fix.fields[key] });
+          }
+          const steps = fix.fields.steps;
+          const before = fields.steps ?? entries.find((e) => e.id === answer.entryId)?.terms.steps ?? [];
+          if (
+            answer.verdict === 'update' &&
+            fields.valueText !== answer.fields.valueText &&
+            appendedRestriction(before, steps, answer.fields.valueText)
+          )
+            fields.steps = steps;
+          errors = await submit(item, { ...answer, fields });
+        }
+      }
       if (!errors.length) continue;
       const wrong = errors[0] === 'vendor_guess_wrong',
         switchTo = errors[0].startsWith('vendor_is:') ? errors[0].slice(10) : null;

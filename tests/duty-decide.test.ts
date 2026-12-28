@@ -413,12 +413,14 @@ it('does not allow a duplicate refusal with missing targets or new amounts', asy
 });
 it('returns one actionable issue for each invalid field', async () => {
   const r = await listing(f);
-  r.answer.fields.valueText = '额'.repeat(201);
+  r.answer.fields.valueText = '额'.repeat(208);
+  r.answer.fields.steps = Array(11).fill('注册');
   r.answer.fields.title = '长'.repeat(121);
   expect((await submit(f, r)).problems).toEqual(
     expect.arrayContaining([
-      expect.stringMatching(/^invalid_fields:valueText Too big:.*200/),
-      expect.stringMatching(/^invalid_fields:title Too big:.*120/),
+      'invalid_fields:valueText 现有 208 字，上限 200 字，至少删 8 字',
+      'invalid_fields:steps 现有 11 条，上限 10 条，至少删 1 条',
+      'invalid_fields:title 现有 121 字，上限 120 字，至少删 1 字',
     ]),
   );
 });

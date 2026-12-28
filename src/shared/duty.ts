@@ -1,3 +1,4 @@
+import { isCloudReset } from './aihot-reset';
 import { registrableDomain, sameOrganization } from './domain';
 import { platformMentioned } from './lead-scope';
 import { officialTier, type OfficialPlatform, type OfficialSource } from './official-review';
@@ -40,6 +41,7 @@ export type DutyItem = {
   snippets: string[] | null;
 };
 export type DutyEntry = {
+  cloudReset?: boolean;
   evidenceTier?: string | null;
   id: string;
   code: string;
@@ -379,7 +381,7 @@ const englishDate = new RegExp(
 );
 type DateFact = { key: string; year: string; md: string };
 /** Keep calendar facts separate: a known amount of 15 does not prove a December 15 deadline. */
-function benefitFacts(text: string, models: string[]) {
+export function benefitFacts(text: string, models: string[]) {
   let body = text.normalize('NFKC');
   const dates: DateFact[] = [];
   function date(raw: string, y: string | undefined, m: number, d: number) {
@@ -558,6 +560,14 @@ function endedDate(answer: DutyAnswer, old: DutyTerms | undefined, quotes: strin
     return { date: old.claimEnd, source: 'approved' };
   return { date: today, source: 'review' };
 }
+// Moving a verbatim restriction to the last step must preserve every existing instruction.
+export function appendedRestriction(before: string[], after: string[] | null, description: string | null) {
+  const last = after?.at(-1)?.trim();
+  return (
+    !!last && !!description?.includes(last) && after?.length === before.length + 1 && before.every((step, i) => after[i] === step)
+  );
+}
+
 /** Sanitize answer in place so the program and Worker persist only the evidence and edits that survived. */
 export function checkAnswer({
   item,
@@ -585,6 +595,9 @@ export function checkAnswer({
     entry = entries.find((e) => e.id === a.entryId && (duplicate || e.status !== 'rejected')),
     fresh = a.verdict === 'new',
     edit = ['update', 'ended'].includes(a.verdict);
+  const platformId = vendor?.platform.id ?? item.platformId;
+  if (entry && (entry.cloudReset || isCloudReset(platformId, entry.terms.tags)) && a.verdict !== 'same' && !duplicate)
+    return ['reset'];
   const official = pages.filter((p) => p.official && page(p.url) && page(p.url) === page(a.officialUrl)),
     quotes: string[] = [],
     changed = ASPECTS.filter((k) => a.aspects[k].state === 'changed');
@@ -650,15 +663,27 @@ export function checkAnswer({
   if (edit) {
     if (a.fields) {
       a.fields = { ...a.fields };
-      for (const k of fields.keyof().options) if (!changed.some((c) => coverage[c].includes(k))) a.fields[k] = null;
+      for (const k of fields.keyof().options) {
+        if (changed.some((c) => coverage[c].includes(k))) continue;
+        if (
+          k === 'steps' &&
+          a.verdict === 'update' &&
+          a.fields.valueText &&
+          entry &&
+          changed.some((c) => coverage[c].includes('valueText')) &&
+          appendedRestriction(entry.terms.steps, a.fields.steps, entry.terms.valueText)
+        )
+          continue;
+        a.fields[k] = null;
+      }
     }
     if (!changed.includes('audience')) a.membership = null;
   }
   if (fresh && a.fields) a.fields = listingFields(a.fields, item, entries, site);
   const f = a.fields;
   if ((fresh || edit) && f?.tags?.includes('reset')) {
-    if ((fresh ? f.type : entry?.terms.type) === 'perk') errors.push('reset');
-    else f.tags = f.tags.filter((tag) => tag !== 'reset');
+    if ((fresh ? f.type : entry?.terms.type) !== 'perk') f.tags = f.tags.filter((tag) => tag !== 'reset');
+    else if (isCloudReset(platformId, f.tags)) errors.push('reset');
   }
   if (a.verdict === 'update' && (!changed.length || (!Object.values(f ?? {}).some((v) => v != null) && !a.membership)))
     errors.push('nothing_changed');

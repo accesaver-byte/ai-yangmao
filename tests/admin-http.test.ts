@@ -26,10 +26,10 @@ describe('administrator transport',()=>{
     expect(vi.mocked(spawnSync)).toHaveBeenCalledTimes(1);
   });
 });
-it('allows a minute only for claim requests',()=>{
+it('allows a minute for notice preview and claim only',()=>{
  vi.mocked(spawnSync).mockReturnValue({status:0,stdout:'{}\n200',pid:1,output:[],stderr:''} as ReturnType<typeof spawnSync>);
- for(const [path,seconds,timeout] of [['notify/claim','60',60000],['notify/id/ack','12',15000]] as const){
-  adminHttp('https://local.test/api/admin/'+path,'test',{});
+ for(const [path,seconds,timeout] of [['notify?kind=digest','60',60000],['notify','60',60000],['notify/claim','60',60000],['notify/id/ack','12',15000],['offers','12',15000]] as const){
+  adminHttp('https://local.test/api/admin/'+path,'test',path==='notify/claim'?{}:undefined);
   const [,args,options]=vi.mocked(spawnSync).mock.calls.at(-1)!;
   expect(args![args!.indexOf('--max-time')+1]).toBe(seconds);expect(options?.timeout).toBe(timeout);
  }
