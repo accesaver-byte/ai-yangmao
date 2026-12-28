@@ -492,7 +492,18 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       const badMoney = parsed.success
         ? blocking(checkOffer(parsed.data)).some((b) => moneyFields.includes(b.field))
         : parsed.error.issues.some((issue) => moneyFields.includes(String(issue.path[0])));
-      if (badMoney) {
+      if (
+        badMoney &&
+        a.verdict === 'ended' &&
+        old?.type === 'apply' &&
+        d.fields.type === 'free' &&
+        old.valuation?.period === 'apply_max'
+      ) {
+        // Preserve the existing 30-day estimate and real cap only when the ordinary validators accept them.
+        d.fields.valuation = { ...old.valuation, period: 'first30' };
+        parsed = preview();
+      }
+      if (badMoney && (!parsed.success || blocking(checkOffer(parsed.data)).length)) {
         Object.assign(d.fields, { usdEstimate: null, usdMax: null, valuation: null });
         parsed = preview();
       }

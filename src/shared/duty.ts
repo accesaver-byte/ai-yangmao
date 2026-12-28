@@ -534,6 +534,30 @@ function dateSupported(key: string, proof: string, known: DateFact[]) {
   if (matching.length) return matching.some((x) => !year || !x.year || x.year === year);
   return quotedDate(year ? key : '0-' + md, proof);
 }
+const reviewDateNote = /官方没写结束日期，按核对日 (\d{4}-\d\d-\d\d) 记录。/;
+function endedDate(answer: DutyAnswer, old: DutyTerms | undefined, quotes: string[], today: string) {
+  const proof = quotes.join('\n'),
+    known = benefitFacts(proof, []).dates;
+  const date = answer.fields?.claimEnd;
+  // The program and Worker both check the same answer. A review-day fallback is never fresh evidence.
+  if (date && reviewDateNote.exec(answer.reason)?.[1] !== date) {
+    const isInstant = instant.safeParse(date).success;
+    const day = isInstant ? new Date(date).toLocaleDateString('sv-SE', { timeZone: old?.sourceTz || 'UTC' }) : date;
+    if (z.iso.date().safeParse(day).success && day <= today && dateSupported(date.slice(0, 10), proof, known))
+      return { date, source: 'field' };
+  }
+  const stated = new Set(
+    [answer.aspects.deadline.now, answer.aspects.available.now]
+      .flatMap((text) => benefitFacts(text ?? '', []).dates)
+      .filter((d) => d.year && z.iso.date().safeParse(d.key).success)
+      .map((d) => d.key),
+  );
+  const [only] = stated;
+  if (stated.size === 1 && only <= today && dateSupported(only, proof, known)) return { date: only, source: 'aspect' };
+  if (old?.claimEnd && old.claimEnd <= today && z.iso.date().safeParse(old.claimEnd).success)
+    return { date: old.claimEnd, source: 'approved' };
+  return { date: today, source: 'review' };
+}
 /** Sanitize answer in place so the program and Worker persist only the evidence and edits that survived. */
 export function checkAnswer({
   item,
@@ -613,25 +637,14 @@ export function checkAnswer({
     if (!changed.includes('available') || !endQuote?.trim()) errors.push('ended_without_proof');
     else {
       if (!quotes.some((q) => a.snippets.includes(q))) a.snippets = [endQuote];
-      const date = a.fields?.claimEnd;
-      const proof = quoted;
-      const verified =
-        date &&
-        (z.iso.date().safeParse(date).success || instant.safeParse(date).success) &&
-        dateSupported(date.slice(0, 10), proof, benefitFacts(proof, []).dates);
+      const { date, source } = endedDate(a, entry?.terms, quotes, today);
       a.fields = {
         ...(a.fields ?? fields.parse({ ...optionalListingFields, title: null, type: null, valueText: null })),
-        claimEnd: verified ? date : today,
+        claimEnd: date,
         endKind: 'date',
       };
-      if (!verified) {
-        a.reason =
-          a.reason.replace(/官方没写结束日期，按核对日 \d{4}-\d\d-\d\d 记录。/g, '').trim() +
-          ' 官方没写结束日期，按核对日 ' +
-          today +
-          ' 记录。';
-        a.aspects = { ...a.aspects, deadline: { state: 'not_mentioned', now: null, quote: null } };
-      }
+      a.reason = a.reason.replace(reviewDateNote, '').trim();
+      if (source === 'review') a.reason += ' 官方没写结束日期，按核对日 ' + today + ' 记录。';
     }
   }
   if (edit) {
@@ -695,8 +708,14 @@ export function checkAnswer({
     if (edit && (changed.includes('amount') || changed.includes('deadline'))) {
       const confirmed = evidenceFacts(quoted, models);
       for (const key of ['amount', 'deadline'] as const) {
+        // endedDate already resolved the cutoff. Keep both original guesses so an
+        // ambiguous pair stays ambiguous when the Worker repeats the program's check.
         const aspect = a.aspects[key];
-        if (aspect.state === 'changed') errors.push(...missing(aspect.now ?? '', quoted, confirmed));
+        if (aspect.state !== 'changed') continue;
+        for (const issue of missing(aspect.now ?? '', quoted, confirmed)) {
+          if (ending && key === 'deadline' && issue.startsWith('date_not_quoted:')) continue;
+          errors.push(issue);
+        }
       }
       const introduced = benefitFacts([f.title, f.valueText, f.creditValidity].join('\n'), models);
       if (changed.includes('amount'))
