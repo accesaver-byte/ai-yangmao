@@ -128,6 +128,8 @@ it('approves a date-only correction to a published legacy member offer without c
   const edit=await f.service.editManagedOffer(initial.canonicalOfferId!,{requestId:'correct-grandfathered-date',expectedOfferVersion:String(before?.updated_at),fields:{claimEnd:'2026-10-10',endKind:'date'},actor:'admin'});
   expect(edit.taskId).toBeTruthy();
   f.sqlite.prepare('UPDATE membership_catalog SET revision=revision+1 WHERE id=1').run();
+  await expect(f.service.decideTask(edit.taskId!,{requestId:'stale-grandfathered-date',expectedRevision:edit.revision,action:'approve',actor:'admin',role:'admin'})).rejects.toMatchObject({status:400});
+  f.sqlite.prepare("UPDATE offers SET verify_result='管理员复测仍有效' WHERE id=?").run(initial.canonicalOfferId);
   await f.service.decideTask(edit.taskId!,{requestId:'approve-grandfathered-date',expectedRevision:edit.revision,action:'approve',actor:'admin',role:'admin'});
   expect(f.sqlite.prepare('SELECT review_state,claim_start,claim_end,end_kind,membership_requirement FROM offers WHERE id=?').get(initial.canonicalOfferId)).toEqual({
    review_state:'approved',claim_start:'2026-10-10',claim_end:'2026-10-10',end_kind:'date',membership_requirement:JSON.stringify(unresolved),

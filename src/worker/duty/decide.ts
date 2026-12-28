@@ -484,6 +484,13 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       };
       d.fields.evidence = { url: evidence.url, tier: evidence.tier, capturedAt: now, excerpts };
       const old = edit && target ? await drizzle(db).select().from(offers).where(eq(offers.id, target.id)).get() : null;
+      if (a.verdict === 'ended' && old && !old.claimStart && !a.fields?.claimStart) {
+        const discovered = new Date(old.discoveredAt).toLocaleDateString('sv-SE', { timeZone: old.sourceTz });
+        const last = String(changes.claimEnd ?? old.claimEnd);
+        const start = discovered > last ? last : discovered;
+        d.fields.claimStart = start;
+        a.reason += ' 官方没写开始日期，按本站首次记录日 ' + start + ' 记录。';
+      }
       const money = old
         ? { usdEstimate: old.usdEstimate, usdMax: old.usdMax, valuation: old.valuation }
         : moved

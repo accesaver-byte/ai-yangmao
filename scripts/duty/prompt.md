@@ -30,7 +30,7 @@
 | 缺什么 | 怎么填 |
 |---|---|
 | 数量 | valueText 写清什么免费，末尾加“次数官方未写明” |
-| 截止日 | claimEnd 填 null。官方说了“限时”，endKind 填 unknown；长期提供填 standing |
+| 截止日 | claimEnd 填 null。官方说了“限时”，endKind 填 unknown；长期提供填 standing。页面或老条目写明了截止日，claimEnd 就填那一天，例如 `available through November 5` 填 11 月 5 日。 |
 | 门槛 | 官方没提，就是没有额外门槛：国外产品写 net，国内产品写 none。不要写 unknown |
 | 谁能领 | audience 填 unclear |
 | 步骤 | 写官方页面上看得到的入口，一两步就够 |
@@ -65,7 +65,7 @@
 | shorten_only | 只缩短 previousAnswer 中超长的公开文字，不改其他内容或判断 |
 | category_missing | rejectCategory 只能用「不收」表里的代码。拿不到官方依据不是拒绝，选 `park` |
 | ended_already | 已经结束，改选 `reject` + `expired` |
-| ended_without_proof | available 填 changed，并给出官方写明已停止的原文。官方没写哪天结束，claimEnd 填 null，程序会按核对日记录 |
+| ended_without_proof | available 填 changed，并给出官方写明已停止的原文。页面和老条目都没写哪天结束，claimEnd 填 null，程序会按核对日记录。页面或老条目写明了截止日，claimEnd 就填那一天，例如 `available through November 5` 填 11 月 5 日。 |
 
 # 六项
 

@@ -8,19 +8,11 @@ import { officialTier, officialActivityMismatch, type OfficialPlatform, type Off
 import { offerIn, type OfferIn } from '../src/shared/ingest';
 import { normUrl } from '../src/shared/dedupe';
 
-const SEARCH_URL='https://mcp.exa.ai/mcp';
+import { EXA_MCP, parseExaMcp } from './exa-mcp';
+
 export function parseSearchResults(body:string):string[] {
-  let message:any;
-  try { message=JSON.parse(body); }
-  catch {
-    const messages=body.split(/\r?\n\r?\n/).flatMap(block=>{
-      const data=block.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trim()).join('\n');
-      if(!data)return [];try{return [JSON.parse(data)];}catch{return [];}
-    });
-    message=messages.find(x=>x.result||x.error);
-  }
-  if(!message || message.error || message.result?.isError || !Array.isArray(message.result?.content))throw new Error('搜索服务返回错误，不能视为没有官方公告');
-  const text=(message.result?.content ?? []).filter((c:any)=>c.type==='text').map((c:any)=>c.text).join('\n');
+  const { text, failed } = parseExaMcp(body);
+  if(failed)throw new Error('搜索服务返回错误，不能视为没有官方公告');
   if(/rate limit|quota exceeded|API key required/i.test(text))throw new Error('搜索服务额度或访问受限');
   return [...new Set([...text.matchAll(/^URL:\s*(https?:\/\/\S+)/gm)].map(m=>m[1]))].slice(0,10);
 }
@@ -80,7 +72,7 @@ async function searchExaApi(query:string,deadlineAt:number,key:string):Promise<s
 async function searchExa(query:string,deadlineAt:number):Promise<string[]> {
   if(process.env.EXA_API_KEY)return searchExaApi(query,deadlineAt,process.env.EXA_API_KEY);
   // 没有密钥时用匿名 MCP 端点（很快限流，限流后由 OpenRouter 联网搜索兜底）。
-  const response=await fetch(SEARCH_URL,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+  const response=await fetch(EXA_MCP,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'web_search_exa',arguments:{query,numResults:5,objective:EXA_OBJECTIVE}}}),
     signal:AbortSignal.timeout(Math.max(1,Math.min(20000,deadlineAt-Date.now())))});
   if(!response.ok)throw new Error(`搜索服务 HTTP ${response.status}`);

@@ -29,7 +29,7 @@ export function pageReader(fetchPage:FetchPage,{perHost=1,total=8}={}){
    const local=hosts.get(host)??limit(perHost);
    hosts.set(host,local);
    return await local(()=>globalLimit(async()=>{
-    const {sourceText,sourceFetch}=fetchedSource(await fetchPage(url,{minimumTextLength:200}));
+    const {sourceText,sourceFetch}=fetchedSource(await fetchPage(url,{minimumTextLength:200,exaFallback:true}));
     if(!sourceText||!sourceFetch)return {url,error:'missing_source'};
     return {url,text:sourceText,sourceText,sourceFetch};
    }));

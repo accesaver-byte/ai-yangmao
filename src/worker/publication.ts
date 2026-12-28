@@ -1,3 +1,4 @@
+import { stableJson } from '../shared/identity/normalize';
 import {membershipPublicationError} from './membership';
 import {needsEvidence} from '../shared/review-preparation';
 import {canonicalOffers} from './identity/canonical';
@@ -16,12 +17,20 @@ export const validateStoredOffer = (offer: OfferRow) => offerIn.safeParse({
   ...offer, firstChannel: offer.firstChannel ?? undefined, sourceId: offer.sourceId ?? undefined,
 });
 
+function replacesMissingEvidence(original: OfferRow | undefined, candidate: OfferRow): boolean {
+  return original?.reviewState === 'approved' && !!original.lastVerifiedAt
+    && Date.parse(candidate.evidence.capturedAt) > Date.parse(original.lastVerifiedAt)
+    && Object.values(candidate.evidence.excerpts).some(value => !!value?.trim())
+    && stableJson(original.evidence) !== stableJson(candidate.evidence);
+}
+
 /** 管理员通过时的门槛：平台已准入、证据是该平台的官方出处。不能靠 reviewState 绕过准入。 */
-export async function publicationError(env: Pick<Env, 'DB'>, offer: OfferRow, options:{preserveExistingMembership?:boolean;preserveExistingEvidence?:boolean}={}): Promise<string | null> {
+export async function publicationError(env: Pick<Env, 'DB'>, offer: OfferRow, options:{original?:OfferRow;preserveExistingMembership?:boolean;preserveExistingEvidence?:boolean}={}): Promise<string | null> {
   const valid = validateStoredOffer(offer);
   if (!valid.success) return '活动字段或日期不符合共享校验规则';
   const membershipIssue=options.preserveExistingMembership?null:await membershipPublicationError(env.DB,offer);if(membershipIssue)return membershipIssue;
-  if (offer.verifyResult === 'evidence_missing' && !options.preserveExistingEvidence) return '当前官方页面未能再次确认原条款，先核验再通过';
+  if (offer.verifyResult === 'evidence_missing' && replacesMissingEvidence(options.original, offer)) offer = {...offer, verifyResult:null};
+  if (offer.verifyResult === 'evidence_missing') return '当前官方页面未能再次确认原条款，先核验再通过';
   const [platform] = await db(env).select().from(s.platforms).where(eq(s.platforms.id, offer.platformId));
   if (!platform || platform.status !== 'approved') return '平台尚未准入';
   if (offer.evidence.tier === 'media') return '媒体或社区转述不能作为上架证据，请先补齐官方出处';
