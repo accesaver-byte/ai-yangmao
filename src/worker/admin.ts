@@ -840,7 +840,12 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
     awaiting.sort((a,b)=>reviewRank(a)-reviewRank(b));
     const proposals = await d.select().from(s.offerProposals).where(and(kind==='urgent'?sql`json_extract(candidate,'$.claimEnd') BETWEEN ${from} AND ${to}`:undefined,
       sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offer_proposals.offer_id)`));
-    const covered=kind==='digest'?(await env.DB.prepare(`SELECT ref,task_id FROM duty_decisions d WHERE state IN ('waiting','asked','parked') AND (state!='parked' OR created_at>? OR (SELECT count(*) FROM duty_decisions x WHERE x.ref=d.ref AND x.revision=d.revision AND x.state='parked')>=3)`).bind(new Date(+now-72*3600_000).toISOString()).all<{ref:string;task_id:string|null}>()).results:[];
+    const covered=kind==='digest'?(await env.DB.prepare(`SELECT ref,task_id FROM duty_decisions d WHERE state IN ('waiting','asked','parked')
+      AND (state!='parked' OR created_at>? OR (SELECT count(*) FROM duty_decisions x WHERE x.ref=d.ref AND x.revision=d.revision AND x.state='parked')>=3)
+      AND NOT (state='parked' AND (ref LIKE 'lead:%' OR ref LIKE 'card:%') AND (
+        EXISTS(SELECT 1 FROM json_each(d.detail_json,'$.problems') WHERE value='reset')
+        OR coalesce(json_extract(d.detail_json,'$.answer.reason'),'') LIKE '%重置%'
+        OR coalesce(json_extract(d.detail_json,'$.answer.reason'),'') LIKE 'reset%'))`).bind(new Date(+now-72*3600_000).toISOString()).all<{ref:string;task_id:string|null}>()).results:[];
     const hidden=new Set(covered.flatMap(x=>x.task_id?[x.ref,'card:'+x.task_id]:[x.ref]));
     const unresolved = (await d.select().from(s.leads).where(inArray(s.leads.status,['new','reviewing']))).filter(l=>!hidden.has('lead:'+l.id));
     leadBacklog = unresolved.length;

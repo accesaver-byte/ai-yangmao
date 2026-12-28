@@ -1,3 +1,4 @@
+import { isCloudReset } from './aihot-reset';
 import { registrableDomain, sameOrganization } from './domain';
 import { platformMentioned } from './lead-scope';
 import { officialTier, type OfficialPlatform, type OfficialSource } from './official-review';
@@ -40,6 +41,7 @@ export type DutyItem = {
   snippets: string[] | null;
 };
 export type DutyEntry = {
+  cloudReset?: boolean;
   evidenceTier?: string | null;
   id: string;
   code: string;
@@ -379,7 +381,7 @@ const englishDate = new RegExp(
 );
 type DateFact = { key: string; year: string; md: string };
 /** Keep calendar facts separate: a known amount of 15 does not prove a December 15 deadline. */
-function benefitFacts(text: string, models: string[]) {
+export function benefitFacts(text: string, models: string[]) {
   let body = text.normalize('NFKC');
   const dates: DateFact[] = [];
   function date(raw: string, y: string | undefined, m: number, d: number) {
@@ -585,6 +587,9 @@ export function checkAnswer({
     entry = entries.find((e) => e.id === a.entryId && (duplicate || e.status !== 'rejected')),
     fresh = a.verdict === 'new',
     edit = ['update', 'ended'].includes(a.verdict);
+  const platformId = vendor?.platform.id ?? item.platformId;
+  if (entry && (entry.cloudReset || isCloudReset(platformId, entry.terms.tags)) && a.verdict !== 'same' && !duplicate)
+    return ['reset'];
   const official = pages.filter((p) => p.official && page(p.url) && page(p.url) === page(a.officialUrl)),
     quotes: string[] = [],
     changed = ASPECTS.filter((k) => a.aspects[k].state === 'changed');
@@ -657,8 +662,8 @@ export function checkAnswer({
   if (fresh && a.fields) a.fields = listingFields(a.fields, item, entries, site);
   const f = a.fields;
   if ((fresh || edit) && f?.tags?.includes('reset')) {
-    if ((fresh ? f.type : entry?.terms.type) === 'perk') errors.push('reset');
-    else f.tags = f.tags.filter((tag) => tag !== 'reset');
+    if (isCloudReset(platformId, f.tags)) errors.push('reset');
+    else if ((fresh ? f.type : entry?.terms.type) !== 'perk') f.tags = f.tags.filter((tag) => tag !== 'reset');
   }
   if (a.verdict === 'update' && (!changed.length || (!Object.values(f ?? {}).some((v) => v != null) && !a.membership)))
     errors.push('nothing_changed');

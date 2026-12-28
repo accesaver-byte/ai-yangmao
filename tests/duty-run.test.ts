@@ -205,6 +205,7 @@ it('returns local validation problems and leaves a capped lane for tomorrow', as
 it('keeps reset work out and batches only three per vendor with shared pages together', async () => {
   const rows = Array.from({ length: 5 }, (_, i) => item('card', String(i)));
   rows[4].sourceUrl = rows[0].sourceUrl;
+  rows[3].platformId = 'openai';
   rows[3].terms = { tags: ['reset'] } as any;
   const f = fixture(rows);
   f.judge.mockImplementation(async (b) =>

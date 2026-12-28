@@ -1,3 +1,4 @@
+import { isCloudReset } from '../../shared/aihot-reset';
 import { terms } from '../fast-track';
 import { withMembershipFacts } from '../../shared/identity/membership';
 import { membershipSchema } from '../../shared/membership';
@@ -336,6 +337,8 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
   const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId) : null;
   const entries = v?.entries.filter((e) => !(w.offerId === e.id && e.status === 'pending')) ?? [],
     target = entries.find((e) => e.id === a.entryId);
+  if (target?.cloudReset && !same && a.verdict !== 'park' && !(a.verdict === 'reject' && a.rejectCategory === 'duplicate'))
+    return refuse('reset');
   const approved = i.kind === 'offer' && (same || watchPark) ? entries.find((e) => e.id === w.offerId) : undefined;
   const d: Detail = { answer: a, source: w, target, problems: [] };
   let state: State = 'done',
@@ -424,7 +427,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       a.reason = '新厂商，等你决定收不收。' + a.reason;
     }
     if ((edit || fresh) && evidence && v) {
-      if (a.fields?.tags?.includes('reset')) return refuse('reset');
+      if (isCloudReset(i.platformId, a.fields?.tags)) return refuse('reset');
       const changes: Record<string, unknown> = Object.fromEntries(
         Object.entries(a.fields ?? {}).filter(([, val]) => fresh || val != null),
       );

@@ -1,5 +1,7 @@
+import { isCloudReset } from '../../src/shared/aihot-reset';
 import { randomUUID } from 'node:crypto';
 import {
+  benefitFacts,
   admissionPage,
   checkAnswer,
   leadVendor,
@@ -131,7 +133,7 @@ export async function workQueue(api: Api, kind: DutyItem['kind']) {
     const page: { items: DutyItem[]; nextCursor: string | null } = await api(
       '/work?kind=' + kind + '&cursor=' + encodeURIComponent(cursor),
     );
-    items.push(...page.items.filter((i) => !i.terms?.tags.includes('reset')));
+    items.push(...page.items.filter((i) => !isCloudReset(i.platformId, i.terms?.tags)));
     cursor = page.nextCursor;
   } while (cursor);
   return items;
@@ -225,6 +227,55 @@ async function evidence(source: Source, vendor: VendorView | null, approved?: Du
   const { official } = await verifyDutyPage(sourceFetch, url, text, vendor, approved, admission);
   return { url, text, official };
 }
+const genericWords = new Set(
+  'api ai faq url token credit http https www the and for from with of to or in on an is are'.split(' '),
+);
+function termWords(text: string) {
+  const result = new Map<string, string>();
+  for (const [word] of text.normalize('NFKC').matchAll(/[a-z]{2,}/gi)) {
+    const lower = word.toLowerCase();
+    if (genericWords.has(lower)) continue;
+    const key = lower.endsWith('ies')
+      ? lower.slice(0, -3) + 'y'
+      : /(ches|shes|xes|zes|sses)$/.test(lower)
+        ? lower.slice(0, -2)
+        : lower.replace(/(?<!s)s$/, '');
+    if (!genericWords.has(key) && !result.has(key)) result.set(key, word);
+  }
+  return result;
+}
+// An omission is a request to reconsider the copy, never a Worker validation failure.
+function missingFacts(old: DutyEntry['terms'], fields: DutyAnswer['fields'], page: string) {
+  if (
+    !fields ||
+    ((fields.valueText ?? old.valueText) === old.valueText &&
+      (fields.creditValidity ?? old.creditValidity) === old.creditValidity)
+  )
+    return [];
+  const before = [old.valueText, old.creditValidity].join('\n');
+  const after = [
+    fields.title ?? old.title,
+    fields.valueText ?? old.valueText,
+    fields.creditValidity ?? old.creditValidity,
+    ...(fields.steps ?? old.steps),
+  ].join('\n');
+  const present = termWords(after),
+    official = termWords(page);
+  const missing = [...termWords(before)]
+    .filter(([key]) => !present.has(key) && official.has(key))
+    .map(([, word]) => word);
+  const models = [...old.models, ...(fields.models ?? [])];
+  const original = benefitFacts(before, models),
+    merged = benefitFacts(after, models),
+    proof = benefitFacts(page, models);
+  for (const n of original.numbers) if (!merged.numbers.has(n) && proof.numbers.has(n)) missing.push(n);
+  for (const date of original.dates) {
+    const matches = (other: typeof date) =>
+      date.md === other.md && (!date.year || !other.year || date.year === other.year);
+    if (!merged.dates.some(matches) && proof.dates.some(matches)) missing.push(date.key);
+  }
+  return [...new Set(missing)];
+}
 export async function runDuty({ api, read, judge, now, log }: Dependencies, opts: Options): Promise<Result> {
   const stats: DutyStats = {
     seen: 0,
@@ -317,6 +368,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }));
   const originalCards = new Map<string, string | null>();
   const breaches: string[] = [];
+  const reminded = new Set<string>();
   const searched = new Set<string>();
   const added = new Set<string>(),
     cleared = new Set<string>(),
@@ -390,6 +442,21 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       remainingMs,
     };
     batch.reserveRetry = reserve;
+    async function ask(input: Batch) {
+      try {
+        return await judge(input);
+      } catch (error) {
+        if (!(error instanceof JudgeBreach)) throw error;
+        const refs = input.items.map(({ item }) => safeRef(item));
+        log(JSON.stringify({ refs, error: 'JudgeBreach', tool: error.tool }));
+        breaches.push(error.tool);
+        if (breaches.length >= 3) {
+          stopped = true;
+          result.ok = false;
+        }
+        return undefined;
+      }
+    }
     async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false): Promise<string[]> {
       const pages = sources.get(item.ref)!;
       const reassigned = item.kind === 'card' && (cleared.has(item.ref) || switched.has(item.ref));
@@ -539,6 +606,40 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         stats.refused++;
         return problems;
       }
+      if (!parkChange && answer.verdict === 'update' && !reminded.has(item.ref)) {
+        const old = entries.find((e) => e.id === answer.entryId);
+        const batchPages = items.filter((i) => i.item.ref !== item.ref).flatMap((i) => i.pages);
+        const text = [...views, ...batchPages]
+          .filter((p) => p.official)
+          .map((p) => p.text)
+          .join('\n');
+        const lost = old ? missingFacts(old.terms, answer.fields, text) : [];
+        if (lost.length && reserve()) {
+          reminded.add(item.ref);
+          const current = items.find((i) => i.item.ref === item.ref)!;
+          let revision: DutyAnswer | undefined;
+          try {
+            const replies = await ask({
+              ...batch,
+              items: [{ ...current, pages: views.map((p) => ({ ...p, text: pageForModel(p.text, lost) })) }],
+              now: new Date(now()).toISOString().slice(0, 16) + 'Z',
+              previousAnswer: answer,
+              problems: { [item.ref]: ['fact_lost:' + lost.join('、')] },
+              reserveRetry: () => false,
+            });
+            revision = replies?.find((a) => a.ref === item.ref);
+          } catch (error) {
+            if (error instanceof JudgeUnavailable && !expired()) await submit(item, answer, canRetry);
+            if (!(error instanceof JudgeFailed)) throw error;
+          }
+          if (expired()) return [];
+          // A missing, parked or invalid revision cannot displace the checked original.
+          if (revision?.verdict === 'update' && revision.entryId === answer.entryId) {
+            const errors = await submit(item, revision, canRetry);
+            if (!errors.length) return [];
+          }
+        }
+      }
       // Preserve the difference between a model-supplied member gate and a client-side draft fallback.
       if (
         answer.verdict === 'new' &&
@@ -571,20 +672,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
     }
     if (!reserve()) return;
-    let answers: DutyAnswer[];
-    try {
-      answers = await judge(batch);
-    } catch (error) {
-      if (!(error instanceof JudgeBreach)) throw error;
-      const refs = group.map(({ item }) => safeRef(item));
-      log(JSON.stringify({ refs, error: 'JudgeBreach', tool: error.tool }));
-      breaches.push(error.tool);
-      if (breaches.length >= 3) {
-        stopped = true;
-        result.ok = false;
-      }
-      return 'breach';
-    }
+    const answers = await ask(batch);
+    if (!answers) return 'breach';
     // Corrections can split a mixed batch. Carry the fetched pages forward but rebuild each vendor's shortlist.
     const retries = new Map<string | null, { rows: Work[]; problems: Record<string, string[]> }>();
     for (const row of group) {

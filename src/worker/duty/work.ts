@@ -2,12 +2,11 @@ import { drizzle } from 'drizzle-orm/d1';
 import { eq, and, sql } from 'drizzle-orm';
 import { offers, platforms, leads, sources, type Evidence } from '../../db/schema';
 import type { DutyItem, DutyEntry, DutyTerms } from '../../shared/duty';
-import { liveStatus } from '../../shared/lifecycle';
-import { AIHOT_RESET_PROFILES } from '../../shared/aihot-reset';
+import { isClaimable, liveStatus } from '../../shared/lifecycle';
+import { AIHOT_RESET_PROFILES, isCloudReset } from '../../shared/aihot-reset';
 import { leadReviewVersion } from '../../shared/lead-review';
 import { shortCode } from '../admin';
 import { readMembershipCatalog } from '../membership';
-export const resetSources = new Set(Object.values(AIHOT_RESET_PROFILES).map((x) => x.source));
 type Money = { usdEstimate?: number | null; usdMax?: number | null; valuation?: unknown };
 type Display = Partial<DutyTerms> &
   Money & {
@@ -79,14 +78,22 @@ export async function vendor(db: D1Database, id: string) {
     .get();
   if (!platform) return null;
   const rows = await d.select().from(offers).where(eq(offers.platformId, id));
+  const now = new Date();
   const entries: DutyEntry[] = rows
-    .filter((o) => !o.tags.includes('reset') && !resetSources.has(o.sourceId ?? ''))
+    .filter((o) => {
+      if (!isCloudReset(o.platformId, o.tags, o.sourceId)) return true;
+      if (o.reviewState === 'approved' && isClaimable(liveStatus(o, now))) return true;
+      if (!o.claimStart) return false;
+      const localDay = new Intl.DateTimeFormat('sv-SE', { timeZone: o.sourceTz });
+      return o.claimStart >= localDay.format(+now - 60 * 86400000) && o.claimStart <= localDay.format(now);
+    })
     .map((o) => ({
+      ...(isCloudReset(o.platformId, o.tags, o.sourceId) ? { cloudReset: true } : {}),
       id: o.id,
       code: shortCode(o.id),
       status: o.reviewState !== 'approved' ? o.reviewState : o.withdrawnAt || liveStatus(o) === 'ended' ? 'ended' : 'live',
       url: o.evidence.url,
-      evidenceTier:o.reviewState==='approved'?o.evidence.tier:null,
+      evidenceTier: o.reviewState === 'approved' ? o.evidence.tier : null,
       terms: terms(o),
       quotes: quotes(o),
     }));
@@ -144,7 +151,7 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
   for (const r of rows.results) {
     const raw = JSON.parse(r.raw ?? '{}'),
       o: Display = JSON.parse(r.display ?? 'null') ?? raw.candidate ?? {};
-    if (o.tags?.includes('reset') || resetSources.has(r.source) || resetSources.has(o.sourceId ?? '')) skip.add(r.id);
+    if (isCloudReset(o.platformId, o.tags, o.sourceId) || isCloudReset(null, null, r.source)) skip.add(r.id);
     const q: string[] = raw.quotes?.map((x: { quote: string }) => x.quote) ?? [];
     const previous = result.get(r.id);
     if (previous) {
@@ -194,7 +201,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
       .filter(
         (l) =>
           !l.resolution?.identityTaskIds?.length &&
-          !resetSources.has(l.origin) &&
+          !isCloudReset(null, null, l.origin) &&
           !Object.values(AIHOT_RESET_PROFILES).some((p) => p.url === l.url),
       )
       .map((l) => ({
@@ -232,8 +239,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
       (o) =>
         !o.withdrawnAt &&
         liveStatus(o) !== 'ended' &&
-        !o.tags.includes('reset') &&
-        !resetSources.has(o.sourceId ?? '') &&
+        !isCloudReset(o.platformId, o.tags, o.sourceId) &&
         /^https?:\/\//i.test(o.evidence.url) &&
         !/(^|\.)(x\.com|twitter\.com|weixin\.qq\.com|wechat\.com)$/i.test(new URL(o.evidence.url).hostname),
     )

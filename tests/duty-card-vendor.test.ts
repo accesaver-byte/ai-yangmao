@@ -259,7 +259,7 @@ it.each([
 it.each([
   ['standing', ['reset', 'daily'], ['daily']],
   ['free', ['reset'], []],
-  ['perk', ['reset'], null],
+  ['perk', ['reset'], ['reset']],
 ] as const)('FreeMilk tags on %s follow the reset lane', async (type, tags, expected) => {
   await f.seed('freemilk', 'initial');
   const card = (await f.call('work?kind=card')).body.items[0];
@@ -270,13 +270,10 @@ it.each([
   const answer = dutyAnswer.parse(input.answer);
   expect(
     checkAnswer({ item: card, answer, entries: [], pages: [{ url, text: quote, official: true }], today: '2026-12-27' }),
-  ).toEqual(expected ? [] : ['reset']);
-  if (expected) expect(answer.fields?.tags).toEqual(expected);
-  const result = await submit(f, input);
-  if (expected) {
-    expect(result.state).toBe('waiting');
-    expect(JSON.parse(row('select tags from offers').tags)).toEqual(expected);
-  } else expect(result).toEqual({ state: 'refused', problems: ['reset'] });
+  ).toEqual([]);
+  expect(answer.fields?.tags).toEqual(expected);
+  expect((await submit(f, input)).state).toBe('waiting');
+  expect(JSON.parse(row('select tags from offers').tags)).toEqual(expected);
 });
 it('rejudges an assigned card with the actual issuer shortlist before closing as same', async () => {
   const target = await f.seed('target', 'live', { title: 'Kimi for Science' });

@@ -17,6 +17,11 @@ export const AIHOT_RESET_SOURCE=AIHOT_RESET_PROFILES.codex.source;
 export const AIHOT_RESET_URL=AIHOT_RESET_PROFILES.codex.url;
 export const AIHOT_RESET_ACTOR=AIHOT_RESET_PROFILES.codex.actor;
 const profiles=Object.values(AIHOT_RESET_PROFILES);
+/** Duty routing only. Never grants a source permission to auto-publish. */
+export function isCloudReset(platformId?:string|null,tags?:readonly string[]|null,sourceId?:string|null):boolean {
+ if(profiles.some(p=>p.source===sourceId))return true;
+ return !!tags?.includes('reset')&&(!platformId||profiles.some(p=>p.platformId===platformId));
+}
 /** The source row must match a profile exactly (id, kind and URL); a lookalike source never inherits the authorization. */
 export const aiHotResetProfileForSource=(source:{id:string;kind:string;url:string})=>source.kind==='aihot'?profiles.find(p=>p.source===source.id&&p.url===source.url)??null:null;
 export const aiHotResetProfileForVersion=(version:string)=>profiles.find(p=>p.extractionVersion===version)??null;

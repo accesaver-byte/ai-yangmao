@@ -51,6 +51,7 @@ export type Batch = {
   items: { item: DutyItem; pages: DutyPage[]; entries: DutyEntry[]; candidates?: Candidate[] }[];
   search: boolean;
   problems?: Record<string, string[]>;
+  previousAnswer?: DutyAnswer;
   today?: string;
   now?: string;
   reserveRetry?: () => boolean;
@@ -234,6 +235,7 @@ export function codexJudge(opts: Options = {}): Judge {
         candidates,
       })),
       problems: batch.problems,
+      previousAnswer: batch.previousAnswer,
     };
     for (let attempt = 0; ; attempt++) {
       const timeoutMs = Math.max(1, Math.min(opts.timeoutMs ?? 240000, batch.remainingMs?.() ?? Infinity));
