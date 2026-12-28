@@ -65,7 +65,7 @@ export async function reviewFastTrackFields(fields:Record<string,unknown>,contex
  let feedback='';
  for(let pass=0;pass<2&&Date.now()<options.deadlineAt;pass++){
   const user=JSON.stringify({platformId:context.platformId,url:context.url,source:semanticSource(context).slice(0,24000),draft:fields,previousErrors:feedback});
-  const reply=await completeTierPrompt(SEMANTIC_PROMPT,user,Math.min(options.deadlineAt,Date.now()+2*60_000),tier);
+  const reply=await completeTierPrompt(SEMANTIC_PROMPT,user,Math.min(options.deadlineAt,Date.now()+2*60_000),tier,pass===1);
   options.account(reply.tokens,reply.costCny);
   try {
    const parsed=parseModelJson(reply.text) as {facts?:unknown};

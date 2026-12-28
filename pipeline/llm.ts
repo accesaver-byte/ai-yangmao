@@ -168,7 +168,7 @@ function deepSeekMultiplier(startedAt: number) {
   return day >= 1 && day <= 5 && ((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18)) ? 2 : 1;
 }
 
-interface Provider { name: string; paid?: boolean; price?: ModelPrice; call: (sys: string, user: string, timeoutMs: number) => Promise<{ text: string; tokens: number; costCny?: number; usageKnown: boolean; finishReason?: string }> }
+interface Provider { name: string; paid?: boolean; price?: ModelPrice; call: (sys: string, user: string, timeoutMs: number, thinking?: boolean) => Promise<{ text: string; tokens: number; costCny?: number; usageKnown: boolean; finishReason?: string }> }
 
 function providers(): Provider[] {
   const list: Provider[] = [];
@@ -189,11 +189,11 @@ function providers(): Provider[] {
   const openaiLike = (name: string, url: string, key: string | undefined, model: string | undefined, price?: ModelPrice) => {
     if (key && model) list.push({
       name, paid: !!price, price,
-      call: async (sys, user, timeoutMs) => {
+      call: async (sys, user, timeoutMs, thinking = false) => {
         const startedAt = Date.now();
         const r = await fetch(url, {
           method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ model, ...(name === 'deepseek' ? { thinking: { type: 'disabled' } } : {}), temperature: 0.1, max_tokens: MODEL_OUTPUT_LIMIT, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }),
+          body: JSON.stringify({ model, ...(name === 'deepseek' ? { thinking: { type: thinking ? 'enabled' : 'disabled' } } : {}), temperature: 0.1, max_tokens: MODEL_OUTPUT_LIMIT, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }),
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!r.ok) throw Object.assign(new Error(`${name} ${r.status}: ${(await r.text()).slice(0, 200)}`), { httpStatus: r.status });
@@ -524,7 +524,7 @@ export async function valuationContext(platformIds:(string|null|undefined)[],dea
   const sources=await collectValuationSources(platformIds.filter((id):id is string=>!!id),{deadlineAt,cache:valuationSourceCache});
   return {sources,prompt:"\n\n受控估值因子目录（仅允许当前平台/明确同版本模型匹配，目录是价格参照不是活动事实）：\n"+getValuationCatalogPrompt(new Date().toISOString())+'\n本次可信采集的价格/汇率正文（只能支撑估值因子，不替代活动原文；各sources用它的真实url/id/date/excerpt，价格literal quote逐字来自此页）：\n'+valuationSourcesPrompt(sources)};
 }
-export async function completeTierPrompt(system: string, user: string, deadlineAt: number, tier: 'free' | 'paid'): Promise<{ text: string; tokens: number; costCny: number; provider: string }> {
+export async function completeTierPrompt(system: string, user: string, deadlineAt: number, tier: 'free' | 'paid', thinking = false): Promise<{ text: string; tokens: number; costCny: number; provider: string }> {
   const { modelBudget } = await import('./budget');
   let last: unknown = new DeferError(`no ${tier} model available`);
   for (const provider of providers().filter(p => !!p.paid === (tier === 'paid') && !unavailableProviders.has(p.name))) {
@@ -532,7 +532,7 @@ export async function completeTierPrompt(system: string, user: string, deadlineA
     const reservation = await modelBudget.reserve(provider.name, system, user, provider.price);
     try {
       await pace();
-      const result = await provider.call(system, user, Math.min(deadlineAt - Date.now(), 90000));
+      const result = await provider.call(system, user, Math.min(deadlineAt - Date.now(), 90000), thinking);
       // Unknown billing keeps the reservation occupied; never refund an ambiguous call.
       if (result.usageKnown) await modelBudget.settle(reservation, provider.name, result.tokens, result.costCny ?? 0);
       return { text: result.text, tokens: result.tokens, costCny: result.costCny ?? 0, provider: provider.name };

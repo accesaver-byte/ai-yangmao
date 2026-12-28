@@ -99,3 +99,17 @@ it('keeps a personal new-account first-activation trial with a campaign deadline
  const result=makeSemanticReview({...wrong,modalities:['text'],audience:'new'},{type:{value:'trial',quote:benefit},modalities:[{value:'text',quote:benefit}],audience:{value:'new',quote:benefit}},c,'review');
  expect(result.fields.type).toBe('trial');expect(result.review.modelFacts).toBeUndefined();expect(result.issues).toEqual([]);
 });
+
+it('suggests up to two verbatim new-user quotes in owner-first order without filling facts',async()=>{
+ const {semanticFactIssues}=await import('../src/shared/fast-track-semantics');
+ const facts={type:{value:'free' as const,quote:'Free'},modalities:[{value:'text' as const,quote:'Free'}],audience:{value:'new' as const,quote:''}};
+ const issue=(benefit:string,note:string,sourceText:string)=>semanticFactIssues(facts,{...context,benefit,note,sourceText}).find(i=>i.startsWith('audience:'));
+ const hint=issue('欢迎。新注册可领取。更多详情。','首次使用限一次！','Free for new users.');
+ expect(hint).toMatch(/新注册可领取。.*首次使用限一次！/);
+ expect(hint).not.toMatch(/欢迎|更多详情|Free/);
+ const long=issue('','','Free. '+'x'.repeat(240)+' new users only.');
+ expect(long).toContain('new users only.');
+ expect(long).not.toContain('x'.repeat(200));
+ expect(issue('欢迎','','Free for everyone.')).toBe('audience: new 必须引用新注册或首次使用原句');
+ expect(facts.audience.quote).toBe('');
+});

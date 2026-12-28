@@ -48,7 +48,7 @@ import { ScreeningStore } from './screening/store';
 import { trustedModelSql } from './screening/model-duplicate';
 import { screeningIngestRoutes, applyModelLead, trustedLeadModels } from './screening/routes';
 import { activeOnDate, isClaimable, liveStatus, missingEvidence } from '../shared/lifecycle';
-import { admin } from './admin';
+import { admin, monthlyModelCaps } from './admin';
 import { feishuAdmin, runScheduled } from './feishu';
 import { fastTrackReviewInput, advanceFastTrack, claimFastTrack, FastTrackError, fastTrackQueue, submitFastTrackResult } from './fast-track';
 
@@ -769,7 +769,7 @@ ingest.post('/model-budget/reserve', async c => {
   if (!body.success) return c.json({ error: '预算预留参数不正确' }, 400);
   const line = body.data.line ?? 'extraction';
   const tokenCap = Number(c.env.DAILY_TOKEN_CAP ?? 0);
-  const costCap = line === 'screening' ? Number(c.env.SCREENING_MONTHLY_CAP_CNY ?? 6) : Number(c.env.MONTHLY_COST_CAP_CNY ?? 7);
+  const costCap = monthlyModelCaps(c.env)[line];
   const freeDaily = Number(c.env.OPENROUTER_FREE_DAILY ?? 1000);
   const urgentReserve = Number(c.env.SCREENING_URGENT_RESERVE ?? 200);
   const backfillDaily = Number(c.env.SCREENING_BACKFILL_DAILY ?? 400);
@@ -819,7 +819,7 @@ ingest.post('/model-budget/:id/settle', async c => {
 ingest.get('/budget', async c => {
   const today = new Date().toISOString().slice(0, 10), month = today.slice(0, 7);
   const r = await c.env.DB.prepare(
-    "SELECT COALESCE(SUM(CASE WHEN substr(started_at,1,10)=?1 THEN tokens END),0) AS tokens_today, COALESCE(SUM(CASE WHEN substr(started_at,1,7)=?2 THEN cost_cny END),0) AS cost_month FROM runs",
+    "SELECT COALESCE(SUM(CASE WHEN substr(started_at,1,10)=?1 THEN tokens END),0) AS tokens_today, COALESCE(SUM(CASE WHEN substr(started_at,1,7)=?2 AND (json_extract(stats,'$.line') IS NULL OR json_extract(stats,'$.line')='extraction') THEN cost_cny END),0) AS cost_month FROM runs",
   ).bind(today, month).first<{ tokens_today: number; cost_month: number }>();
   return c.json({ tokensToday: r?.tokens_today ?? 0, costMonthCny: r?.cost_month ?? 0 });
 });

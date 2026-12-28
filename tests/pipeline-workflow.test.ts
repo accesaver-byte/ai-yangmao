@@ -613,3 +613,32 @@ it('keeps an admitted OpenRouter official P3 lead reviewing when successful link
   const model=h.writes.find(w=>w.url.includes('generativelanguage.googleapis.com'));
   expect(JSON.stringify(model?.body)).toContain(linkedText);
 });
+
+it('allows paid extraction after screening spends its full ¥6 budget',async()=>{
+  const {identityDb}=await import('./fixtures/identity/db');
+  const {default:worker}=await import('../src/worker/index');
+  const f=identityDb();
+  const env={DB:f.db,INGEST_TOKEN:'ingest-test-token-123',ADMIN_TOKEN:'admin-test-token-123456'};
+  const get=async(path:string,token:string,overrides={})=>{
+    const response=await worker.fetch(new Request('https://local.test/api/'+path,{headers:{Authorization:'Bearer '+token}}),{...env,...overrides} as never,{} as ExecutionContext);
+    expect(response.status).toBe(200);
+    return await response.json() as Record<string,number>;
+  };
+  const insert=f.sqlite.prepare("INSERT INTO runs(kind,started_at,ok,stats,tokens,cost_cny) VALUES ('model',?,1,?,10,?)");
+  for(const [line,cost] of [['screening',6],['extraction',6],[null,0.17]] as const)
+    insert.run(new Date().toISOString(),JSON.stringify({line}),cost);
+  const budget=await get('ingest/budget',env.INGEST_TOKEN);
+  expect(budget).toMatchObject({costMonthCny:6.17,tokensToday:30});
+  expect(await get('admin/health',env.ADMIN_TOKEN)).toMatchObject({costMonthCny:12.17,costMonthCapCny:13});
+  expect(await get('admin/health',env.ADMIN_TOKEN,{MONTHLY_COST_CAP_CNY:'9',SCREENING_MONTHLY_CAP_CNY:'3.5'})).toMatchObject({costMonthCapCny:12.5});
+  f.sqlite.close();
+  vi.useFakeTimers();
+  vi.stubEnv('MONTHLY_COST_CAP_CNY','7');
+  vi.stubEnv('DEEPSEEK_API_KEY','test-key');
+  const h=harness({leads:[{...lead,createdAt:new Date(Date.now()-3*3600_000).toISOString()}],geminiStatus:429,costMonthCny:budget.costMonthCny});
+  const {runPipeline}=await import('../pipeline/run');
+  const run=runPipeline();
+  await vi.runAllTimersAsync();
+  await run;
+  expect(h.reads.filter(url=>url.includes('api.deepseek.com'))).toHaveLength(1);
+});

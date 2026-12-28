@@ -55,13 +55,29 @@ export function semanticFieldIssues(fields:ListingFields,c:SemanticContext):stri
  if(Array.isArray(fields.requirements)&&networkEdition({platformId:c.platformId,title:String(fields.title??''),requirements:fields.requirements as string[],evidence:{url:c.url}})==='international'&&(!fields.requirements.includes('net')||fields.requirements.includes('none')))issues.push('requirements: 国际产品必须保留 net，不能有 none');
  return issues;
 }
+function newUserQuoteHints(c:SemanticContext):string{
+ const hints=new Set<string>();
+ for(const text of [c.benefit,c.note??'',c.sourceText]){
+  for(const part of text.split(/(?<=[。！？!?])|(?<=\.)\s+|[\r\n]+/)){
+   const sentence=part.trim(),match=newOnly.exec(sentence);
+   if(!match)continue;
+   // Keep the matched words inside a contiguous excerpt even on long, unpunctuated pages.
+   const start=Math.max(0,Math.min(match.index-80,sentence.length-200));
+   const excerpt=sentence.slice(start,start+200);
+   if(newOnly.test(excerpt))hints.add(excerpt);
+   if(hints.size===2)break;
+  }
+  if(hints.size===2)break;
+ }
+ return hints.size?'，可核对原文：'+[...hints].map(q=>'「'+q+'」').join('、'):'';
+}
 export function semanticFactIssues(facts:SemanticFacts,c:SemanticContext):string[]{
  const source=normal(semanticSource(c)),issues:string[]=[];
  for(const [field,q] of [['type',facts.type.quote],...facts.modalities.map(m=>['modalities',m.quote]),['audience',facts.audience.quote]]){
   if(q&&!source.includes(normal(q)))issues.push(`${field}: 核对摘录不在本次管理员描述或来源正文中`);
  }
  if(facts.audience.value==='old'&&!oldOnly.test(facts.audience.quote))issues.push('audience: old 必须引用明确只面向原有账号/活动前订阅的原句');
- if(facts.audience.value==='new'&&!newOnly.test(facts.audience.quote))issues.push('audience: new 必须引用新注册或首次使用原句');
+ if(facts.audience.value==='new'&&!newOnly.test(facts.audience.quote))issues.push('audience: new 必须引用新注册或首次使用原句'+newUserQuoteHints(c));
  for(const m of facts.modalities)if(generation[m.value]&&(!generation[m.value].test(m.quote)||deniedGeneration.test(m.quote)))issues.push(`modalities: ${m.value} 的摘录没有证明实际生成或转写输出`);
  return issues;
 }

@@ -46,6 +46,10 @@ import type { Env } from './index';
 import { reconcileFastTrackJob, advanceFastTrack, completeFastTrack, createFastTrack, FastTrackError, fastTrackHeld, listFastTrack, retryFastTrack } from './fast-track';
 
 type OfferRow = typeof s.offers.$inferSelect;
+export function monthlyModelCaps(env: Env) {
+  return { extraction: Number(env.MONTHLY_COST_CAP_CNY ?? 7), screening: Number(env.SCREENING_MONTHLY_CAP_CNY ?? 6) };
+}
+
 const db = (env: Env) => drizzle(env.DB, { schema: s });
 const membershipCatalogGuard=(r?:MembershipRequirement|null)=>r?sql`EXISTS(SELECT 1 FROM membership_catalog WHERE id=1 AND revision=${r.catalogRevision})`:undefined;
 
@@ -1061,6 +1065,7 @@ async function healthReport(env:Env,now:Date,brief=false) {
   const failing = allSources.filter(source => source.enabled && sourceUnhealthy(source,+now)).map(source => ({ ...source, reason: sourceHealthReason(source,+now) }));
   const hours = lastOk?.finishedAt ? (now.getTime() - Date.parse(lastOk.finishedAt)) / 3600_000 : null;
   const today = now.toISOString().slice(0, 10);
+  const caps = monthlyModelCaps(env);
   const b = brief?null:await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN substr(started_at,1,10)=?1 THEN tokens END),0) AS t, COALESCE(SUM(CASE WHEN substr(started_at,1,7)=?2 THEN cost_cny END),0) AS c FROM runs WHERE started_at>=?2").bind(today, today.slice(0, 7)).first<{ t: number; c: number }>();
   const uncertainDeliveries = await d.select({ id: s.deliveries.id, kind: s.deliveries.kind, channel: s.deliveries.channel, status: s.deliveries.status, createdAt: s.deliveries.createdAt, error: s.deliveries.error })
     .from(s.deliveries).where(inArray(s.deliveries.status, ['unknown', 'pending']));
@@ -1103,7 +1108,7 @@ async function healthReport(env:Env,now:Date,brief=false) {
     delivery:uncertain.length?'需人工核对推送：'+uncertain.slice(0,5).map(x=>x.id).join('、'):'',
   };
   const healthSummary=Object.values(legacy).filter(Boolean).join('；');
-  return { healthSummary, officialReviewCounts, leadWorkflow, tokensToday: b?.t ?? 0, tokenCap: Number(env.DAILY_TOKEN_CAP ?? 0), costMonthCny: b?.c ?? 0, coverageDegraded: !!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length > 0), lastCollectAttempt: lastAttempt ? {startedAt:lastAttempt.startedAt,ok:lastAttempt.ok,stats:lastAttempt.stats}:null, sources: allSources, lastSuccessfulCollect: lastOk?.finishedAt ?? null,
+  return { healthSummary, officialReviewCounts, leadWorkflow, tokensToday: b?.t ?? 0, tokenCap: Number(env.DAILY_TOKEN_CAP ?? 0), costMonthCny: b?.c ?? 0, costMonthCapCny: caps.extraction + caps.screening, coverageDegraded: !!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length > 0), lastCollectAttempt: lastAttempt ? {startedAt:lastAttempt.startedAt,ok:lastAttempt.ok,stats:lastAttempt.stats}:null, sources: allSources, lastSuccessfulCollect: lastOk?.finishedAt ?? null,
     hoursSince: hours, collectStale: hours === null || hours > 8, failingSources: failing, uncertainDeliveries, needsVerification, dispatchFailures, d1Usage: brief?undefined:await d1Usage(env) };
 }
 admin.get('/health', async c => {

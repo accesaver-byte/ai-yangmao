@@ -179,3 +179,21 @@ it('validates against the full catalog even when the prompt omits a product',asy
  expect(h.result().fields.membershipRequirement).toEqual(member);
  expect(h.called('api.deepseek.com')).toHaveLength(0);
 });
+
+it.each(['paid','free'] as const)('enables thinking only on a failed DeepSeek review retry (%s)',async tier=>{
+ const h=harness({reviewBadQuotes:true});
+ const {reviewFastTrackFields}=await import('../pipeline/fast-track');
+ await expect(reviewFastTrackFields(offer,{...job,sourceText:job.benefit},options(),tier)).rejects.toThrow('字段语义核对未通过');
+ const requests=h.called(tier==='paid'?'api.deepseek.com':'generativelanguage').map(([,init])=>JSON.parse(String(init?.body)));
+ expect(requests).toHaveLength(2);
+ if(tier==='paid')expect(requests.map(body=>body.thinking.type)).toEqual(['disabled','enabled']);
+ else for(const body of requests)expect(body).not.toHaveProperty('thinking');
+});
+it('stops after a successful first DeepSeek review with thinking disabled',async()=>{
+ const h=harness();
+ const {reviewFastTrackFields}=await import('../pipeline/fast-track');
+ await reviewFastTrackFields(offer,{...job,sourceText:'Odyssey-3 is available as a public research preview.'},options(),'paid');
+ const requests=h.called('api.deepseek.com');
+ expect(requests).toHaveLength(1);
+ expect(JSON.parse(String(requests[0][1]?.body)).thinking.type).toBe('disabled');
+});
