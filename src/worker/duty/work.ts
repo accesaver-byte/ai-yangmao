@@ -85,6 +85,7 @@ export async function vendor(db: D1Database, id: string) {
   };
 }
 export type Work = {
+  evidenceUrl?: string;
   money?: Money;
   membership?: unknown;
   item: DutyItem;
@@ -137,6 +138,7 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
       offerId: r.offer,
       entityId: r.entity,
       item: {
+        ...(r.kind === 'initial' && r.offer ? { ownDraftId: r.offer } : {}),
         ref: 'card:' + r.id,
         kind: 'card',
         revision: String(r.revision),
@@ -190,12 +192,14 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
         },
       }));
   }
+  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }),
+    today = day.format(new Date());
   const passages = new Map(
     (
       await db
         .prepare('select * from offer_passages where ? is null or offer_id=?')
         .bind(id ?? null, id ?? null)
-        .all<{ offer_id: string; url: string; snippets_json: string }>()
+        .all<{ offer_id: string; url: string; snippets_json: string; fails: number; checked_at: string }>()
     ).results.map((p) => [p.offer_id, p]),
   );
   const rows = await d
@@ -214,8 +218,10 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
     )
     .map((o) => {
       const p = passages.get(o.id);
+
       return {
         offerId: o.id,
+        evidenceUrl: o.evidence.url,
         item: {
           ref: 'offer:' + o.id,
           kind,
@@ -224,10 +230,11 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
           title: o.title,
           text: o.valueText,
           terms: terms(o),
-          sourceUrl: o.evidence.url,
+          sourceUrl: p?.url ?? o.evidence.url,
+          previouslyUnreadable: !!p && p.fails > 0 && day.format(new Date(p.checked_at)) < today,
           quotes: quotes(o),
           deadline: o.claimEnd,
-          snippets: p?.url === o.evidence.url ? JSON.parse(p.snippets_json) : null,
+          snippets: p ? JSON.parse(p.snippets_json) : null,
         },
       };
     });
@@ -237,7 +244,8 @@ export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string)
     .prepare(
       `with exclusions as (
         select ref,revision,state,created_at,1 attempts from duty_decisions d
-        where ((state='undone' and ref not like 'offer:%') or state='parked' or
+        where not (state='parked' and ref like 'offer:%' and json_extract(detail_json,'$.source.evidenceUrl') is not null and not exists(select 1 from offers o where o.id=substr(d.ref,7) and json_extract(o.evidence,'$.url')=json_extract(d.detail_json,'$.source.evidenceUrl')))
+        and ((state='undone' and ref not like 'offer:%') or state='parked' or
          (state in ('waiting','asked') and (task_id is null or exists(select 1 from review_tasks t where t.id=d.task_id and t.state in ('open','manual','checking')))))
          and not (coalesce(json_extract(detail_json,'$.step'),'')='close' or json_extract(detail_json,'$.problems[0]') is 'source_changed')
         union all
@@ -266,16 +274,32 @@ export async function pages(
   checks: { offerId: string; url: string; state: 'same' | 'unreadable'; snippets?: string[] }[],
 ) {
   const watched = await load(db, 'offer');
-  const valid = checks.filter((c) => watched.some((w) => w.offerId === c.offerId && w.item.sourceUrl === c.url));
+  const valid = checks.flatMap((c) => {
+    const w = watched.find((w) => w.offerId === c.offerId && w.item.sourceUrl === c.url);
+    return w ? [{ ...c, evidenceUrl: w.evidenceUrl }] : [];
+  });
   if (!valid.length) return;
   await db
     .prepare(
       `insert into offer_passages(offer_id,url,snippets_json,checked_at,fails)
- select json_extract(value,'$.offerId'),json_extract(value,'$.url'),coalesce(json_extract(value,'$.snippets'),'[]'),?,json_extract(value,'$.state')='unreadable' from json_each(?) where true
+ select json_extract(value,'$.offerId'),json_extract(value,'$.url'),coalesce(json_extract(value,'$.snippets'),'[]'),?,json_extract(value,'$.state')='unreadable' from json_each(?) where exists(select 1 from offers o where o.id=json_extract(value,'$.offerId') and json_extract(o.evidence,'$.url')=json_extract(value,'$.evidenceUrl'))
  on conflict(offer_id) do update set url=excluded.url,checked_at=excluded.checked_at,
  snippets_json=case when excluded.snippets_json='[]' and url=excluded.url then snippets_json else excluded.snippets_json end,
  fails=case when excluded.fails=0 then 0 when url<>excluded.url then 1 else fails+(date(checked_at)<>date(excluded.checked_at)) end`,
     )
     .bind(new Date().toISOString(), JSON.stringify(valid))
     .run();
+}
+
+// Only the decision path may move a watch, after proof and both official addresses have been verified.
+export async function rememberPassages(db: D1Database, w: Work, url: string, snippets: string[]) {
+  const result = await db
+    .prepare(
+      `insert into offer_passages(offer_id,url,snippets_json,checked_at,fails)
+ select id,?,?,?,0 from offers where id=? and updated_at=? and json_extract(evidence,'$.url')=? and review_state='approved' and withdrawn_at is null
+ on conflict(offer_id) do update set url=excluded.url,snippets_json=excluded.snippets_json,checked_at=excluded.checked_at,fails=0`,
+    )
+    .bind(url, JSON.stringify(snippets), new Date().toISOString(), w.offerId!, w.item.revision, w.evidenceUrl!)
+    .run();
+  return result.meta.changes > 0;
 }

@@ -363,3 +363,100 @@ it('keeps parked offers watched and asks again only when a verified passage chan
     f.sqlite.close();
   }
 });
+it.each(['same', 'park'] as const)(
+  'follows verified moved %s pages until the owner changes evidence',
+  async (verdict) => {
+    const f = fixture();
+    try {
+      const { api } = localRoutes(f);
+      const old = await f.seed('moved', 'live');
+      const moved = 'https://vendor.example/new-help',
+        original = 'https://vendor.example/rewards',
+        replacement = 'https://vendor.example/owner-help';
+      const calls: string[] = [],
+        reads: string[] = [];
+      const passage = 'Campaign signup-2026 grants 10 USD.';
+      async function run() {
+        const read = pageReader(async (url) => {
+          reads.push(url);
+          return {
+            text: (url === moved ? passage : 'Unrelated changelog') + ' New documentation.'.repeat(15),
+            originalUrl: url,
+            finalUrl: url,
+            fetchedUrl: url,
+            via: 'direct',
+            sourceVerified: true,
+          };
+        });
+        const judge: Judge = async (batch) =>
+          batch.items.map(({ item }) => {
+            expect(batch.search).toBe(true);
+            calls.push(item.ref);
+            return {
+              ...parked(item.ref),
+              verdict,
+              entryId: old.canonicalOfferId!,
+              officialUrl: moved,
+              snippets: [passage],
+            };
+          });
+        const r = await runDuty(
+          { api, judge, read, now: Date.now, log: () => {} },
+          { minutes: 75, maxCalls: 5, backfill: 5 },
+        );
+        expect(r.ok).toBe(true);
+        expect(r.stats.refused).toBe(0);
+      }
+      await run();
+      expect(reads).toEqual([original, moved]);
+      expect(f.sqlite.prepare('select url,snippets_json from offer_passages').get()).toEqual({
+        url: moved,
+        snippets_json: JSON.stringify([passage]),
+      });
+      expect(f.sqlite.prepare("select json_extract(evidence,'$.url') url from offers").get()).toEqual({
+        url: original,
+      });
+      await run();
+      expect(reads.at(-1)).toBe(moved);
+      expect(calls).toHaveLength(1);
+      f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?)").run(replacement);
+      expect(f.sqlite.prepare('select count(*) n from offer_passages').get()).toEqual({ n: 0 });
+      const list = await api<{ items: any[] }>('/work?kind=offer');
+      expect(list.items[0]).toMatchObject({ sourceUrl: replacement, snippets: null });
+    } finally {
+      vi.unstubAllGlobals();
+      f.sqlite.close();
+    }
+  },
+);
+it('tries search on a second unreadable day, never on the first day', async () => {
+  const f = fixture();
+  try {
+    const { api } = localRoutes(f);
+    await f.seed('broken', 'live');
+    const calls: boolean[] = [];
+    const run = () =>
+      runDuty(
+        {
+          api,
+          read: async (url) => ({ url, error: 'failed' }),
+          judge: async (batch) => {
+            calls.push(batch.search);
+            return batch.items.map((x) => parked(x.item.ref));
+          },
+          now: Date.now,
+          log: () => {},
+        },
+        { minutes: 75, maxCalls: 5, backfill: 1 },
+      );
+    await run();
+    await run();
+    expect(calls).toEqual([]);
+    f.sqlite.exec("update offer_passages set checked_at='2020-01-01T00:00:00Z'");
+    await run();
+    expect(calls).toEqual([true]);
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});

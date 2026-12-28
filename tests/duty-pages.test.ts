@@ -51,3 +51,18 @@ it('does not mistake navigation on long pages for a wall',async()=>{
   expect(pageState(p,['old passage'],[])).toBe('changed');
  }
 });
+it('rejects short Markdown error pages including the 669-character Google response',async()=>{
+ const url='https://ai.google.dev/gemini-api/docs/pricing';
+ for(const message of ['Network error, try again.\n## Page Not Found','## Page Not Found','- Unable to load','* network error','页面不存在','找不到页面']){
+ const p=await pageReader(async()=>({...page(url),text:(message+'\n').padEnd(669,'x')}))(url);
+ expect(pageState(p,['old passage'],[])).toBe('unreadable');
+ }
+});
+it.each(['feishu.cn','larksuite.com'])('separates hosted help from tenant documents on %s',async host=>{
+ const {officialTier}=await import('../src/shared/official-review');
+ const platform={id:'vendor',name:'Vendor',site:null,xHandles:[],staffHandles:[]};
+ const sources=[{url:'https://www.'+host+'/hc/',tier:'docs'}];
+ expect(officialTier('https://abc.'+host+'/docx/x',platform,sources)).toBeNull();
+ expect(officialTier('https://abc.'+host+'/hc/help',platform,sources)).toBeNull();
+ expect(officialTier('https://www.'+host+'/hc/help',platform,sources)).toBe('docs');
+});

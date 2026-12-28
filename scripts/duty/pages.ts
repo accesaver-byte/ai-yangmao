@@ -42,7 +42,7 @@ export function pageReader(fetchPage:FetchPage,{perHost=1,total=8}={}){
  };
 }
 
-const wall=/^(?:title:\s*)?(?:40[134]|429|50[0-4]|forbidden|access denied|page not found|just a moment|bad gateway|service unavailable|internal server error|sign in$|log in$)|(?:sign|log) in (?:to (?:continue|view|access)|required)|login required|captcha|verify (?:that )?you are human|checking your browser|请先登录|登录后(?:才能|查看)|安全验证|环境异常|访问被拒绝/im;
+const wall=/^(?:[ \t]*(?:#{1,6}|[-*+>]|\d+[.)])[ \t]+)*[ \t]*(?:title:\s*)?(?:40[134]|429|50[0-4]|forbidden|access denied|page not found|just a moment|bad gateway|service unavailable|internal server error|network error|unable to load|页面不存在|找不到页面|sign in$|log in$)|(?:sign|log) in (?:to (?:continue|view|access)|required)|login required|captcha|verify (?:that )?you are human|checking your browser|请先登录|登录后(?:才能|查看)|安全验证|环境异常|访问被拒绝/im;
 export function pageState(page:ReadPage,snippets:string[]|null,_quotes:string[]){
  if('error' in page||page.text.trim().length<200||(page.text.length<3000&&wall.test(page.text)))return 'unreadable';
  if(!snippets?.length)return 'no_baseline';

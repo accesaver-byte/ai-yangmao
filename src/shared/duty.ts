@@ -22,6 +22,8 @@ export type DutyTerms = {
   tags: string[];
 };
 export type DutyItem = {
+  ownDraftId?: string;
+  previouslyUnreadable?: boolean;
   ref: string;
   kind: 'card' | 'lead' | 'offer';
   revision: string;
@@ -163,6 +165,7 @@ function rank(item: DutyItem, e: DutyEntry) {
 }
 export function shortlist(item: DutyItem, entries: DutyEntry[], n = 5): DutyEntry[] {
   return entries
+    .filter((e) => e.id !== item.ownDraftId)
     .map((e) => ({ e, r: rank(item, e) }))
     .sort((a, b) => b.r - a.r)
     .slice(0, n)
@@ -388,6 +391,7 @@ export function checkAnswer({
   entries,
   pages,
   site,
+  today,
 }: {
   item: DutyItem;
   answer: DutyAnswer;
@@ -397,8 +401,11 @@ export function checkAnswer({
   site?: string | null;
 }): string[] {
   if (a.verdict === 'park') return [];
+  entries = entries.filter((e) => e.id !== item.ownDraftId);
+  const ending = a.verdict === 'ended';
+  const duplicate = a.verdict === 'reject' && a.rejectCategory === 'duplicate';
   const errors: string[] = [],
-    entry = entries.find((e) => e.id === a.entryId && e.status !== 'rejected'),
+    entry = entries.find((e) => e.id === a.entryId && (duplicate || e.status !== 'rejected')),
     fresh = a.verdict === 'new',
     edit = ['update', 'ended'].includes(a.verdict);
   const official = pages.filter((p) => p.official && page(p.url) && page(p.url) === page(a.officialUrl)),
@@ -410,20 +417,22 @@ export function checkAnswer({
     );
   if (edit || fresh || item.kind === 'offer') {
     for (const snippet of a.snippets) if (official.some((p) => pageContains(p.text, snippet))) quotes.push(snippet);
-    if (!quotes.length) errors.push('snippets_missing');
+    if (!quotes.length && !ending) errors.push('snippets_missing');
   }
   for (const k of ASPECTS) {
     const { quote, now, state } = a.aspects[k];
-    if (edit && state === 'changed' && (!quote?.trim() || !now?.trim())) errors.push('quote_missing:' + k);
+    const required = edit && state === 'changed' && !(ending && (k === 'deadline' || k === 'available'));
+    if (required && (!quote?.trim() || !now?.trim())) errors.push('quote_missing:' + k);
     if (quote) {
       if (!(edit || fresh || item.kind === 'offer' ? official : pages).some((p) => pageContains(p.text, quote))) {
         a.aspects = { ...a.aspects, [k]: { ...a.aspects[k], quote: null } };
-        if (edit && state === 'changed') errors.push('quote_not_on_page:' + k);
+        if (required) errors.push('quote_not_on_page:' + k);
       } else quotes.push(quote);
     }
   }
-  if ((edit || a.verdict === 'same') && (!entry || (edit && entry.status === 'pending'))) errors.push('entry_unknown');
-  if (a.verdict === 'same') {
+  if ((edit || duplicate || a.verdict === 'same') && (!entry || (edit && entry.status === 'pending')))
+    errors.push('entry_unknown');
+  if (a.verdict === 'same' || duplicate) {
     if (changed.length) errors.push('aspect_changed');
     if (entry) {
       const facts = newFacts(item, entry);
@@ -431,8 +440,30 @@ export function checkAnswer({
       for (const fact of facts) if (!a.explained.some((x) => x.fact === fact)) errors.push('new_facts:' + fact);
     }
   }
-  if (a.verdict === 'reject' && (!a.rejectCategory || ['duplicate', 'unverifiable'].includes(a.rejectCategory)))
-    errors.push('category_missing');
+  if (a.verdict === 'reject' && (!a.rejectCategory || a.rejectCategory === 'unverifiable')) errors.push('category_missing');
+  if (ending) {
+    const endQuote = a.aspects.available.quote;
+    if (!changed.includes('available') || !endQuote?.trim()) errors.push('ended_without_proof');
+    else {
+      if (!quotes.some((q) => a.snippets.includes(q))) a.snippets = [endQuote];
+      const date = a.fields?.claimEnd;
+      const proof = [endQuote, a.aspects.deadline.quote].join('\n');
+      const verified = date && z.iso.date().safeParse(date).success && dateSupported(date, proof, benefitFacts(proof, []).dates);
+      a.fields = {
+        ...(a.fields ?? fields.parse({ ...optionalListingFields, title: null, type: null, valueText: null })),
+        claimEnd: verified ? date : today,
+        endKind: 'date',
+      };
+      if (!verified) {
+        a.reason =
+          a.reason.replace(/官方没写结束日期，按核对日 \d{4}-\d\d-\d\d 记录。/g, '').trim() +
+          ' 官方没写结束日期，按核对日 ' +
+          today +
+          ' 记录。';
+        a.aspects = { ...a.aspects, deadline: { state: 'not_mentioned', now: null, quote: null } };
+      }
+    }
+  }
   if (edit) {
     if (a.fields) {
       a.fields = { ...a.fields };
@@ -444,8 +475,7 @@ export function checkAnswer({
   const f = a.fields;
   if (a.verdict === 'update' && (!changed.length || (!Object.values(f ?? {}).some((v) => v != null) && !a.membership)))
     errors.push('nothing_changed');
-  if (a.verdict === 'ended' && (!changed.includes('available') || !f?.claimEnd || f.endKind !== 'date'))
-    errors.push('ended_without_proof');
+
   if (fresh) {
     for (const k of ['title', 'valueText', 'type'] as const)
       if (!f?.[k]?.trim() || (k === 'type' && !OFFER_TYPES.some((t) => t === f.type))) errors.push('incomplete:' + k);
@@ -515,6 +545,7 @@ export function checkAnswer({
     const dates = deadlineProof === proof ? known.dates : benefitFacts(deadlineProof, models).dates;
     for (const k of ['claimStart', 'claimEnd'] as const) {
       const value = f[k];
+      if (ending && k === 'claimEnd') continue;
       if (value && value !== old?.[k] && (!/^\d{4}-\d\d-\d\d$/.test(value) || !dateSupported(value, deadlineProof, dates))) {
         if (fresh) {
           f[k] = null;

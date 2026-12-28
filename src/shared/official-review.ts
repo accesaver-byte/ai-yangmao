@@ -52,7 +52,7 @@ export function officialReviewDue(review: OfficialReview | null, now: number, ve
   if (review.inputVersion !== version) return true;
   return !!review.nextAttemptAt && Date.parse(review.nextAttemptAt) <= now;
 }
-const hosted = new Set(['github.com','gitee.com','huggingface.co','medium.com','substack.com','mp.weixin.qq.com']);
+const hosted = new Set(['feishu.cn','larksuite.com','github.com','gitee.com','huggingface.co','medium.com','substack.com','mp.weixin.qq.com']);
 /** The __biz account ID of a WeChat article URL, or null for short links and other hosts. */
 export function wechatBiz(value: string | null | undefined): string | null {
   try { const url = new URL(value ?? ''); return url.hostname.toLowerCase() === 'mp.weixin.qq.com' ? url.searchParams.get('__biz') || null : null; } catch { return null; }
@@ -77,6 +77,7 @@ export function officialTier(value: string, platform: OfficialPlatform, sources:
     let base:URL;try{base=new URL(entry.url);}catch{continue;}
     const baseHost=base.hostname.toLowerCase().replace(/^www\./,'');
     if(host!==baseHost && !host.endsWith('.'+baseHost))continue;
+    if((baseHost==='feishu.cn'||baseHost==='larksuite.com')&&host!==baseHost)continue;
     if(hosted.has(baseHost)) {
       if(baseHost==='mp.weixin.qq.com') { if(url.href!==base.href)continue; }
       else {

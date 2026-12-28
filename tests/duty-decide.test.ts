@@ -343,3 +343,150 @@ it('keeps the no-baseline park cooldown', async () => {
   expect(await submit(f, r)).toMatchObject({ state: 'parked' });
   expect((await f.call('work?kind=offer')).body.items).toEqual([]);
 });
+it('normalizes Doubao check-in standing without a deadline', async () => {
+  const r = await listing(f);
+  Object.assign(r.answer.fields, { title: '豆包签到', type: 'standing', endKind: 'unknown' });
+  expect(await submit(f, r)).toEqual({ state: 'waiting', problems: [] });
+  expect(row('select type,end_kind from offers')).toEqual({ type: 'standing', end_kind: 'standing' });
+});
+it.each(['apply', 'standing'])('normalizes a %s proposal through owner approval', async (type) => {
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const tz = 'Pacific/Kiritimati';
+  const old = await f.seed('live', 'live', { type, endKind: 'standing', sourceTz: tz });
+  const ending = type === 'apply',
+    text = ending
+      ? "Our current cohort is now full, and we're not accepting new applications right now"
+      : 'New deadline is January 15, 2030.';
+  const r = await request(f, 'offer', {
+    verdict: ending ? 'ended' : 'update',
+    entryId: old.canonicalOfferId,
+    snippets: ending ? [] : [text],
+  });
+  r.pages[0].sourceText = text;
+  r.pages[0].sourceFetch.contentHash = await sha256(text);
+  r.answer.aspects[ending ? 'available' : 'deadline'] = { state: 'changed', now: ending ? null : '2030-01-15', quote: text };
+  if (!ending)
+    r.answer.fields = Object.fromEntries(
+      Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [
+        k,
+        k === 'claimEnd' ? '2030-01-15' : k === 'endKind' ? 'date' : null,
+      ]),
+    );
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  const d = row('select * from duty_decisions') as any;
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: tz });
+  if (ending) expect(JSON.parse(d.detail_json).answer.reason).toContain('官方没写结束日期，按核对日 ' + today + ' 记录。');
+  await f.service.decideTask(d.task_id, {
+    requestId: 'approve-terms',
+    actor: 'owner',
+    role: 'admin',
+    expectedRevision: d.task_revision,
+    action: 'approve',
+  });
+  expect(row('select type,claim_end,end_kind from offers')).toEqual({
+    type: 'free',
+    claim_end: ending ? today : '2030-01-15',
+    end_kind: 'date',
+  });
+});
+it.each(['card', 'lead'])('PPIO closes %s as duplicate of rejected offer with no new facts', async (kind) => {
+  const old = await f.seed('old', 'rejected', { title: 'PPIO 免费额度' });
+  if (kind === 'card') await f.seed('ppio', 'identity');
+  else f.sqlite.exec(`update leads set title='Vendor PPIO 免费额度',resolution='{"status":"manual"}' where id=1`);
+  const input = await request(f, kind, { verdict: 'reject', entryId: old.canonicalOfferId, rejectCategory: 'duplicate' });
+  expect(await submit(f, input)).toMatchObject({ state: 'done' });
+  expect(row("select reason_code,reason_text from review_decisions where actor='policy:duty-v1'")).toMatchObject({
+    reason_code: 'duplicate',
+    reason_text: expect.stringContaining('PPIO 免费额度'),
+  });
+  if (kind === 'lead')
+    expect(row('select status,offer_id from leads where id=1')).toEqual({ status: 'rejected', offer_id: null });
+});
+it('does not allow a duplicate refusal with missing targets or new amounts', async () => {
+  const old = await f.seed('old', 'rejected');
+  await f.seed('extra', 'identity', { valueText: '注册领取 400 credits' });
+  const r = await request(f, 'card', { verdict: 'reject', entryId: null, rejectCategory: 'duplicate' });
+  expect((await submit(f, r)).problems).toContain('entry_unknown');
+  r.answer.entryId = old.canonicalOfferId;
+  expect((await submit(f, r)).problems).toContain('new_facts:400');
+  expect(row('select count(*) n from duty_decisions')).toEqual({ n: 0 });
+});
+it('returns one actionable issue for each invalid field', async () => {
+  const r = await listing(f);
+  r.answer.fields.valueText = '额'.repeat(201);
+  r.answer.fields.title = '长'.repeat(121);
+  expect((await submit(f, r)).problems).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/^invalid_fields:valueText Too big:.*200/),
+      expect.stringMatching(/^invalid_fields:title Too big:.*120/),
+    ]),
+  );
+});
+it('puts the unlisted plan first in steps when the description is already full', async () => {
+  const membershipRequirement = {
+    schemaVersion: 'membership-v1',
+    status: 'needs_review',
+    catalogRevision: 0,
+    anyOf: [],
+    legacyText: ['Premium'],
+    evidenceUrls: [],
+  };
+  await f.seed('long', 'initial', { membershipRequirement, requirements: ['member:Premium'] });
+  const r = await request(f, 'card', {
+    verdict: 'new',
+    fields: { title: '会员福利', type: 'perk', valueText: '额'.repeat(200) },
+  });
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  expect(JSON.parse(String(row('select steps from offers')?.steps))[0]).toContain('Premium');
+});
+it('clears an apply_max valuation incompatible with a limited entry on expiry', async () => {
+  const old = await f.seed('cohort', 'live', { type: 'apply', endKind: 'standing' });
+  const valuation = {
+    version: 'v1',
+    status: 'priced',
+    method: 'face_value',
+    period: 'apply_max',
+    usdEstimate: null,
+    usdMax: 1000,
+    fullValue: null,
+    formula: '最高可申请 $1,000',
+    inputs: {},
+    sources: [{ url, checkedAt: '2026-12-01', excerpt: 'Up to $1,000', priceBasis: '申请上限' }],
+    assumptions: [],
+    reviewedAt: '2026-12-01',
+  };
+  const { offerIn } = await import('../src/shared/ingest');
+  const display = JSON.parse(
+    String(row("select display_candidate_json from benefit_versions where state='approved'")?.display_candidate_json),
+  );
+  const priced = offerIn.parse({ ...display, usdMax: 1000, valuation });
+  f.sqlite.prepare("update benefit_versions set display_candidate_json=? where state='approved'").run(JSON.stringify(priced));
+  f.sqlite.prepare('update offers set usd_max=1000,valuation=?').run(JSON.stringify(valuation));
+  const r = await request(f, 'offer', { verdict: 'ended', entryId: old.canonicalOfferId });
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const ended = '开发者 7 天免费窗口已结束';
+  r.pages[0].sourceText = ended;
+  r.pages[0].sourceFetch.contentHash = await sha256(ended);
+  r.answer.aspects.available = { state: 'changed', now: '不再接受申请', quote: ended };
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  const proposal = JSON.parse(String(row('select candidate from offer_proposals')?.candidate));
+  expect(proposal).toMatchObject({ type: 'free', endKind: 'date', valuation: null, usdMax: null, usdEstimate: null });
+  const d = row('select * from duty_decisions') as any;
+  await f.service.decideTask(d.task_id, {
+    requestId: 'approve-cohort',
+    expectedRevision: d.task_revision,
+    action: 'approve',
+    actor: 'owner',
+    role: 'admin',
+  });
+  expect(row('select type,usd_max,usd_estimate,valuation from offers')).toEqual({
+    type: 'free',
+    usd_max: null,
+    usd_estimate: null,
+    valuation: null,
+  });
+});
+it('returns the own pending id alongside an initial card', async () => {
+  const own = await f.seed('draft', 'initial');
+  expect((await f.call('work?kind=card')).body.items[0].ownDraftId).toBe(own.canonicalOfferId);
+});

@@ -129,3 +129,18 @@ it('uses diagnostic error events only when execution actually fails', async () =
     fake(undefined, '{"type":"item.completed","item":{"type":"agent_message","text":"usage limit"}}').judge(batch),
   ).resolves.toHaveLength(1);
 });
+it('does not include the card draft identifier or repeated draft in the model input', async () => {
+  const { judge, inputs } = fake();
+  await judge({
+    ...batch,
+    items: [
+      {
+        item: { ref: 'card:a', ownDraftId: 'draft-qn69' } as any,
+        entries: [{ id: 'draft-qn69' } as any],
+        pages: [],
+      },
+    ],
+  });
+  expect(inputs[0]).not.toContain('draft-qn69');
+  expect(inputs[0]).not.toContain('ownDraftId');
+});

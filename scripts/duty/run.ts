@@ -127,7 +127,7 @@ export async function workQueue(api: Api, kind: DutyItem['kind']) {
 function batches(work: Work[]) {
   const groups = new Map<string, Work[]>();
   for (const row of work.sort((a, b) => a.priority - b.priority)) {
-    const key = JSON.stringify([row.priority, row.vendorId ?? row.item.ref]);
+    const key = JSON.stringify([row.priority, row.vendorId ?? row.item.ref, row.item.ownDraftId]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(row);
   }
@@ -227,7 +227,13 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
           if (backfilled++ < opts.backfill) enqueue(item, 4);
           else stats.left++;
         } else {
-          if (state === 'unreadable') stats.unreadable++;
+          if (state === 'unreadable') {
+            stats.unreadable++;
+            if (item.previouslyUnreadable) {
+              if (backfilled++ < opts.backfill) enqueue(item, 4);
+              else stats.left++;
+            }
+          }
           checks.push({ offerId: item.ref.slice(6), url: item.sourceUrl, state });
         }
       }
@@ -245,7 +251,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         }),
       );
     const vendor = id ? await vendors.get(id)! : null;
-    const entries = vendor?.entries ?? [];
+    const ownDrafts = new Set(group.map((w) => w.item.ownDraftId));
+    const entries = (vendor?.entries ?? []).filter((e) => !ownDrafts.has(e.id));
     const sources = new Map<string, Source[]>();
     async function add(item: DutyItem, url: string | null) {
       const pages = sources.get(item.ref)!;
@@ -262,22 +269,31 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         return {
           item,
           candidates,
-          pages: pages.map((p) => ({ ...p, text: pageForModel(p.text, item.snippets ?? item.quotes) })),
+          pages: pages.map((p) => ({
+            ...p,
+            text: pageForModel(p.text, [...(item.snippets ?? []), ...item.quotes]),
+          })),
           entries: shortlist(item, entries),
         };
       }),
     );
+    function needsSearch({ item, pages }: Batch['items'][number]) {
+      const official = pages.filter((p) => p.official);
+      if (!official.length) return true;
+      const anchors = [...(item.snippets ?? []), ...item.quotes];
+      return item.kind === 'offer' && !anchors.some((q) => official.some((p) => pageContains(p.text, q)));
+    }
     let batch: Batch = {
       items,
       vendor,
       today,
-      search: items.some((i) => !i.pages.some((p) => p.official)),
+      search: items.some(needsSearch),
       remainingMs,
     };
     batch.reserveRetry = reserve;
     async function submit(item: DutyItem, answer: DutyAnswer): Promise<string[]> {
       const pages = sources.get(item.ref)!;
-      if (answer.verdict === 'park' && item.kind === 'offer')
+      if (answer.verdict === 'park' && item.kind === 'offer' && !answer.officialUrl)
         answer = { ...answer, officialUrl: item.sourceUrl };
       await add(item, answer.officialUrl);
       if (expired()) return [];
@@ -292,7 +308,12 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         answer,
         entries,
         pages: views,
-        today,
+        today:
+          answer.verdict === 'ended'
+            ? new Date(now()).toLocaleDateString('sv-SE', {
+                timeZone: entries.find((e) => e.id === answer.entryId)?.terms.sourceTz || 'UTC',
+              })
+            : today,
         site: vendor?.platform.site,
       });
       if (problems.length) {
@@ -347,7 +368,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         ...batch,
         items: retryItems,
         problems,
-        search: retryItems.some((i) => !i.pages.some((p) => p.official)),
+        search: retryItems.some(needsSearch),
       };
     }
   }

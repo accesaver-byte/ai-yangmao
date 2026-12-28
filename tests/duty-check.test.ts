@@ -418,7 +418,7 @@ it('does not accept a changed deadline from another part of the page even if the
   const a = {
     ...same,
     entryId: entry.id,
-    verdict: 'ended',
+    verdict: 'update',
     aspects: {
       ...aspects,
       available: { state: 'changed', quote: 'This benefit has ended', now: '已结束' },
@@ -436,4 +436,26 @@ it('does not accept a changed deadline from another part of the page even if the
       today: '2026-12-27',
     } as any),
   ).toContain('date_not_quoted:2026-12-15');
+});
+it('uses verification day for ended when an invented date has no evidence, never without proof', () => {
+  const a = {
+    ...same,
+    verdict: 'ended',
+    aspects: { ...aspects, available: { state: 'changed', quote: text, now: '已结束' } },
+    fields: { claimEnd: '2025-01-01', endKind: 'date' },
+  };
+  expect(
+    checkAnswer({ item, answer: a, entries: [entry], pages: [{ url, text, official: true }], today: '2026-12-27' } as any),
+  ).toEqual([]);
+  expect(a.fields.claimEnd).toBe('2026-12-27');
+  expect(check({ ...a, aspects: { ...aspects, available: { ...changed, quote: 'not on this page' } } })).toContain(
+    'ended_without_proof',
+  );
+});
+it('keeps the own draft out of the shortlist and new listing check', () => {
+  const draft = { ...entry, status: 'pending' };
+  expect(shortlist({ ...item, ownDraftId: entry.id } as any, [draft] as any)).toEqual([]);
+  expect(check({ verdict: 'new', fields: terms }, { ownDraftId: entry.id }, [draft])).not.toContain(
+    'similar_unexplained:' + entry.id,
+  );
 });

@@ -25,7 +25,7 @@ import { IdentityError } from '../identity/store';
 import { entityOfferVersion } from '../identity/canonical';
 import { closeIdentityLead } from '../identity/lead-closure';
 import { prepareMembershipFields, readMembershipCatalog, MembershipError } from '../membership';
-import { vendor, vendors, work, pages, type Work } from './work';
+import { vendor, vendors, work, rememberPassages, type Work } from './work';
 
 export const submission = z.object({
   runId: z.string().min(1).max(100),
@@ -76,8 +76,14 @@ async function close(db: D1Database, r: Row, d: Detail) {
   const { source: w, answer: a, target } = d,
     item = w.item,
     id = item.ref.slice(5),
-    reject = a.verdict === 'reject';
-  const reason = reject ? a.reason : '与 [' + target!.code + '] ' + target!.terms.title + ' 重复，已并入原条目';
+    duplicate = a.verdict === 'reject' && a.rejectCategory === 'duplicate',
+    reject = a.verdict === 'reject' && (!duplicate || target?.status === 'rejected');
+  const reason = duplicate
+    ? '与 [' + target!.code + '] ' + target!.terms.title + ' 重复，未发现新条款。'
+    : reject
+      ? a.reason
+      : '与 [' + target!.code + '] ' + target!.terms.title + ' 重复，已并入原条目';
+  if (duplicate) a.reason = reason + ' ' + a.reason;
   const reasonCode = reject ? reasonCodeForCategory(a.rejectCategory!) : 'duplicate';
   if (item.kind === 'lead') {
     const l = await drizzle(db)
@@ -203,7 +209,7 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
       delete d.step;
     } else if (r.state === 'parked') {
       if (item.kind === 'offer' && a.verdict === 'park' && a.snippets.length) {
-        await pages(db, [{ offerId: w.offerId!, url: item.sourceUrl!, state: 'same', snippets: a.snippets }]);
+        if (!(await rememberPassages(db, w, a.officialUrl!, a.snippets))) throw new IdentityError(409, 'evidence changed');
       }
       if (a.verdict === 'new' && item.kind === 'lead' && item.platformId && a.officialUrl)
         await db
@@ -232,7 +238,7 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
       }
       if (item.kind !== 'offer') d.step = 'close';
     } else if (item.kind === 'offer') {
-      await pages(db, [{ offerId: w.offerId!, url: item.sourceUrl!, state: 'same', snippets: a.snippets }]);
+      if (!(await rememberPassages(db, w, a.officialUrl!, a.snippets))) throw new IdentityError(409, 'evidence changed');
     } else r.decision_id = (await close(db, r, d)) ?? null;
     return save(db, r, d);
   } catch (e) {
@@ -304,7 +310,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     if (watchPark && v) {
       for (const { sourceText: text, sourceFetch: p } of input.pages) {
         if (
-          page(p.originalUrl) !== page(i.sourceUrl) ||
+          page(p.originalUrl) !== page(a.officialUrl ?? i.sourceUrl) ||
           !officialTier(p.originalUrl, v.platform, v.sources) ||
           !officialTier(p.finalUrl, v.platform, v.sources)
         )
@@ -312,7 +318,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         const proof = await verifyFetchProvenance(p, p.originalUrl, p.finalUrl, text);
         if (proof.valid && proof.direct) verified.push(...a.snippets.filter((q) => pageContains(text, q)));
       }
-      a.officialUrl = i.sourceUrl;
+      a.officialUrl ??= i.sourceUrl;
     }
     a.snippets = [...new Set(verified)];
   } else {
@@ -338,7 +344,11 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         ]),
       ];
       const missing = names.filter((x) => x && !a.fields!.valueText!.includes(x));
-      if (missing.length) a.fields.valueText += '（需' + missing.join('、') + '）';
+      if (missing.length) {
+        const suffix = '（需' + missing.join('、') + '）';
+        if (a.fields.valueText.length + suffix.length <= 200) a.fields.valueText += suffix;
+        else a.fields.steps = [suffix, ...(a.fields.steps ?? i.terms?.steps ?? [])].slice(0, 10);
+      }
     }
     const problems = checkAnswer({
       item: i,
@@ -346,11 +356,12 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       entries,
       pages: checked,
       site: v?.platform.site,
-      today: now.slice(0, 10),
+      today: new Date(now).toLocaleDateString('sv-SE', { timeZone: target?.terms.sourceTz || 'UTC' }),
     });
     if (problems.length) return refuse(...problems);
     const evidence = checked.find((p) => p.official && page(p.url) === page(a.officialUrl));
     a.snippets = a.snippets.filter((s) => evidence && pageContains(evidence.text, s));
+    if (evidence) a.officialUrl = evidence.url;
     if ((edit || fresh) && evidence && v) {
       if (a.fields?.tags?.includes('reset')) return refuse('reset');
       const changes: Record<string, unknown> = Object.fromEntries(
@@ -368,6 +379,20 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         };
       }
       const base = edit ? target?.terms : i.terms;
+      if (fresh || ['type', 'endKind', 'claimEnd'].some((k) => Object.hasOwn(changes, k))) {
+        const type = changes.type ?? base?.type;
+        const permanent = type === 'standing' || type === 'apply';
+        const end = Object.hasOwn(changes, 'claimEnd') ? changes.claimEnd : base?.claimEnd;
+        const endKind = changes.endKind ?? base?.endKind;
+        if (end && (endKind === 'date' || changes.claimEnd)) {
+          if (permanent) changes.type = 'free';
+          if (endKind !== 'date') changes.endKind = 'date';
+        } else if (!end) {
+          const expected = permanent ? 'standing' : 'unknown';
+          if (endKind !== expected) changes.endKind = expected;
+        }
+        if (edit) for (const k of ['type', 'endKind', 'claimEnd'] as const) if (changes[k] === base?.[k]) delete changes[k];
+      }
       if (unlisted) {
         const requirements = (a.fields?.requirements ?? []).filter((x) => !x.startsWith('member:'));
         changes.requirements = requirements.length ? requirements : ['none'];
@@ -386,14 +411,28 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         validity: a.aspects.deadline.quote ?? a.aspects.available.quote ?? undefined,
       };
       d.fields.evidence = { url: evidence.url, tier: evidence.tier, capturedAt: now, excerpts };
-      const parsed = offerIn.safeParse({ ...base, ...d.fields, id: 'duty-preview', platformId: v.platform.id });
-      if (!parsed.success) return refuse('invalid_fields');
-      if (fresh) {
-        let blocks = blocking(checkOffer({ ...parsed.data, ...w.money }));
-        if (blocks.some((b) => b.field === 'valuation')) {
-          Object.assign(d.fields, { usdEstimate: null, usdMax: null, valuation: null });
-          blocks = blocking(checkOffer({ ...parsed.data, usdEstimate: null, usdMax: null, valuation: null }));
+      const old = edit && target ? await drizzle(db).select().from(offers).where(eq(offers.id, target.id)).get() : null;
+      const money = old ? { usdEstimate: old.usdEstimate, usdMax: old.usdMax, valuation: old.valuation } : w.money;
+      const preview = () => offerIn.safeParse({ ...base, ...money, ...d.fields, id: 'duty-preview', platformId: v.platform.id });
+      let parsed = preview();
+      const moneyFields = ['valuation', 'usdEstimate', 'usdMax'];
+      const badMoney = parsed.success
+        ? blocking(checkOffer(parsed.data)).some((b) => moneyFields.includes(b.field))
+        : parsed.error.issues.some((issue) => moneyFields.includes(String(issue.path[0])));
+      if (badMoney) {
+        Object.assign(d.fields, { usdEstimate: null, usdMax: null, valuation: null });
+        parsed = preview();
+      }
+      if (!parsed.success) {
+        const issues = new Map<string, string>();
+        for (const issue of parsed.error.issues) {
+          const key = String(issue.path[0] ?? 'fields');
+          if (!issues.has(key)) issues.set(key, 'invalid_fields:' + key + ' ' + issue.message);
         }
+        return refuse(...issues.values());
+      }
+      if (fresh) {
+        const blocks = blocking(checkOffer(parsed.data));
         if (blocks.length) return refuse(...blocks.map((b) => 'block:' + b.field));
         if (i.kind === 'lead') state = 'parked';
         else {
@@ -416,7 +455,6 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         }
       } else {
         if (!target || target.status === 'pending') return refuse('entry_unknown');
-        const old = await drizzle(db).select().from(offers).where(eq(offers.id, target.id)).get();
         if (!old || old.updatedAt !== (i.kind === 'offer' ? i.revision : old.updatedAt)) return dropped;
         if (
           !Object.keys(d.fields).some(

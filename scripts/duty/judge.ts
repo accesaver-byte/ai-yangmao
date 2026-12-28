@@ -204,12 +204,19 @@ async function invoke(
 export function codexJudge(opts: Options = {}): Judge {
   return async (batch) => {
     const instructions = await readFile(new URL('./prompt.md', import.meta.url), 'utf8');
-    const entries = [...new Map(batch.items.flatMap((i) => i.entries).map((e) => [e.id, e])).values()];
+    const drafts = new Set(batch.items.map((i) => i.item.ownDraftId));
+    const entries = [...new Map(batch.items.flatMap((i) => i.entries).map((e) => [e.id, e])).values()].filter(
+      (e) => !drafts.has(e.id),
+    );
     const input = {
       today: batch.today ?? new Date().toLocaleDateString('sv-SE', { timeZone: 'America/New_York' }),
       vendor: batch.vendor ? { ...batch.vendor, entries: undefined } : null,
       entries,
-      items: batch.items.map(({ item, pages, candidates }) => ({ ...item, pages, candidates })),
+      items: batch.items.map(({ item: { ownDraftId, previouslyUnreadable, ...item }, pages, candidates }) => ({
+        ...item,
+        pages,
+        candidates,
+      })),
       problems: batch.problems,
     };
     for (let attempt = 0; ; attempt++) {

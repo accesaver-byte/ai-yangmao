@@ -101,7 +101,7 @@ async function restoreLead(db: D1Database, row: Decision, d: Detail, who: string
     .bind(id)
     .first<{ status: string; resolution: string }>();
   if (!lead || JSON.parse(lead.resolution ?? 'null')?.jobId !== row.id) throw conflict();
-  if (row.verdict === 'reject') {
+  if (row.verdict === 'reject' && !d.linked) {
     const c = await db
       .prepare('select c.revision from intake_candidates c join review_decisions r on r.candidate_id=c.id where r.id=?')
       .bind(row.decision_id)

@@ -430,3 +430,20 @@ it('accepts the third answer once a fabricated number is removed', async () => {
   expect(f.judge.mock.calls[2][0].problems).toEqual({ 'card:one': ['value_not_quoted:200'] });
   expect(f.decisions[0].answer.fields.valueText).toBe('免费体验');
 });
+it('searches when no anchors remain or the previous day was unreadable within the shared cap', async () => {
+  const f = fixture([
+    item('offer', 'changed'),
+    { ...item('offer', 'bad'), previouslyUnreadable: true },
+    { ...item('offer', 'no-baseline'), snippets: null },
+  ]);
+  expect((await f.run({ ...opts, backfill: 1 })).stats).toMatchObject({ checked: 3, unreadable: 1, left: 1 });
+  expect(f.judge.mock.calls.map(([b]) => [b.items[0].item.ref, b.search])).toEqual([
+    ['offer:changed', true],
+    ['offer:bad', true],
+  ]);
+});
+it('avoids search when an approved quote still occurs on the changed page', async () => {
+  const f = fixture([{ ...item('offer', 'changed'), quotes: ['new passage'] }]);
+  await f.run();
+  expect(f.judge.mock.calls[0][0].search).toBe(false);
+});

@@ -7,3 +7,10 @@ CREATE TABLE offer_passages(offer_id TEXT PRIMARY KEY REFERENCES offers(id),url 
 CREATE INDEX duty_due ON duty_decisions(state,due_at);
 CREATE INDEX duty_ref ON duty_decisions(ref,created_at);
 CREATE INDEX duty_verdict ON duty_decisions(verdict,created_at);
+
+-- A verified replacement page is a watch target only. An evidence edit resets that choice.
+CREATE TRIGGER duty_reset_watch AFTER UPDATE OF evidence ON offers
+WHEN json_extract(OLD.evidence,'$.url') IS NOT json_extract(NEW.evidence,'$.url')
+BEGIN
+ DELETE FROM offer_passages WHERE offer_id=NEW.id;
+END;
