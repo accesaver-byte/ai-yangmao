@@ -2,7 +2,9 @@ import { drizzle } from 'drizzle-orm/d1';
 import { eq, and, sql } from 'drizzle-orm';
 import { offers, platforms, leads, sources, type Evidence } from '../../db/schema';
 import type { DutyItem, DutyEntry, DutyTerms } from '../../shared/duty';
-import { isClaimable, liveStatus } from '../../shared/lifecycle';
+import { fillCampaignDeadline, type ClaimEndDerivation } from '../../shared/campaign-deadline';
+import { xPostTime } from '../../shared/lead-scope';
+import { isClaimable, isLimited, liveStatus } from '../../shared/lifecycle';
 import { AIHOT_RESET_PROFILES, isCloudReset } from '../../shared/aihot-reset';
 import { leadReviewVersion } from '../../shared/lead-review';
 import { shortCode } from '../admin';
@@ -183,6 +185,24 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
   }
   return [...result].filter(([key]) => !skip.has(key)).map(([, v]) => v);
 }
+function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'eventDay' | 'durationEnd' | 'durationQuote'> {
+  if (o.claimEnd || !isLimited(o.type)) return {};
+  const post = xPostTime(o.evidence.url);
+  const publishedAt = o.publishedAt || (post == null ? null : new Date(post).toISOString());
+  const anchor = o.claimStart || publishedAt;
+  const eventDay =
+    anchor?.includes('T') && Number.isFinite(Date.parse(anchor))
+      ? new Date(anchor).toLocaleDateString('sv-SE', { timeZone: o.sourceTz })
+      : anchor;
+  const evidence: Evidence & { claimEndDerivation?: ClaimEndDerivation } = o.evidence;
+  const draft = fillCampaignDeadline({ ...o, evidence, publishedAt: o.claimStart ? null : publishedAt });
+  const durationQuote = draft.evidence.claimEndDerivation?.quote;
+  return {
+    backfillAt: o.claimStart || o.publishedAt || o.discoveredAt,
+    eventDay,
+    ...(draft.claimEnd && durationQuote ? { durationEnd: draft.claimEnd, durationQuote } : {}),
+  };
+}
 async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promise<Work[]> {
   const d = drizzle(db);
   if (kind === 'card') return cards(db, id);
@@ -225,9 +245,10 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
   const passages = new Map(
     (
       await db
-        .prepare('select * from offer_passages where ? is null or offer_id=?')
+        .prepare(`select p.*, (select max(created_at) from duty_decisions where ref='offer:'||p.offer_id) judged
+          from offer_passages p where ? is null or offer_id=?`)
         .bind(id ?? null, id ?? null)
-        .all<{ offer_id: string; url: string; snippets_json: string; fails: number; checked_at: string }>()
+        .all<{ offer_id: string; url: string; snippets_json: string; fails: number; checked_at: string; judged: string | null }>()
     ).results.map((p) => [p.offer_id, p]),
   );
   const rows = await d
@@ -240,16 +261,19 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
         !o.withdrawnAt &&
         liveStatus(o) !== 'ended' &&
         !isCloudReset(o.platformId, o.tags, o.sourceId) &&
-        /^https?:\/\//i.test(o.evidence.url) &&
-        !/(^|\.)(x\.com|twitter\.com|weixin\.qq\.com|wechat\.com)$/i.test(new URL(o.evidence.url).hostname),
+        /^https?:\/\//i.test(o.evidence.url) && URL.canParse(o.evidence.url),
     )
     .map((o) => {
       const p = passages.get(o.id);
+      const dates = timing(o);
+      const snippets: string[] | null = p ? JSON.parse(p.snippets_json) : null;
 
       return {
         offerId: o.id,
         evidenceUrl: o.evidence.url,
         item: {
+          ...dates,
+          recheck: !!dates.backfillAt && !!p?.judged && !!snippets?.length && Date.parse(p.judged) <= Date.now() - 30 * 86400000,
           ref: 'offer:' + o.id,
           kind,
           revision: o.updatedAt,
@@ -261,7 +285,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
           previouslyUnreadable: !!p && p.fails > 0 && day.format(new Date(p.checked_at)) < today,
           quotes: quotes(o),
           deadline: o.claimEnd,
-          snippets: p ? JSON.parse(p.snippets_json) : null,
+          snippets,
         },
       };
     });

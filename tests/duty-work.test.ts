@@ -45,7 +45,8 @@ it('returns vendor history but only watches active web evidence', async () => {
     "evidence=json_set(evidence,'$.url','https://mp.weixin.qq.com/s/x')",
   ]) {
     f.sqlite.exec('update offers set ' + change);
-    expect(await work()).toEqual([]);
+    if (change.includes('evidence=')) expect(await work()).toHaveLength(1);
+    else expect(await work()).toEqual([]);
   }
 });
 it('honors parks by revision and hides waiting and asked tasks', async () => {
@@ -136,5 +137,46 @@ it.each(['2026-12-28T13:00:00Z', '2026-07-01T12:00:00Z'])('limits catch-up runs 
     expect((await f.call('runs', { runId: 'manual' })).status).toBe(200);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it('uses the latest model decision, never the daily passage check, for 30-day reviews', async () => {
+  await f.seed('kimi', 'live');
+  f.sqlite.exec(`update offers set type='gift',claim_end=null,end_kind='unknown';
+    insert into offer_passages select id,json_extract(evidence,'$.url'),'["original"]',datetime('now'),0 from offers;
+    insert into duty_runs(id,started_at) values('a','2026-01-01'),('b','2026-02-01');
+    insert into duty_decisions(id,run_id,ref,revision,verdict,line_zh,detail_json,state,created_at)
+      select duty_runs.id,duty_runs.id,'offer:'||offers.id,'0','same','x','{}','done','2020-01-01' from duty_runs,offers`);
+  const due = async () => (await f.call('work?kind=offer')).body.items[0].recheck;
+  for (const days of [29, 30]) {
+    f.sqlite
+      .prepare("update duty_decisions set created_at=? where id='b'")
+      .run(new Date(Date.now() - days * 86400000).toISOString());
+    expect(!!(await due())).toBe(days === 30);
+  }
+  for (const type of ['standing', 'apply', 'free']) {
+    f.sqlite.prepare('update offers set type=?,claim_end=?').run(type, type === 'free' ? '2099-01-01' : null);
+    expect(!!(await due())).toBe(false);
+  }
+});
+
+it('derives the deadline from claimStart, publication or X snowflake, never from personal validity', async () => {
+  await f.seed('kilo', 'live');
+  const post = 'https://x.com/vendor/status/' + ((BigInt(Date.parse('2026-10-19T12:00Z')) - 1288834974657n) << 22n);
+  for (const [quote, start, published, end] of [
+    ["it's FREE in Kilo for a week", '2026-10-09', '2026-10-11', '2026-10-16'],
+    ["it's FREE in Kilo for a week", null, '2026-10-09', '2026-10-16'],
+    ['free for the next 3 days', null, null, '2026-10-22'],
+    ...['有效期至领取日后第 7 天', '14 天 Pro 试用', '首次使用 5 天内每日发放'].map((q) => [q, null, null, null]),
+  ]) {
+    f.sqlite
+      .prepare(
+        `update offers set type='free',claim_start=?,published_at=?,claim_end=null,end_kind='unknown',
+      evidence=json_set(evidence,'$.url',?,'$.excerpts',json_object('benefit',?))`,
+      )
+      .run(start, published, post, quote);
+    const [item] = (await f.call('work?kind=offer')).body.items;
+    expect(item.durationEnd ?? null).toBe(end);
+    expect(item.backfillAt).toBe(start ?? published ?? f.sqlite.prepare('select discovered_at d from offers').get()!.d);
   }
 });

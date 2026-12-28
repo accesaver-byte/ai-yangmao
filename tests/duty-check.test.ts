@@ -648,3 +648,62 @@ it('allows only verbatim approved links, domains and codes in edits', () => {
   for (const extra of ['https://forms.example/apply-more', 'other.example', '兑换码 NEWCODE', '加微信'])
     expect(verify(steps[0] + ' ' + extra)).toContainEqual(expect.stringMatching(/^public_text:/));
 });
+
+it.each([
+  ["it's FREE in Kilo for a week", '', '2026-10-16'],
+  ['free for the next 3 days', '', '2026-10-22'],
+  ['Kimi 今天一次性重置所有额度', '', '2026-10-25'],
+  ['本场活动已全部领完', '', '2026-12-27'],
+  ['已抢光', '', '2026-12-27'],
+  ['Kimi 2026年10月25日单场活动', '', '2026-10-25'],
+  ['Beam is still free for paid subscribers', '', null],
+  ['Beam is free. Nova is paid', '', null],
+  ['有效期至领取日后第 7 天', '', null],
+  ['14 天 Pro 试用', '', null],
+  ['首次使用 5 天内每日发放', '', null],
+  ['Free models: Nova', '', '2026-12-27'],
+  ['Free models: Nova', 'Beam is free', null],
+  ['Free models: Nova', 'truncated', null],
+  ['Free models: Nova', 'no models', null],
+  ['Beam is free, Nova is paid', '', null],
+  ['Free models: Beam', '', null],
+  ['Beam is now paid only', '', '2026-12-27'],
+  ['Beam 已从免费模型名单中移除', '', '2026-12-27'],
+  ['Beam is free today', '', null],
+  ['Beam is now paid only', 'Ling-3.1-Flash is free', null],
+  ['Other models are paid', '', null],
+] as const)('checks offer ending evidence %s / %s twice', (quote, extra, expected) => {
+  const answer = dutyAnswer.parse({
+    ...same,
+    verdict: 'ended',
+    snippets: [quote],
+    aspects: { ...aspects, available: { ...changed, now: '已结束', quote } },
+  });
+  const durationEnd = quote.includes('week') ? '2026-10-16' : quote.includes('3 days') ? '2026-10-22' : null;
+  const target = {
+    ...entry,
+    terms: { ...terms, models: extra === 'no models' ? [] : ['Beam', 'Ling-3.1-Flash'], claimStart: '2026-10-25' },
+  };
+  const validate = () =>
+    checkAnswer({
+      item: {
+        ...item,
+        kind: 'offer',
+        ref: 'offer:' + entry.id,
+        durationEnd,
+        durationQuote: durationEnd ? quote : null,
+        quotes: [quote],
+      },
+      answer,
+      entries: [target],
+      pages: [{ url, text: quote + '\n' + extra, official: true, truncated: extra === 'truncated' }],
+      today: '2026-12-27',
+    } as any);
+  if (!expected) return expect(validate()).toContain('ended_without_proof');
+  expect(validate()).toEqual([]);
+  const copy = structuredClone(answer);
+  expect(validate()).toEqual([]);
+  expect(answer).toEqual(copy);
+  expect(answer.fields?.claimEnd).toBe(expected);
+  if (durationEnd) expect(answer.reason).toContain('推算');
+});

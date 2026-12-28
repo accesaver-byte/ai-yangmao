@@ -1,3 +1,4 @@
+import { parseCampaignDuration } from './campaign-deadline';
 import { normalizeMembership, type MembershipRequirement } from './membership';
 import { normalizeModelNames } from './model-names';
 import { isCloudReset } from './aihot-reset';
@@ -30,6 +31,11 @@ export type DutyTerms = {
 export type DutyItem = {
   ownDraftId?: string;
   previouslyUnreadable?: boolean;
+  backfillAt?: string;
+  recheck?: boolean;
+  eventDay?: string | null;
+  durationEnd?: string;
+  durationQuote?: string;
   ref: string;
   kind: 'card' | 'lead' | 'offer';
   revision: string;
@@ -52,7 +58,7 @@ export type DutyEntry = {
   terms: DutyTerms;
   quotes: string[];
 };
-export type DutyPage = { url: string; text: string; official: boolean };
+export type DutyPage = { url: string; text: string; truncated?: boolean; official: boolean };
 /** What a run reports when it finishes; `left` is work postponed by a cap, the call budget or the clock. */
 export type DutyStats = {
   seen: number;
@@ -547,7 +553,81 @@ function dateSupported(key: string, proof: string, known: DateFact[]) {
   return quotedDate(year ? key : '0-' + md, proof);
 }
 const reviewDateNote = /官方没写结束日期，按核对日 (\d{4}-\d\d-\d\d) 记录。/;
-function endedDate(answer: DutyAnswer, old: DutyTerms | undefined, quotes: string[], today: string) {
+const durationNote = /按官方活动时长推算，截止日为 \d{4}-\d\d-\d\d。/;
+function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage[], today: string) {
+  if (
+    /已(?:全部)?(?:结束|领完|抢光|售罄|停止)|不再接受|\b(?:ended|closed|sold out|fully claimed|not accepting|no longer accepting)\b/i.test(
+      quote,
+    )
+  )
+    return { source: 'explicit' };
+  if (
+    item.durationEnd &&
+    item.durationQuote &&
+    (pageContains(quote, item.durationQuote) || (pageContains(item.durationQuote, quote) && parseCampaignDuration(quote)))
+  )
+    return item.durationEnd < today ? { source: 'duration', date: item.durationEnd } : null;
+  if (/领取日?后|首次使用|试用|有效期|\btrial\b/i.test(quote)) return null;
+  const day = item.eventDay || old.claimStart;
+  const dates = benefitFacts(quote, old.models).dates;
+  const oneOff = /一次性|单次|仅限今[日天]|\b(?:one[- ]time|today only)\b/i.test(quote) ||
+    (/今天|今日|当天|\btoday\b/i.test(quote) && /发放|重置|赠送|活动|\b(?:reset|granted|issued|event)\b/i.test(quote));
+  if (oneOff || (dates.length === 1 && /活动|场次|重置|场直播|\b(?:event|reset|webinar)\b/i.test(quote))) {
+    const event = dates.length === 1 && dates[0].year ? dates[0].key : day;
+    return event &&
+      z.iso.date().safeParse(event).success &&
+      event < today &&
+      (!dates.length || dateSupported(event, quote, dates))
+      ? { source: 'event', date: event }
+      : null;
+  }
+  if (
+    dates.length &&
+    /截止|截至|结束|\b(?:until|through|ends?)\b/i.test(quote) &&
+    dates.some((d) => (d.year ? d.key < today : old.claimEnd && old.claimEnd < today && old.claimEnd.endsWith(d.md)))
+  )
+    return { source: 'explicit' };
+
+  // An absent name only proves removal on a complete list. A partial change belongs in update.
+  const names = old.models.map(foldText).filter(Boolean);
+  if (/已停用|\bdiscontinued\b/i.test(quote) && !names.length) return { source: 'explicit' };
+  if (!names.length) return null;
+  const body = pages.map((p) => foldText(p.text));
+  const present = names.filter((name) => body.some((text) => text.includes(name)));
+  if (pages.some((p) => p.truncated) && present.length !== names.length) return null;
+  if (!present.length) {
+    if (
+      parseCampaignDuration(quote) ||
+      !/免费|\bfree\b/i.test(quote) ||
+      /不再免费|no longer free|not free/i.test(quote) ||
+      !pages.some((p) => p.text.split(/\r?\n/).some((row) => row.includes(quote) || pageContains(row, quote)))
+    )
+      return null;
+  } else {
+    const removed = /收费|付费|停用|下架|移除|不再免费|\b(?:paid|removed|discontinued|disabled|no longer free)\b/i;
+    if (
+      !quote
+        .split(/[。；;!?\n]|\.\s/)
+        .some(
+          (sentence) =>
+            removed.test(sentence) &&
+            !/不收费|无需付费|仍免费|\b(?:still free|not paid|not removed)\b/i.test(sentence) &&
+            !/免费|\bfree\b/i.test(sentence.replace(/不再免费|从免费(?:模型)?(?:名单|列表)|no longer free|removed from (?:the )?free/gi, '')) &&
+            present.every((name) => foldText(sentence).includes(name)),
+        )
+    )
+      return null;
+  }
+  return { source: 'list' };
+}
+function endedDate(
+  answer: DutyAnswer,
+  old: DutyTerms | undefined,
+  quotes: string[],
+  today: string,
+  proofType?: { source: string; date?: string },
+) {
+  if (proofType?.date) return { date: proofType.date, source: proofType.source };
   const proof = quotes.join('\n'),
     known = benefitFacts(proof, []).dates;
   const date = answer.fields?.claimEnd;
@@ -626,7 +706,10 @@ export function checkAnswer({
     const required = edit && state === 'changed' && !(ending && (k === 'deadline' || k === 'available'));
     if (required && (!quote?.trim() || !now?.trim())) errors.push('quote_missing:' + k);
     if (quote) {
-      if (!(edit || fresh || item.kind === 'offer' ? official : pages).some((p) => pageContains(p.text, quote))) {
+      const proofPages = edit || fresh || item.kind === 'offer' ? official : pages;
+      // Short, verbatim sold-out notices can be shorter than the normal six-character anchor.
+      const shortNotice = ending && k === 'available' && item.kind === 'offer' && /已领完|已抢光|已售罄|已结束|已停用/.test(quote);
+      if (!proofPages.some((p) => pageContains(p.text, quote) || (shortNotice && p.text.includes(quote)))) {
         a.aspects = { ...a.aspects, [k]: { ...a.aspects[k], quote: null } };
         if (required) errors.push('quote_not_on_page:' + k);
       } else quotes.push(quote);
@@ -657,16 +740,19 @@ export function checkAnswer({
   const quoted = [...quotes, prior].join('\n');
   if (ending) {
     const endQuote = a.aspects.available.quote;
-    if (!changed.includes('available') || !endQuote?.trim()) errors.push('ended_without_proof');
+    const proofType = item.kind === 'offer' && entry && endQuote
+      ? offerEnd(item, entry.terms, endQuote, official, today) : undefined;
+    if (!changed.includes('available') || !endQuote?.trim() || proofType === null) errors.push('ended_without_proof');
     else {
       if (!quotes.some((q) => a.snippets.includes(q))) a.snippets = [endQuote];
-      const { date, source } = endedDate(a, entry?.terms, quotes, today);
+      const { date, source } = endedDate(a, entry?.terms, quotes, today, proofType);
       a.fields = {
         ...(a.fields ?? fields.parse({ ...optionalListingFields, title: null, type: null, valueText: null })),
         claimEnd: date,
         endKind: 'date',
       };
-      a.reason = a.reason.replace(reviewDateNote, '').trim();
+      a.reason = a.reason.replace(reviewDateNote, '').replace(durationNote, '').trim();
+      if (source === 'duration') a.reason += ' 按官方活动时长推算，截止日为 ' + date + '。';
       if (source === 'review') a.reason += ' 官方没写结束日期，按核对日 ' + today + ' 记录。';
     }
   }

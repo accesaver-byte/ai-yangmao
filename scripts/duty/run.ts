@@ -226,7 +226,7 @@ function admissionReaderUrl(value: string) {
 async function evidence(source: Source, vendor: VendorView | null, approved?: DutyEntry, admission = false) {
   const { url, sourceText: text, sourceFetch } = source;
   const { official } = await verifyDutyPage(sourceFetch, url, text, vendor, approved, admission);
-  return { url, text, official };
+  return { url, text, official, truncated: sourceFetch.truncated };
 }
 const genericWords = new Set(
   'api ai faq url token credit http https www the and for from with of to or in on an is are'.split(' '),
@@ -343,8 +343,15 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       candidates: candidates && candidates.length > 1 ? candidates : undefined,
     });
   }
+  function firstSocial(item: DutyItem) {
+    return item.kind === 'offer' && !item.snippets?.length && !!item.sourceUrl && URL.canParse(item.sourceUrl) &&
+      /(^|\.)(x\.com|twitter\.com|weixin\.qq\.com|wechat\.com)$/i.test(new URL(item.sourceUrl).hostname);
+  }
   async function watch() {
     const offers = await workQueue(api, 'offer');
+    const first = (i: DutyItem) => !i.snippets?.length && i.backfillAt ? Date.parse(i.backfillAt) : Infinity;
+    offers.sort((a,b) => first(a) - first(b));
+    const periodic: DutyItem[] = [];
     let backfilled = 0;
     for (let offset = 0; offset < offers.length; offset += 50) {
       if (expired()) {
@@ -353,6 +360,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }
       const rows = await Promise.all(
         offers.slice(offset, offset + 50).map(async (item) => {
+          if (firstSocial(item)) return { item, state: 'no_baseline' as const };
           const page = item.sourceUrl ? await read(item.sourceUrl) : { url: '', error: 'missing' };
           if (expired()) return { item, state: 'deferred' as const };
           return { item, state: pageState(page, item.snippets, item.quotes) };
@@ -374,15 +382,20 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         } else {
           if (state === 'unreadable') {
             stats.unreadable++;
-            if (item.previouslyUnreadable) {
+            if (item.previouslyUnreadable && !item.recheck) {
               if (backfilled++ < opts.backfill) enqueue(item, 4);
               else stats.left++;
             }
           }
+          if (item.recheck && item.snippets?.length) periodic.push(item);
           checks.push({ offerId: item.ref.slice(6), url: item.sourceUrl, state });
         }
       }
       if (checks.length) await api('/pages', { checks });
+    }
+    for (const item of periodic) {
+      if (backfilled++ < opts.backfill) enqueue(item, 5);
+      else stats.left++;
     }
   }
   let directory: Promise<DutyPlatform[]> | undefined;
@@ -459,6 +472,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }),
     );
     function needsSearch({ item, pages }: Batch['items'][number]) {
+      if (firstSocial(item) || item.recheck) return true;
       if (issues?.[item.ref]?.some((code) => code === 'search_enabled' || code.startsWith('page_added:')))
         return true;
       if (issues?.[item.ref]?.some((code) => /^official_page_(missing|unreadable)(:|$)/.test(code)))

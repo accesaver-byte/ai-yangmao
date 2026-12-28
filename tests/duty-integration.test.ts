@@ -371,16 +371,22 @@ it('keeps parked offers watched and asks again only when a verified passage chan
     f.sqlite.close();
   }
 });
-it.each(['same', 'park'] as const)(
-  'follows verified moved %s pages until the owner changes evidence',
-  async (verdict) => {
+it.each([
+  ['same', 'https://vendor.example/rewards'],
+  ['park', 'https://vendor.example/rewards'],
+  ['same', 'https://x.com/vendor/status/2124905610386780451'],
+  ['same', 'https://twitter.com/vendor/status/2124905610386780451'],
+  ['same', 'https://mp.weixin.qq.com/s/example'],
+] as const)(
+  'follows verified moved %s pages from %s until the owner changes evidence',
+  async (verdict, original) => {
     const f = fixture();
     try {
       const { api } = localRoutes(f);
       const old = await f.seed('moved', 'live');
-      const moved = 'https://vendor.example/new-help',
-        original = 'https://vendor.example/rewards',
+      const moved = original.includes('twitter.com') ? original : 'https://vendor.example/new-help',
         replacement = 'https://vendor.example/owner-help';
+      f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?)").run(original);
       const calls: string[] = [],
         reads: string[] = [];
       const passage = 'Campaign signup-2026 grants 10 USD.';
@@ -388,7 +394,7 @@ it.each(['same', 'park'] as const)(
         const read = pageReader(async (url) => {
           reads.push(url);
           return {
-            text: (url === moved ? passage : 'Unrelated changelog') + ' New documentation.'.repeat(15),
+            text: url === original && !url.includes('vendor.example') ? passage : (url === moved ? passage : 'Unrelated changelog') + ' New documentation.'.repeat(15),
             originalUrl: url,
             finalUrl: url,
             fetchedUrl: url,
@@ -416,7 +422,7 @@ it.each(['same', 'park'] as const)(
         expect(r.stats.refused).toBe(0);
       }
       await run();
-      expect(reads).toEqual([original, moved]);
+      expect(reads).toEqual([...new Set([original, moved])]);
       expect(f.sqlite.prepare('select url,snippets_json from offer_passages').get()).toEqual({
         url: moved,
         snippets_json: JSON.stringify([passage]),

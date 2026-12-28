@@ -75,3 +75,9 @@ it('treats WeChat verification shells as unreadable, including 416-character fra
  const real=await pageReader(async()=>({...page(url),text:'Hy4 flash 限免延期公告'.repeat(25)}))(url);
  expect(pageState(real,null,[])).toBe('no_baseline');
 });
+it('accepts short X posts only, keeping login and ordinary page checks',async()=>{
+ const read=pageReader(async url=>({...page(url),text:'Free for the next 3 days'}));
+ for(const suffix of ['vendor/status/123','vendor','vendor/status/123/photo/1']){
+  expect(pageState(await read('https://x.com/'+suffix),null,[])).toBe(suffix==='vendor/status/123'?'no_baseline':'unreadable');
+ }
+});

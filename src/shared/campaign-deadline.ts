@@ -5,7 +5,7 @@ const durationSchema=z.object({count:z.number().positive().finite(),unit:z.enum(
 export const claimEndDerivationSchema=z.object({kind:z.literal('relative_duration'),durationDays:z.number().positive().optional(),components:z.array(durationSchema).min(1).max(12).optional(),anchorField:z.enum(['claimStart','publishedAt']),anchorValue:z.string().max(50),precision:z.enum(['date','timestamp']),estimatedEndAt:z.iso.datetime().nullable(),earliestEndAt:z.iso.datetime().optional(),latestEndAt:z.iso.datetime().optional(),claimEnd:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),sourceUrl:z.url(),quote:z.string().min(1).max(4000)}).refine(x=>!!x.components||!!x.durationDays);
 export type ClaimEndDerivation=z.infer<typeof claimEndDerivationSchema>;
 interface Candidate {type:string;claimStart?:string|null;claimEnd?:string|null;endKind:string;publishedAt?:string|null;sourceTz:string;sourceText?:string;evidence:{url:string;tier:string;excerpts:{benefit?:string;validity?:string;claim?:string};claimEndDerivation?:ClaimEndDerivation};}
-const personal=/(?:领取|激活|注册|兑换|购买)后|(?:after|upon|from)[\s\S]{0,40}(?:sign.?up|register|registration|activation|purchase)|(?:each|every|per)\s+(?:user|account)/i;
+const personal=/(?:领取|激活|注册|兑换|购买)(?:日)?后|首次使用|(?:after|upon|from)[\s\S]{0,40}(?:sign.?up|register|registration|activation|purchase)|(?:each|every|per)\s+(?:user|account)/i;
 const norm=(s:string)=>s.replace(/\s+/g,' ').trim();
 const words:Record<string,number>={a:1,an:1,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90,hundred:100};
 function number(s:string):number{
@@ -53,7 +53,7 @@ export function fillCampaignDeadline<T extends Candidate>(offer:T):T {
  if(!quote||personal.test(offer.evidence.excerpts.claim??''))return offer;
  const globalStatement=/(?:活动|限免|限时|campaign|promotion|offer\s+(?:runs|lasts)|availability)/i.test(quote);
  if(offer.type!=='free'&&!globalStatement)return offer;
- if(/会员|订阅|试用期|有效期|membership|subscription|trial|credits?\s+(?:valid|expire)/i.test(quote)&&!globalStatement)return offer;
+ if(/会员|订阅|试用|有效期|membership|subscription|trial|credits?\s+(?:valid|expire)/i.test(quote)&&!globalStatement)return offer;
  if(offer.sourceText&&!norm(offer.sourceText).includes(norm(quote)))return offer;
  const components=parseCampaignDuration(quote)!;
  const valid=(s:string|null|undefined)=>!!s&&/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(s)&&Number.isFinite(Date.parse(s));
