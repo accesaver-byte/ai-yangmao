@@ -1,5 +1,6 @@
 import {Hono} from 'hono';
-import {aiHotEventSchema,aiHotResetInput,buildAiHotReset,readAiHotReset,aiHotResetProfileForVersion,AIHOT_RESET_PROFILES,type AiHotResetInput,type AiHotResetProduct,type AiHotResetProfile} from '../shared/aihot-reset';
+import {aiHotEventSchema,aiHotResetInput,type PeerReading,readAiHotReset,aiHotResetProfileForVersion,AIHOT_RESET_PROFILES,type AiHotResetInput,type AiHotResetProduct,type AiHotResetProfile} from '../shared/aihot-reset';
+import {urlKey} from '../shared/screening/gate0';
 import {officialTier} from '../shared/official-review';
 import {officialStatusKey} from '../shared/dedupe';
 import {withMembershipFacts} from '../shared/identity/membership';
@@ -18,6 +19,11 @@ async function requirePolicy(env:Env,profile:AiHotResetProfile){
  if(!source?.enabled||!source.auto_publish||source.kind!=='aihot'||source.url!==profile.url)throw new IdentityError(409,`AIHOT ${profile.label} reset 自动上架未启用`);
  if(env.IDENTITY_MODE!=='enforce'||!(env.IDENTITY_CANARY_PLATFORMS??'').split(',').some(p=>['*',profile.platformId].includes(p.trim())))throw new IdentityError(409,`${profile.platformId} 身份去重未启用`);
 }
+// A stored candidate is resumable only while the administrator still enables its evidence lane.
+const peerGuard=`EXISTS(SELECT 1 FROM sources s,json_each(s.config,'$.events') j
+ WHERE s.kind='reset_peer' AND s.tier='lead' AND s.enabled=1 AND j.value->>'url'=? AND j.value->>'product'=?
+ AND j.value->>'at'=? AND j.value->>'credit'=?)`;
+const peerArgs=(url:string,profile:AiHotResetProfile,peer:PeerReading)=>[url,profile.product,peer.at,Number(peer.credit)];
 const productOf=(value:unknown):AiHotResetProduct=>{const product=String(value??'codex');if(!(product in AIHOT_RESET_PROFILES))throw new IdentityError(400,'未知的 AIHOT 重置产品');return product as AiHotResetProduct;};
 async function peers(env:Env,profile:AiHotResetProfile,url:string,eventDay:string,exclude=''){
  const rows=await env.DB.prepare("SELECT id,review_state,evidence FROM offers WHERE platform_id=? AND tags LIKE '%reset%' AND id<>? AND (claim_start=? OR json_extract(evidence,'$.url')=?) LIMIT 41").bind(profile.platformId,exclude,eventDay,url).all<{id:string;review_state:string;evidence:string}>();
@@ -51,9 +57,9 @@ async function termsSource(env:Env,profile:AiHotResetProfile,input:AiHotResetInp
  const trusted=(sources:{url:string;tier:string}[])=>[url,final].every(u=>officialTier(u,issuer,sources));
  return trusted([])?{}:sources.results.find(source=>trusted([source]))??null;
 }
-export async function prepareAiHotReset(env:Env,raw:AiHotResetInput):Promise<Result>{
+export async function prepareAiHotReset(env:Env,raw:AiHotResetInput,peer?:PeerReading):Promise<Result>{
  const profile=AIHOT_RESET_PROFILES[productOf(raw?.product)];
- await requirePolicy(env,profile);const input=aiHotResetInput.parse(raw),{offer,scope}=readAiHotReset(input);
+ await requirePolicy(env,profile);const input=aiHotResetInput.parse(raw),{offer,scope}=readAiHotReset(input,peer);
  for(const post of [input,...input.supportingPosts??[]]){
   const fetch=post===input&&offer.evidence.url===input.url?offer.sourceFetch!:post.sourceFetch;
   const proof=await verifyFetchProvenance(fetch,post.url,post.url,post.sourceText);
@@ -62,10 +68,24 @@ export async function prepareAiHotReset(env:Env,raw:AiHotResetInput):Promise<Res
  const terms=input.terms?await termsSource(env,profile,input):null;
  if(input.terms&&!terms)return {outcome:'manual',reason:'官方条款地址未登记或跳转到其他文章'};
  if(input.leadUrl&&!input.aihotEvent?.posts.some(p=>p.url===input.leadUrl))throw new IdentityError(400,'原线索不属于同一事件');
+ if(peer){
+  // Keep only the verified official URL in the existing reset lane. Never reopen a refused lead.
+  await env.DB.prepare(`INSERT OR IGNORE INTO leads(origin,url,title,status,url_key)
+   SELECT 'aihot',?,?,'reviewing',? WHERE ${peerGuard} AND NOT EXISTS(SELECT 1 FROM leads WHERE url_key=?)`)
+   .bind(input.url,offer.title,urlKey(input.url),...peerArgs(input.url,profile,peer),urlKey(input.url)).run();
+ }
  const lead=await env.DB.prepare("SELECT id,status,resolution FROM leads WHERE url=? AND origin='aihot'").bind(input.leadUrl??input.url).first<{id:number;status:string;resolution:string|null}>();
  if(!lead||lead.status==='rejected')throw new IdentityError(409,'没有可处理的 AIHOT 线索，或线索已有拒绝决定');
  const existing=await env.DB.prepare("SELECT c.id,o.id offerId,o.review_state FROM intake_candidates c LEFT JOIN benefit_entities e ON e.id=c.entity_id LEFT JOIN offers o ON o.id=e.canonical_offer_id WHERE c.extraction_version=? AND json_extract(c.raw_candidate_json,'$.candidate.id')=? AND json_extract(c.raw_candidate_json,'$.candidate.sourceId')=? LIMIT 1").bind(profile.extractionVersion,offer.id,profile.source).first<{id:string;offerId:string|null;review_state:string|null}>();
  if(existing){if(existing.review_state==='approved'&&lead.status!=='linked')await aggregateIdentityLead(env.DB,lead.id,false,{preserveRejected:true});return {outcome:existing.review_state==='approved'?'published':'resume',candidateId:existing.id,...(existing.offerId?{offerId:existing.offerId}:{})};}
+ // A late report can use a different progress post across Pacific midnight.
+ if(!peer){
+  const recovered=await env.DB.prepare(`SELECT o.id FROM intake_candidates c JOIN benefit_entities e ON e.id=c.entity_id
+   JOIN offers o ON o.id=e.canonical_offer_id WHERE c.extraction_version=? AND o.review_state='approved'
+   AND o.withdrawn_at IS NULL AND e.state='active' AND abs((c.raw_candidate_json->>'$.candidate._resetPeer.at')-?)<=43200000 LIMIT 1`)
+   .bind(profile.extractionVersion,Date.parse(offer.publishedAt!)).first<{id:string}>();
+  if(recovered)return {outcome:'manual',reason:'附近已有外部重置记录补录，需核对轮次'};
+ }
  const prior=await peers(env,profile,offer.evidence.url,offer.claimStart!);
  if(prior.exact){
   if(prior.exact.review_state==='approved'){
@@ -122,7 +142,7 @@ export async function prepareAiHotReset(env:Env,raw:AiHotResetInput):Promise<Res
  const publication=input.sourceText.split('\n')[1],offset=input.sourceText.indexOf(publication);
  const quotes=[{id:'benefit',start,end:start+quote.length,quote}];
  if(!useTerms)quotes.push({id:'publication',start:offset,end:offset+publication.length,quote:publication});
- const receipts=await store.recordCandidates({requestId:request+':candidate',observationId:obs.observationId,sourceFetchId:obs.fetchId,extractionVersion:profile.extractionVersion,extractionComplete:true,leadIds:[lead.id],candidates:[{inputId:offer.id,span:{start,end:start+quote.length,quote},quotes,facts:offer.identityFacts!,rawCandidate:{...offer,...(input.terms||input.supportingPosts||input.sourceFetch.truncated?{_aihotInput:input}:{}),...(input.aihotEvent?{_aihotEvent:input.aihotEvent}:{})}}]});
+ const receipts=await store.recordCandidates({requestId:request+':candidate',observationId:obs.observationId,sourceFetchId:obs.fetchId,extractionVersion:profile.extractionVersion,extractionComplete:true,leadIds:[lead.id],candidates:[{inputId:offer.id,span:{start,end:start+quote.length,quote},quotes,facts:offer.identityFacts!,rawCandidate:{...offer,...(peer?{_resetPeer:{at:peer.at,credit:peer.credit}}:{}),...(input.terms||input.supportingPosts||input.sourceFetch.truncated?{_aihotInput:input}:{}),...(input.aihotEvent?{_aihotEvent:input.aihotEvent}:{})}}]});
  return {outcome:'received',candidateId:receipts[0].candidateId};
 }
 export async function advanceAiHotReset(env:Env,candidateId:string):Promise<Result>{
@@ -136,8 +156,11 @@ export async function advanceAiHotReset(env:Env,candidateId:string):Promise<Resu
  const aihotEvent=display._aihotEvent===undefined?undefined:aiHotEventSchema.parse(display._aihotEvent);
  const saved=display._aihotInput?aiHotResetInput.parse(display._aihotInput):undefined;
  if(saved?.terms&&!await termsSource(env,profile,saved))return manual('官方条款地址未登记');
- const expected=buildAiHotReset(saved?{...saved,aihotEvent}:{url:row.final_url,sourceText:row.text,sourceFetch:display.sourceFetch,capturedAt:display.evidence.capturedAt,aihotEvent,...(profile.product==='codex'?{}:{product:profile.product})});
- const basis=aihotEvent?'AIHOT 事件类型、状态、时间与中文备注判定为独立重置，官方原帖已绑定作者与时间':'员工原帖判定为独立重置';
+ const expected=readAiHotReset(saved?{...saved,aihotEvent}:{url:row.final_url,sourceText:row.text,sourceFetch:display.sourceFetch,capturedAt:display.evidence.capturedAt,aihotEvent,...(profile.product==='codex'?{}:{product:profile.product})},display._resetPeer).offer;
+ const peer=display._resetPeer as PeerReading|undefined;
+ if(peer&&!await env.DB.prepare('SELECT 1 WHERE '+peerGuard).bind(...peerArgs(row.final_url,profile,peer)).first())
+  return manual('外部重置记录已停用或不再匹配');
+ const basis=display._resetPeer?'外部重置记录与官方原帖的类型、作者、时间和原文核对通过':aihotEvent?'AIHOT 事件类型、状态、时间与中文备注判定为独立重置，官方原帖已绑定作者与时间':'员工原帖判定为独立重置';
  if(expected.claimEnd!==display.claimEnd||expected.claimStart!==display.claimStart||expected.evidence.url!==row.final_url||expected.sourceText!==row.text||display.id!==expected.id||display.sourceId!==profile.source||JSON.parse(row.provenance).sourceVerified!==true||JSON.parse(row.provenance).productId!==profile.platformId)throw new IdentityError(409,'候选不属于授权自动上架范围');
  const lead=await env.DB.prepare("SELECT id,status,resolution FROM leads WHERE id=? AND origin='aihot'").bind(display.leadId??0).first<{id:number;status:string;resolution:string|null}>();
  if(!lead||lead.status==='rejected')return manual('原线索已由管理员关闭');
@@ -160,8 +183,8 @@ export async function advanceAiHotReset(env:Env,candidateId:string):Promise<Resu
   if((await peers(env,profile,expected.evidence.url,expected.claimStart!,offer.id)).ambiguous)return manual('出现同日重置，需核对轮次');
   const edit=await env.DB.prepare("SELECT 1 FROM offer_revisions WHERE offer_id=? AND author='admin' LIMIT 1").bind(offer.id).first();
   if(edit||task.material_revision!==1)return manual('审核草稿已有人工修改');
-  const grant=profile.product==='codex'?'按管理员2026-10-18授权（2026-10-22 起以 AIHOT 判定）':`按管理员${profile.authorizedOn}授权（与 Codex 同一规则）`;
-  await service.decideTask(task.id,{requestId:`aihot-reset-approve:${candidateId}:${task.revision}`,expectedRevision:task.revision,action:'approve',actor:profile.actor,role:'admin',reason:`${grant}自动上架 AIHOT ${profile.label} 独立重置事件；${basis}，身份、字段和历史拒绝守卫通过。`},{sql:"EXISTS(SELECT 1 FROM leads WHERE id=? AND status=? AND coalesce(resolution,'')=coalesce(?,'')) AND EXISTS(SELECT 1 FROM sources WHERE id=? AND enabled=1 AND auto_publish=1)",args:[lead.id,lead.status,lead.resolution,profile.source]});
+  const grant=display._resetPeer?'按管理员2026-12-28授权':profile.product==='codex'?'按管理员2026-10-18授权（2026-10-22 起以 AIHOT 判定）':`按管理员${profile.authorizedOn}授权（与 Codex 同一规则）`;
+  await service.decideTask(task.id,{requestId:`aihot-reset-approve:${candidateId}:${task.revision}`,expectedRevision:task.revision,action:'approve',actor:profile.actor,role:'admin',reason:`${grant}自动上架 AIHOT ${profile.label} 独立重置事件；${basis}，身份、字段和历史拒绝守卫通过。`},{sql:"EXISTS(SELECT 1 FROM leads WHERE id=? AND status=? AND coalesce(resolution,'')=coalesce(?,'')) AND EXISTS(SELECT 1 FROM sources WHERE id=? AND enabled=1 AND auto_publish=1)"+(peer?' AND '+peerGuard:''),args:[lead.id,lead.status,lead.resolution,profile.source,...(peer?peerArgs(row.final_url,profile,peer):[])]});
   return {outcome:'approved',candidateId,offerId:offer.id};
  }
  if(task&&['resolved','cancelled'].includes(task.state))return manual('审核已有结案决定');

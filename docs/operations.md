@@ -57,6 +57,10 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 
 **AIHOT Antigravity / Claude / Grok Bot reset（2026-11-22/23 管理员授权）**：`aihot-antigravity-resets`、`aihot-claude-resets` 与 `aihot-grok-resets` 按同一流程自动上架，产品配置在 `AIHOT_RESET_PROFILES`，各自用 `sources.auto_publish` 开关；`/api/ingest/aihot-resets` 请求体带 `product`，`/pending?product=` 分产品续传，Codex 请求格式不变。差异见 [专项说明](aihot-reset-antigravity-claude-2026-11-22.md)。
 
+**外部重置记录（2026-12-28 授权）**。管理员分别向 `POST /api/admin/sources` 提交 `{"kind":"reset_peer","tier":"lead","url":"<HTTPS 地址>","config":{"format":"json","product":"codex"}}` 和相同结构的 RSS 配置，后者将 `config` 换成 `{"format":"rss","products":{"ChatGPT & Codex":"codex","Google Antigravity":"antigravity","Claude":"claude","Grok Bot":"grok"}}`。JSON 的 `regular` 为直接重置，其余为重置卡，可用 `creditTypes` 数组限定卡类型。存好返回的 ID，停用时向 `POST /api/admin/sources/:id/enabled` 提交 `{"on":false,"reason":"暂停对账"}`。只读验收用 `npx tsx scripts/reset-crosscheck.ts --dry <config.json>`，配置文件为上述请求体数组，放在仓库外。
+
+Worker 每小时 :27 各读一次（15 秒超时），缓存最近 72 小时的事件，满 60 分钟按同产品同帖优先、再按 12 小时内最近时间一对一匹配。Worker 直接核实登记原帖并按原开关补录，避免等待 Actions。:07 加急提醒重新检查宽限期与上架状态，`reset_mismatch` 按事件提醒一次，补上后恢复。空列表、格式变动和读取失败连续 48 小时才告警。
+
 | 执行方 | 时间基准与调度 | 工作 |
 |---|---|---|
 | Worker | UTC 00:00每日 | 配置了webhook时发飞书日报 |

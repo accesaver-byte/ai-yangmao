@@ -101,13 +101,20 @@ function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHot
  return {banked,number,eventDay:resetPacificDay(new Date(at)),...(landsBy?{landsBy}:{}),...(scope?{scope}:{})};
 }
 /** Older candidates carry no AIHOT event; their English post is read as before. */
-function readStaffText(body:string,timestamp:number):ResetReading {
+export type PeerReading={at:number;credit:boolean};
+function readStaffText(body:string,timestamp:number,peer?:PeerReading):ResetReading {
  // Employee announcements can include conversational text and line breaks before the reset.
  const numbered=/\bday\s*(\d+)\s*\/[\s\S]*?\breset\b/i.exec(body);
  const banked=/\b(?:loading|issuing|giving|granting|adding)\b[\s\S]{0,180}\bbanked reset\b/i.test(body);
- if(!numbered&&!banked&&!/\bglobal reset\b/i.test(body))throw new AiHotResetReviewRequired('只有进度、计划或未知重置形式，保留常规审核');
+ if(peer){
+  if(Math.abs(timestamp-peer.at)>60000||/^@|\b(?:password|tomorrow|maybe|perhaps|hypothetical|considering|discussing|rumor|rumour|incorrect|denied|recurring|every|daily|next week|scheduled|postponed|delayed|weekly reset|monthly reset|reminder|if|would|could|should|isn['’]t|didn['’]t)\b/i.test(body)
+   ||!/(?:\b(?:global|usage|limit|quota|full|banked|free|extra|codex|claude|antigravity|grok) resets?\b|\breset(?:ting)? (?:\w+ ){0,4}(?:limits?|quotas?|usage|everyone|all)\b|\b(?:limits?|quotas?|usage) (?:\w+ ){0,3}reset\b|\breset (?:is live|has landed|day)\b|\bday\s*\d+\s*\/[^?]*\breset\b)/i.test(body)
+   ||(peer.credit&&/\b(?:automatic(?:ally)?|global reset)\b/i.test(body))
+   ||(!peer.credit&&/\b(?:banked|claim|redeem|save for later|reset card)\b/i.test(body)))
+   throw new AiHotResetReviewRequired('原帖未确认本次独立重置');
+ }else if(!numbered&&!banked&&!/\bglobal reset\b/i.test(body))throw new AiHotResetReviewRequired('只有进度、计划或未知重置形式，保留常规审核');
  // Check the whole sentence so admitting longer announcements cannot hide a distant denial.
- const statements=body.replace(/\.{2,}|…+/g,' ').replace(/\s+/g,' ');
+ const statements=(peer?body.replace(/\breset(?:ting|s)\b/gi,'reset'):body).replace(/\.{2,}|…+/g,' ').replace(/\s+/g,' ');
  const nearbyUncertain=/\b(?:no|not|never|cancelled|canceled|won['’]t|might|may)\b.{0,40}\breset\b|\breset\b.{0,30}\b(?:every|daily|twice|two times|week|next week)\b|\b(?:every|daily|twice)\b.{0,30}\breset\b/i.test(body);
  if(nearbyUncertain||/\b(?:no|not|never|cancelled|canceled|won['’]t|might|may)\b[^.!?]*\breset\b|\breset\b[^.!?]*\b(?:every|daily|twice|two times|week|next week)\b|\b(?:every|daily|twice)\b[^.!?]*\breset\b/i.test(statements))throw new AiHotResetReviewRequired('非确定单次重置，保留常规审核');
  if(/\breset\b[^.!?]*\b(?:not|never|no|cannot|won['’]t|isn['’]t|cancel\w*|might|may)\b/i.test(statements))throw new AiHotResetReviewRequired('已取消或不确定重置，保留常规审核');
@@ -117,7 +124,7 @@ function readStaffText(body:string,timestamp:number):ResetReading {
  const schedule=body.replace(/\bsee you(?: again)? tomorrow\b/gi,'');
  const tomorrow=/(?:reset|land(?:ing)?|arriv(?:e|ing)|be there|available)[^.!?\n]{0,60}\btomorrow\b|\btomorrow\b[^.!?\n]{0,60}(?:reset|land(?:ing)?|arriv(?:e|ing))/i.test(schedule);
  const date=new Date(timestamp);if(tomorrow)date.setUTCDate(date.getUTCDate()+1);
- return {banked,number:numbered?.[1]??null,eventDay:resetPacificDay(date)};
+ return {banked:peer?.credit??banked,number:numbered?.[1]??null,eventDay:resetPacificDay(peer?new Date(peer.at):date)};
 }
 const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
 /** "Use it anytime before December 10 at 2:00PM PT" → the last day a banked reset can be used, on or after the issue day. */
@@ -133,7 +140,7 @@ export function useByDays(body:string,eventDay:string):string[] {
  }
  return days;
 }
-function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:AiHotEvent){
+function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:AiHotEvent,peer?:PeerReading){
  const key=officialStatusKey(input.url),id=key?.split('/').at(-1),author=key?.split('/')[1]??'',at=xPostTime(input.url);
  if(!id||!profile.handles.includes(author)||at==null)throw Error(profile.product==='codex'?'不是登记的 Tibo 重置原帖':`不是登记的 ${profile.label} 重置原帖`);
  const lines=input.sourceText.split('\n');
@@ -150,15 +157,15 @@ function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:Ai
    !/(?:…|\.\.\.)(?:\s*https:\/\/t\.co\/\w+)*$/.test(body)||!/\breset(?:s|t?ing)?\b/i.test(own?.fullOriginalText||own?.originalText||''))
    throw new PostMismatch('官方原帖正文被截断，保留常规审核');
  }
- const reading=event?readAiHotEvent(event,id,body,profile,author):readStaffText(body,timestamp);
+ const reading=event?readAiHotEvent(event,id,body,profile,author):readStaffText(body,timestamp,peer);
  return {reading,id,author,lines,body,timestamp};
 }
 const monthDay=(value:string)=>`${Number(value.slice(5,7))} 月 ${Number(value.slice(8,10))} 日`;
 /** A deterministic template for independent announcements, never model-generated fields or progress replies. */
-export function readAiHotReset(input:AiHotResetInput):{offer:OfferIn;scope?:string} {
+export function readAiHotReset(input:AiHotResetInput,peer?:PeerReading):{offer:OfferIn;scope?:string} {
  const profile=AIHOT_RESET_PROFILES[input.product??'codex'],codex=profile.product==='codex';
- if(!input.aihotEvent&&!codex)throw new AiHotResetReviewRequired('没有 AIHOT 事件判定，保留常规审核');
- const {reading:{banked,number,eventDay,landsBy,scope},id,author,lines,body,timestamp}=readPost(input,profile,input.aihotEvent);
+ if(!input.aihotEvent&&!codex&&!peer)throw new AiHotResetReviewRequired('没有 AIHOT 事件判定，保留常规审核');
+ const {reading:{banked,number,eventDay,landsBy,scope},id,author,lines,body,timestamp}=readPost(input,profile,input.aihotEvent,peer);
  const presentation=input.aihotEvent?.presentation;
  let quote=body,useBy:string|null=null,termsBenefit=false;
  if(banked&&(profile.product==='antigravity'||profile.product==='grok'))throw new AiHotResetReviewRequired(`${profile.label} 重置卡没有自动模板，保留常规审核`);

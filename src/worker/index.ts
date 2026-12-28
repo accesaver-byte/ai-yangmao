@@ -164,7 +164,7 @@ app.get('/api/meta', async c => c.json(await readCollectionStatus(c.env.DB)));
 /** 覆盖范围页：监控了哪些渠道、健康状况。不含任何密钥或内部地址以外的信息。 */
 app.get('/api/coverage', async c => {
   const d = db(c.env);
-  const srcs = await d.select({ kind: s.sources.kind, enabled: s.sources.enabled, failStreak: s.sources.failStreak, lastOkAt: s.sources.lastOkAt, createdAt: s.sources.createdAt, platformId: s.sources.platformId, url: s.sources.url, config: s.sources.config }).from(s.sources);
+  const srcs = await d.select({ kind: s.sources.kind, enabled: s.sources.enabled, failStreak: s.sources.failStreak, lastOkAt: s.sources.lastOkAt, createdAt: s.sources.createdAt, platformId: s.sources.platformId, url: s.sources.url, config: s.sources.config }).from(s.sources).where(sql`kind<>'reset_peer'`);
   const [{ n: platforms }] = await d.select({ n: sql<number>`count(*)` }).from(s.platforms).where(eq(s.platforms.status, 'approved'));
   const collection = await readCollectionStatus(c.env.DB);
   const byKind: Record<string, { total: number; enabled: number; failing: number }> = {};
@@ -602,7 +602,7 @@ ingest.post('/offers', async c => {
 /** 管线取待抓的信源，附带上次的内容哈希，用于判断有没有变化。 */
 ingest.get('/sources', async c => {
   const d = db(c.env);
-  const rows = await d.select().from(s.sources).where(eq(s.sources.enabled, true));
+  const rows = await d.select().from(s.sources).where(sql`enabled=1 AND kind<>'reset_peer'`);
   const last = await c.env.DB.prepare(
     'SELECT source_id, hash, text FROM snapshots WHERE id IN (SELECT MAX(id) FROM snapshots GROUP BY source_id)',
   ).all<{ source_id: string; hash: string; text: string | null }>();
@@ -637,7 +637,7 @@ ingest.post('/snapshots', async c => {
   if (!body.success) return c.json({ error: '数据格式不正确', issues: body.error.issues }, 400);
   const b = body.data, d = db(c.env), nowIso = new Date().toISOString();
   const [src] = await d.select().from(s.sources).where(eq(s.sources.id, b.sourceId));
-  if (!src) return c.json({ error: '没有这个信源' }, 404);
+  if (!src || src.kind==='reset_peer') return c.json({ error: '没有这个信源' }, 404);
   if (!b.ok) {
     await d.update(s.sources).set({ failStreak: src.failStreak + 1, lastError: b.error ?? '抓取失败' }).where(eq(s.sources.id, b.sourceId));
     return c.json({ failStreak: src.failStreak + 1 });
