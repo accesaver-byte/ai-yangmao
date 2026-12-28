@@ -507,7 +507,7 @@ export async function extract(platformName: string, url: string, text: string, l
         const normalized = tidy(o);
         assertClaimDatePrecision(normalized.claimStart,evidence,'claimStart');
         assertClaimDatePrecision(normalized.claimEnd,evidence,'claimEnd');
-        const candidate=applyNetworkRequirements({...normalized,platformId:(o as Extracted&{platformId?:string}).platformId??(opts.platformIds?.length===1?opts.platformIds[0]??undefined:undefined)},url);
+        const candidate=applyNetworkRequirements({...normalized,platformId:(o as Extracted&{platformId?:string}).platformId??(opts.platformIds?.length===1?opts.platformIds[0]??undefined:undefined)},url,evidence);
         return { ...candidate,valuationSources, publishedAt: groundedPublication(o.publishedAt, normalized.publishedAt, evidence), excerpts: keepVerbatim(o.excerpts, evidence) };
       });
       return { offers, ...(leadResult?{leadAssessment:leadResult.assessment}:{}), tokens, costCny, provider: p.name };

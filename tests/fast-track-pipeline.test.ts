@@ -197,3 +197,19 @@ it('stops after a successful first DeepSeek review with thinking disabled',async
  expect(requests).toHaveLength(1);
  expect(JSON.parse(String(requests[0][1]?.body)).thinking.type).toBe('disabled');
 });
+
+it('reports paid field conflicts separately from free retries and provider failures',async()=>{
+ const h=harness({jobOverride:{ownerFields:{sourceTz:'Mars/Somewhere'}},errorsBeforeOwner:1});
+ const {runFastTrack}=await import('../pipeline/fast-track');
+ await runFastTrack(options());
+ expect(h.called('generativelanguage')).toHaveLength(2);
+ expect(h.called('api.deepseek.com')).toHaveLength(1);
+ expect(h.result().paidFieldIssues).toEqual([expect.stringContaining('sourceTz')]);
+});
+
+it('also reports validation errors from paid semantic review',async()=>{
+ const h=harness({freeStatus:429,reviewBadQuotes:true,errorsBeforeOwner:1});
+ const {runFastTrack}=await import('../pipeline/fast-track');
+ await runFastTrack(options());
+ expect(h.result().paidFieldIssues?.length).toBeGreaterThan(0);
+});

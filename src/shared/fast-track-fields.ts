@@ -34,10 +34,11 @@ export function mergeFastTrackFields(extracted: FastTrackFields, owner: FastTrac
   // A bare `member` used to fail the listing schema with no field for the owner to fix (Higgsfield Wan 3.0, 2026-10-16/17).
   if (fields.requirements !== undefined) fields.requirements = normalizeRequirements(fields.requirements, platformName);
   fields.valueText = typeof owner.valueText === 'string' && owner.valueText.trim() ? owner.valueText : benefit;
-  if (owner.claimEnd) fields.endKind = 'date';
   // Models often call an open-ended preview “standing”; only standing/apply offers may be (owner choices are kept).
   const recurring = fields.type === 'standing' || fields.type === 'apply';
-  if (!owner.endKind && !owner.claimEnd && recurring !== (fields.endKind === 'standing')) fields.endKind = recurring ? 'standing' : 'unknown';
+  if (recurring) fields.endKind = 'standing';
+  else if (owner.claimEnd) fields.endKind = 'date';
+  else if (!owner.endKind && fields.endKind === 'standing') fields.endKind = 'unknown';
   if (typeof fields.sourceTz === 'string') {
     const offset = /^(?:UTC|GMT)\s*([+-])(\d{1,2})(?::00)?$/i.exec(fields.sourceTz.trim());
     if (offset && Number(offset[2]) <= 14) fields.sourceTz = Number(offset[2]) === 0 ? 'UTC' : `Etc/GMT${offset[1] === '+' ? '-' : '+'}${Number(offset[2])}`;

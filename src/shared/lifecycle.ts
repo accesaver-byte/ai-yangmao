@@ -49,7 +49,13 @@ export function zonedTime(date: string, time: string, tz: string): Date {
 }
 
 export const claimStartAt = (o: OfferTiming) => (o.claimStart ? zonedTime(o.claimStart, '00:00:00', o.sourceTz) : null);
-export const claimEndAt = (o: OfferTiming) => (o.endKind === 'date' && o.claimEnd ? zonedTime(o.claimEnd, '23:59:59', o.sourceTz) : null);
+export function claimDeadline(o: OfferTiming) {
+  return o.endKind === 'date' || (o.endKind === 'standing' && !isLimited(o.type)) ? o.claimEnd : null;
+}
+export function claimEndAt(o: OfferTiming) {
+  const date = claimDeadline(o);
+  return date ? zonedTime(date, '23:59:59', o.sourceTz) : null;
+}
 
 export function isLimited(type: OfferType) {
   return type !== 'standing' && type !== 'apply';
@@ -86,10 +92,10 @@ export const isClaimable = (s: LiveStatus) => s === 'active' || s === 'ending' |
 
 /**
  * 某一天（按访问者时区）这条限时羊毛是否有效：领取区间与当天 00:00–23:59:59 有交集。
- * 用于日历和 /on <日期> 查询。常驻与申请制不参与按日查询。
+ * 用于日历和 /on <日期> 查询。常驻与申请制仅在有截止日时参与按日查询。
  */
 export function activeOnDate(o: OfferTiming, date: string, viewerTz: string): boolean {
-  if (!isLimited(o.type)) return false;
+  if (!isLimited(o.type) && !claimDeadline(o)) return false;
   const dayStart = zonedTime(date, '00:00:00', viewerTz).getTime();
   const dayEnd = zonedTime(date, '23:59:59', viewerTz).getTime();
   const start = claimStartAt(o)?.getTime() ?? (o.discoveredAt ? Date.parse(o.discoveredAt) : -Infinity);

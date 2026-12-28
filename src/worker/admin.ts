@@ -33,7 +33,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import * as s from '../db/schema';
-import { claimEndAt, isClaimable, liveStatus, missingEvidence } from '../shared/lifecycle';
+import { claimDeadline, claimEndAt, isClaimable, liveStatus, missingEvidence } from '../shared/lifecycle';
 import { offerIn } from '../shared/ingest';
 import { SECTIONS, blocking, checkOffer } from '../shared/spec';
 import { haoScore } from '../shared/score';
@@ -62,7 +62,10 @@ export function shortCode(id: string): string {
 
 const TYPE_L: Record<string, string> = { new: '注册新人礼', trial: '应用尝鲜', free: '限时免费开放', perk: '会员福利', topup: '充值赠送', gift: '会员免费送', standing: '常驻免费额度', apply: '申请制' };
 const md = (d: string) => `${Number(d.slice(5, 7))}月${Number(d.slice(8, 10))}日`;
-const endText = (o: OfferRow) => (o.endKind === 'date' && o.claimEnd ? `${md(o.claimEnd)}截止` : o.endKind === 'unknown' ? '截止未知' : '常驻');
+function endText(o: OfferRow) {
+  const date = claimDeadline(o);
+  return date ? `${md(date)}截止` : o.endKind === 'unknown' ? '截止未知' : '常驻';
+}
 
 function view(o: OfferRow, platformName: string, now = new Date()) {
   return {
@@ -674,7 +677,7 @@ type ThemeOffer = { type: string; audience: string; requirements: string[]; moda
 export const DAILY_THEMES: { key: string; title: string; short: string; match: (o: ThemeOffer) => boolean }[] = [
   { key: 'newuser', title: '🎁 今日专题 · 新人注册礼', short: '新人礼', match: o => o.type === 'new' },
   { key: 'member', title: '👑 今日专题 · 会员与老用户福利', short: '会员福利', match: o => o.type === 'perk' || o.type === 'gift' || o.audience === 'old' },
-  { key: 'standing', title: '🏆 今日专题 · 常驻额度（一直能薅）', short: '常驻额度', match: o => o.type === 'standing' },
+  { key: 'standing', title: '🏆 今日专题 · 常驻额度', short: '常驻额度', match: o => o.type === 'standing' },
   { key: 'limited', title: '⏳ 今日专题 · 限时免费开放', short: '限时免费', match: o => o.type === 'free' || o.type === 'trial' },
   { key: 'student', title: '🎓 今日专题 · 学生与教师专享', short: '学生专享', match: o => o.requirements.includes('student') },
   { key: 'media', title: '🎨 今日专题 · 图像、视频与语音', short: '多模态', match: o => o.modalities.some(m => m !== 'text') },

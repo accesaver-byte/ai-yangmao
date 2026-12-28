@@ -223,3 +223,13 @@ it('sends the UTC minute and the New York date and requires pagesToRead in the m
   const schema = answerJsonSchema() as any;
   expect(schema.properties.answers.items.required).toContain('pagesToRead');
 });
+
+it.each(['pipeline/learned-rules.md','scripts/duty/prompt.md'])('keeps the four December 28 intake decisions in %s',path=>{
+ const rules=readFileSync(path,'utf8');
+ expect(rules).toMatch(/看广告.*数额官方未写明/);
+ expect(rules).toMatch(/国家.*城市.*年龄/);
+ expect(rules).toContain('旅行者本来就要付的住宿，入住后不用另外付费就能领 AI 会员或额度的可收，写清条件。为领赠额而购物、充值、升级或额外消费的仍不收。');
+ if(path.endsWith('prompt.md')) expect(rules).toContain('| ordinary_discount | 首购、首充、升级、消费后才送的；首月几折；八折这类小折扣 |');
+ else expect(rules).toContain('除上面的旅行住宿外，消费返利');
+ expect(rules).toMatch(/积分.*AI 调用.*AI 会员/);
+});
