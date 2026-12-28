@@ -10,7 +10,7 @@ description: AI 羊毛牧场（ai-yangmao.com）审核单条羊毛的完整流�
 ## 先读这些（都在项目里，以它们为准）
 
 - `docs/data-contract.md`：每个字段喂哪些栏目、哪些缺了会拦截。审核前必须知道“这个字段影响哪里”。
-- 平台画像（D1 `platform_profiles`）：各平台的特点（怎么拆条、用什么单价折算、以哪个渠道为准、哪些只能实测）。用 `GET /api/admin/screening/profiles/<平台ID>` 读取。`show` 打印的“平台要点”来自已冻结的 `pipeline/platform-notes.md`，只在没有画像时参考。
+- 平台画像（D1 `platform_profiles`）：各平台的特点（怎么拆条、用什么单价折算、以哪个渠道为准、哪些只能实测）。`show` 通过 `GET /api/admin/screening/profiles/<平台ID>` 打印现行平台要点和修订号。线上没有画像或读取失败时会说明原因，再显示已冻结的 `pipeline/platform-notes.md`，仅供参考。
 - `pipeline/learned-rules.md`：管理员历次纠正归纳出的通用规则。
 - `docs/operations.md`：当前命令、角色权限和发布检查。设计文档的历史决策不能覆盖数据合同和最新规则。
 
