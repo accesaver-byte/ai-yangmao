@@ -1,6 +1,6 @@
 # 文档索引
 
-当前文档校对：2026-10-15。按下面的职责找现役答案；带日期的记录仅证明当次操作与快照，不能据此批准活动或推断当前数量。
+当前文档校对：2026-12-28。按下面的职责找现役答案；带日期的记录仅证明当次操作与快照，不能据此批准活动或推断当前数量。
 
 ## 现役文档
 
@@ -8,7 +8,7 @@
 |---|---|
 | 字段含义、展示影响、审核与提案边界 | [数据合同](data-contract.md) |
 | 收不收、如何分类、如何估值 | [通用规则](../pipeline/learned-rules.md)；由实际抽取请求加载 |
-| 某个平台的官方渠道、资格、特殊口径 | [平台要点](../pipeline/platform-notes.md)；保留核验日期，变化后重新核实 |
+| 某个平台的官方渠道、资格、特殊口径 | D1 平台画像 `platform_profiles`，[读写接口](operations.md#模型预算与回归)；[平台要点](../pipeline/platform-notes.md)是冻结的历史快照，只在没有画像时回退 |
 | 值班编辑、等待期、抽查与撤销 | [运行说明](duty-editor.md) · [服务端运维](operations.md#值班编辑) |
 | 系统组件、状态和整体数据流 | [架构](design.md) |
 | 社区稿如何自动寻找官方出处 | [自动官方复核](official-review-workflow.md) |
@@ -16,11 +16,13 @@
 | 逐条审核的操作流程 | [仓库审核技能](../.claude/skills/yangmao-review/SKILL.md) |
 | 外部 Agent 查询与 MCP 接入 | [公开接入规格](specs/public-agent-access.md) / [公开 Skill](../integrations/agent/ai-yangmao-public/SKILL.md) |
 | Hermes 的查询和管理操作 | [Hermes 接入模板](../integrations/hermes/ai-yangmao/SKILL.md)；安装副本需单独核对 |
-| 最近一次知识与运行态核对 | [2026-11-24 整理凭证](closeout-2026-11-24.md)（前一次：[2026-10-28](closeout-2026-10-28.md)） |
+| 最近一次知识与运行态核对 | [2026-12-28 整理凭证](closeout-2026-12-28.md)（前一次：[2026-11-24](closeout-2026-11-24.md)） |
 
 ## 方案与实施范围
 
-- [紧急福利优先处理第一版（本地）](urgent-review-local-2026-10-18.md)：待审顶部紧急区、人工排序偏好、核实优先级；尚未部署，不含新增定时任务和提醒。
+- 值班编辑 [设计](superpowers/specs/2026-12-27-duty-editor-design.md) / [实施计划](superpowers/plans/2026-12-27-duty-editor.md)：2026-12-28 上线，现行行为以[运行说明](duty-editor.md)为准。
+
+- [紧急福利优先处理第一版](urgent-review-local-2026-10-18.md)：待审顶部紧急区、人工排序偏好、核实优先级；2026-10-28 随 PR #140 上线，提醒另见[运维](operations.md#管理员提醒和故障恢复2026-12-27)。
 
 - [线索筛选重设计](superpowers/specs/2026-10-12-lead-screening-redesign-design.md) / [实施计划](superpowers/plans/2026-10-12-lead-screening-redesign.md)：筛选在身份系统之前记录判定与紧急度；里程碑 1 为影子模式，不关闭、不重排、不发布。
 
@@ -44,10 +46,9 @@
 
 ## 发布、事故与工作流查证
 
-- [PR #90 review 修复](pr90-review-2026-10-21.md)：保留主线修复的 rebase、五类功能回归、紧急排序权限和迁移前置条件；未合并或部署。
+- [PR #90 review 修复](pr90-review-2026-10-21.md)：保留主线修复的 rebase、五类功能回归、紧急排序权限和迁移前置条件；原 PR 已关闭，内容由 PR #140 合并上线。
 
-- [Windows 开发兼容与公开 Agent 接入（本地）](agent-windows-2026-10-20.md)：两项兼容修复、PowerShell 安装器、按系统与客户端展示 Skill / MCP 配置，以及本地验证与未发布边界。
-- [Windows 与 Agent 接入复查（本地）](agent-windows-2026-10-21.md)：兼容问题修复、回归结果、Codex / Claude Code 的 Skill 与 MCP 真实调用，以及尚未完成的桌面 GUI 和官网安装资产验收。
+- [Windows 开发兼容与公开 Agent 接入](agent-windows-2026-10-20.md) / [复查](agent-windows-2026-10-21.md)：兼容修复、PowerShell 安装器、Skill 与 MCP 配置及真实调用；2026-10-21 随 PR #119、#120 上线，文中的“未发布”是当时状态，桌面 GUI 没有验收记录。
 
 - [OpenRouter 官方模型证据与审核恢复](openrouter-evidence-recovery-2026-10-18.md)：官方短帖补证、误关恢复、负面学习纠正与平台要点。
 
@@ -74,7 +75,7 @@
 
 ## 条目审核与厂商接入记录
 
-这些文件是核验与操作记录，不能覆盖通用规则、平台要点或后台当前状态。
+这些文件是核验与操作记录，不能覆盖通用规则、平台画像或后台当前状态。
 
 | 记录 | 查证用途 |
 |---|---|
@@ -94,8 +95,10 @@
 
 ## 更新约定
 
-现役机制就地更新，不追加一份平行说明。字段改变同步数据合同，调度/接口改变同步运维及架构；平台事实写平台要点，具体审核过程留在带日期记录。发布和生产读回分别留证；日期、审核状态、源启停和数量变动时重新读取，不能改写历史记录冒充新验证。
+现役机制就地更新，不追加一份平行说明。字段改变同步数据合同，调度/接口改变同步运维及架构；平台事实写 D1 画像，具体审核过程留在带日期记录。发布和生产读回分别留证；日期、审核状态、源启停和数量变动时重新读取，不能改写历史记录冒充新验证。
 
 - [已批准活动重复入队事故](incident-2026-10-10-approved-review-drift.md)：语言/摘录漂移、固定公告别名与核验失败幂等。
 
 发布凭证：[2026-10-10去重兼容发布](dedupe-release-2026-10-10.md)。
+
+其余带日期的文件（`closeout-*`、`incident-*`、`valuation-*`、`network-requirements-*`、`audits/` 等）都是当次凭证，按文件名查，不作现行答案。
