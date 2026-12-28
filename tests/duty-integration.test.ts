@@ -216,6 +216,14 @@ it.each(['terms-v1', 'terms-v2'] as const)(
       expect(Date.parse(String(listing().due_at)) - Date.parse(String(listing().created_at))).toBeGreaterThanOrEqual(
         20 * 3600000,
       );
+      const firstDue = listing().due_at;
+      const rerun = await runDuty(
+        { api, read, judge, now: Date.now, log: () => {} },
+        { minutes: 75, maxCalls: 5, backfill: 0 },
+      );
+      expect(rerun).toMatchObject({ ok: true, stats: { seen: 0, waiting: 0, asked: 0 } });
+      expect(listing().due_at).toBe(firstDue);
+      expect(f.sqlite.prepare("select count(*) n from duty_decisions where state='waiting'").get()).toEqual({ n: 1 });
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(Date.now() + 24 * 3600000);
       const later = await runDuty(
@@ -231,9 +239,9 @@ it.each(['terms-v1', 'terms-v2'] as const)(
         { minutes: 75, maxCalls: 0, backfill: 0 },
       );
       expect(later.ok).toBe(true);
-      expect(publications).toEqual([0, 1]);
+      expect(publications).toEqual([0, 0, 1]);
       expect(listing()).toMatchObject({ review_state: 'approved', state: 'done', value_text: '注册赠送 30 美元额度' });
-      expect(f.sqlite.prepare('select count(*) n from duty_runs where ok=1').get()).toEqual({ n: 2 });
+      expect(f.sqlite.prepare('select count(*) n from duty_runs where ok=1').get()).toEqual({ n: 3 });
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
@@ -418,7 +426,7 @@ it.each(['same', 'park'] as const)(
       });
       await run();
       expect(reads.at(-1)).toBe(moved);
-      expect(calls).toHaveLength(1);
+      expect(calls).toHaveLength(verdict === 'park' ? 2 : 1);
       f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?)").run(replacement);
       expect(f.sqlite.prepare('select count(*) n from offer_passages').get()).toEqual({ n: 0 });
       const list = await api<{ items: any[] }>('/work?kind=offer');
@@ -487,7 +495,8 @@ it('reads a newly suggested WorkBuddy page and rejudges once before any submissi
         expect(pages.some((p) => p.url === address)).toBe(false);
         return [a];
       }
-      expect(b.problems?.[item.ref]).toEqual(['page_added:' + address]);
+      expect(b.problems?.[item.ref]).toEqual(['page_added:' + address, 'search_enabled']);
+      expect(b.search).toBe(true);
       expect(pages.some((p) => p.official && p.text.includes(benefit))).toBe(true);
       expect(rounds.size).toBe(0);
       return [
@@ -710,3 +719,83 @@ it('opens search when the watched discussion is not eligible to support an updat
     f.sqlite.close();
   }
 });
+
+it.each(['lead', 'card'])(
+  'rereads unregistered issuer pages for a %s and keeps the full proposal for admission only',
+  async (kind) => {
+    const f = fixture();
+    try {
+      const { api } = localRoutes(f);
+      if (kind === 'lead')
+        f.sqlite.exec(`update leads set title='Morph 学生福利',resolution='{"status":"manual"}' where id=1`);
+      else await f.seed('reassigned');
+      const address = 'https://www.morphllm.com/students',
+        alternate = 'https://www.morphllm.com/education';
+      const text = 'Students receive free access to Morph Pro.';
+      const read = pageReader(async (url) => ({
+        text: text + ' Program terms apply.'.repeat(16),
+        originalUrl: url,
+        finalUrl: url,
+        fetchedUrl: url,
+        via: 'direct',
+        sourceVerified: true,
+      }));
+      let calls = 0;
+      const judge: Judge = async (b) => {
+        const { item, pages } = b.items[0],
+          a = parked(item.ref);
+        calls++;
+        if (kind === 'card' && calls === 1) return [{ ...a, verdict: 'reject', rejectCategory: 'wrong_platform' }];
+        if (!b.problems?.[item.ref]?.some((code) => code.startsWith('page_added:')))
+          return [{ ...a, officialUrl: address, pagesToRead: [alternate] }];
+        expect(b.problems[item.ref]).toContain('page_added:' + address + '、' + alternate);
+        expect(pages.filter((p) => [address, alternate].includes(p.url)).map((p) => p.official)).toEqual([
+          false,
+          false,
+        ]);
+        return [
+          dutyAnswer.parse({
+            ...a,
+            verdict: 'new',
+            officialUrl: address,
+            fields: {
+              title: 'Morph 学生福利',
+              type: 'gift',
+              requirements: ['student'],
+              valueText: '学生免费使用 Morph Pro',
+            },
+            snippets: [text],
+          }),
+        ];
+      };
+      const result = await runDuty(
+        { api, judge, read, now: Date.now, log: () => {} },
+        { maxCalls: 3, minutes: 5, backfill: 0 },
+      );
+      expect(calls).toBe(kind === 'lead' ? 2 : 3);
+      expect(result.stats).toMatchObject({ parked: 1, done: 0, waiting: 0, left: 0 });
+      const stored = f.sqlite.prepare('select state,detail_json from duty_decisions').get() as any;
+      expect(stored.state).toBe('parked');
+      expect(JSON.parse(stored.detail_json)).toMatchObject({
+        problems: ['new_vendor'],
+        newVendorKey: address,
+        answer: {
+          fields: {
+            title: 'Morph 学生福利',
+            type: 'gift',
+            valueText: '学生免费使用 Morph Pro',
+            requirements: ['student'],
+            steps: [],
+            models: [],
+          },
+          snippets: [text],
+        },
+      });
+      expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 0 });
+      expect(f.sqlite.prepare("select count(*) n from leads where origin='telegram'").get()).toEqual({ n: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+      f.sqlite.close();
+    }
+  },
+);

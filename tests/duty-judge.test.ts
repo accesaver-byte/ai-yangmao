@@ -2,7 +2,15 @@ import { it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { writeFileSync, existsSync, readFileSync } from 'node:fs';
-import { codexJudge, JudgeFailed, JudgeBreach, JudgeUnavailable, LOCKED, type Batch } from '../scripts/duty/judge';
+import {
+  codexJudge,
+  parked,
+  JudgeFailed,
+  JudgeBreach,
+  JudgeUnavailable,
+  LOCKED,
+  type Batch,
+} from '../scripts/duty/judge';
 import { answerJsonSchema } from '../src/shared/duty';
 
 const batch: Batch = {
@@ -169,4 +177,49 @@ it('gives the CLI nullable controlled enums for all fixed display fields', async
     const defined = options.find((s: any) => s.type !== 'null');
     expect((defined.items ?? defined).enum).toContain(value);
   }
+});
+it('does not pass the optional reader credential to the judge', async () => {
+  vi.stubEnv('EXA_API_KEY', 'synthetic-reader-only');
+  try {
+    const { judge, run, inputs } = fake();
+    await judge({ ...batch, search: true });
+    const [, args, options] = run.mock.calls[0];
+    expect(options.env).not.toHaveProperty('EXA_API_KEY');
+    expect(JSON.stringify([args, options.env, inputs])).not.toContain('synthetic-reader-only');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it.each(['list_mcp_resources', 'list_mcp_resource_templates'])(
+  'permits only the codex resource listing %s',
+  async (tool) => {
+    const event = (server: string) =>
+      JSON.stringify({
+        type: 'item.started',
+        item: { id: 'item_3', type: 'mcp_tool_call', server, tool, arguments: {} },
+      });
+    const accepted = { ...parked('lead:one'), verdict: 'reject', rejectCategory: 'non_ai' };
+    const output = JSON.stringify({ answers: [accepted] });
+    const good = fake(output, event('codex'));
+    expect(await good.judge(batch)).toEqual([accepted]);
+    expect(good.run.mock.results[0].value.kill).not.toHaveBeenCalled();
+    const bad = fake(output, event('other'));
+    await expect(bad.judge(batch)).rejects.toMatchObject({ tool });
+    expect(bad.run.mock.results[0].value.kill).toHaveBeenCalledWith('SIGKILL');
+  },
+);
+it('reports only the sanitized tool name from a blocked item', async () => {
+  const tool = 'view_image!!\n:' + 'x'.repeat(90);
+  const bad = fake(
+    undefined,
+    JSON.stringify({ type: 'item.started', item: { type: 'mcp_tool_call', tool, server: 'codex' } }),
+  );
+  await expect(bad.judge(batch)).rejects.toMatchObject({ tool: 'view_image:' + 'x'.repeat(49) });
+});
+it('sends the UTC minute and the New York date and requires pagesToRead in the model schema', async () => {
+  const { judge, inputs } = fake();
+  await judge({ ...batch, today: '2026-12-27', now: '2026-12-28T01:08Z' });
+  expect(JSON.parse(inputs[0])).toMatchObject({ today: '2026-12-27', now: '2026-12-28T01:08Z' });
+  const schema = answerJsonSchema() as any;
+  expect(schema.properties.answers.items.required).toContain('pagesToRead');
 });

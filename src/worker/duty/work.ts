@@ -270,6 +270,12 @@ export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string)
          (state in ('waiting','asked') and (task_id is null or exists(select 1 from review_tasks t where t.id=d.task_id and t.state in ('open','manual','checking')))))
          and not (coalesce(json_extract(detail_json,'$.step'),'')='close' or json_extract(detail_json,'$.problems[0]') is 'source_changed')
         union all
+        -- The source card and the draft it created have distinct refs. A later revision
+        -- is for settlement to check, never permission for a same-day run to edit again.
+        select 'card:'||d.task_id,d.revision,d.state,d.created_at,1
+          from duty_decisions d join review_tasks t on t.id=d.task_id
+         where d.state in ('waiting','asked') and t.state in ('open','manual','checking')
+        union all
         -- Resolving an identity card can create a different initial task. The guard failed on that draft, at its post-edit revision.
         select 'card:'||task_id,cast(max(task_revision) as text),state,max(created_at),count(*) from duty_decisions
          where state='parked' and json_extract(detail_json,'$.problems[0]')='approval_guard' and verdict='new' group by task_id,state

@@ -9,6 +9,8 @@ import { runDuty, workQueue } from './duty/run';
 function client() {
   const source = readFileSync(new URL('../.prod.secrets', import.meta.url), 'utf8');
   const value = (key: string) => source.match(new RegExp('^' + key + '=([^#\\r\\n]*)', 'm'))?.[1].trim();
+  const readerKey = value('EXA_API_KEY');
+  if (readerKey) process.env.EXA_API_KEY = readerKey;
   const token = value('DUTY_TOKEN');
   if (!token || token.length < 32) throw new Error('token');
   return dutyApi(process.env.API_BASE ?? value('API_BASE') ?? 'https://ai-yangmao.com', token);

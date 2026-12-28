@@ -66,3 +66,12 @@ it.each(['feishu.cn','larksuite.com'])('separates hosted help from tenant docume
  expect(officialTier('https://abc.'+host+'/hc/help',platform,sources)).toBeNull();
  expect(officialTier('https://www.'+host+'/hc/help',platform,sources)).toBe('docs');
 });
+it('treats WeChat verification shells as unreadable, including 416-character frames',async()=>{
+ const url='https://mp.weixin.qq.com/s/test';
+ for(const text of ['环境异常，请完成验证后即可继续访问','微信扫一扫可打开此内容，使用完整服务','去验证']){
+  const p=await pageReader(async()=>({...page(url),text:text.padEnd(416,'。')}))(url);
+  expect(pageState(p,null,[])).toBe('unreadable');
+ }
+ const real=await pageReader(async()=>({...page(url),text:'Hy4 flash 限免延期公告'.repeat(25)}))(url);
+ expect(pageState(real,null,[])).toBe('no_baseline');
+});

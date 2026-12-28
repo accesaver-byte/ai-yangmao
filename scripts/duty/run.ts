@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  admissionPage,
   checkAnswer,
   leadVendor,
   type DutyPlatform,
@@ -60,7 +61,9 @@ const problemNames: Record<string, string> = {
   official_page_missing: '未找到官方页面',
   official_page_unreadable: '已登记的官方页面读不到',
   page_added: '已补读官方页面',
-  vendor_guess_wrong: '按标题推测的厂商有误',
+  vendor_guess_wrong: '厂商归属有误',
+  search_enabled: '已开启搜索',
+  ended_already: '领取或使用期限已过',
   vendor_is: '官方页面指向其他厂商',
   snippets_missing: '缺少可核实的原文',
   category_missing: '缺少有效的拒绝类别',
@@ -101,6 +104,8 @@ function problemText(code: string) {
     (detail ? '（' + (Object.hasOwn(fieldNames, detail) ? fieldNames[detail] : detail) + '）' : '')
   );
 }
+const safeRef = (item: DutyItem) =>
+  /^(?:card|lead|offer):[a-z0-9_.:-]{1,100}$/i.test(item.ref) ? item.ref : item.kind;
 class IncompleteDecision extends Error {}
 function failure(error: unknown) {
   if (error instanceof JudgeUnavailable)
@@ -108,7 +113,8 @@ function failure(error: unknown) {
       code: 'JudgeUnavailable',
       note: { quota: '额度用完', login: '没有登录', version: '命令行版本不支持' }[error.reason],
     };
-  if (error instanceof JudgeBreach) return { code: 'JudgeBreach', note: '模型调用了未授权工具' };
+  if (error instanceof JudgeBreach)
+    return { code: 'JudgeBreach:' + error.tool, note: '模型调用了未授权工具 ' + error.tool };
   if (error instanceof JudgeFailed) return { code: 'JudgeFailed', note: '模型回答失败或超时' };
   if (error instanceof DutyHttpError)
     return { code: 'DutyHttpError_' + error.status, note: '接口返回 ' + error.status };
@@ -155,6 +161,64 @@ function batches(work: Work[]) {
     }
   }
   return result;
+}
+// Only for suggested, unregistered addresses. The ordinary registered-source and
+// publication checks remain independent of this reader-side filter.
+const thirdPartyHosts = [
+  'linux.do',
+  'v2ex.com',
+  'reddit.com',
+  'zhihu.com',
+  'juejin.cn',
+  'csdn.net',
+  'medium.com',
+  'news.ycombinator.com',
+  'baijiahao.baidu.com',
+  'news.qq.com',
+  'cnblogs.com',
+  'segmentfault.com',
+  'ithome.com',
+  '36kr.com',
+  'techcrunch.com',
+  'theverge.com',
+  'thepaper.cn',
+  'sohu.com',
+  'toutiao.com',
+  'weibo.com',
+  'bilibili.com',
+  'xiaohongshu.com',
+  'jiqizhixin.com',
+  'qbitai.com',
+  'sspai.com',
+  'huxiu.com',
+  'dropbox.com',
+  'drive.google.com',
+  'docs.google.com',
+  'onedrive.live.com',
+  '1drv.ms',
+  'aliyundrive.com',
+  'alipan.com',
+  '123pan.com',
+  '115.com',
+  'weiyun.com',
+  'mega.nz',
+  'lanzou.com',
+  'wetransfer.com',
+  'yun.189.cn',
+  'pan.quark.cn',
+  'pan.baidu.com',
+  'pan.xunlei.com',
+];
+function admissionReaderUrl(value: string) {
+  if (!admissionPage(value, value)) return false;
+  const url = new URL(value),
+    host = url.hostname.toLowerCase().replace(/\.$/, '');
+  return (
+    !url.username &&
+    !url.password &&
+    !/^(?:news|media|pan|drive|disk|yunpan|cloudstorage|bbs|forum|community)\./.test(host) &&
+    !thirdPartyHosts.some((domain) => host === domain || host.endsWith('.' + domain))
+  );
 }
 async function evidence(source: Source, vendor: VendorView | null, approved?: DutyEntry, admission = false) {
   const { url, sourceText: text, sourceFetch } = source;
@@ -243,7 +307,17 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       if (checks.length) await api('/pages', { checks });
     }
   }
-  let platforms: DutyPlatform[] = [];
+  let directory: Promise<DutyPlatform[]> | undefined;
+  const loadDirectory = () =>
+    (directory ??= api<{ platforms: DutyPlatform[] }>('/vendors')
+      .then((r) => r.platforms)
+      .catch((error) => {
+        directory = undefined;
+        throw error;
+      }));
+  const originalCards = new Map<string, string | null>();
+  const breaches: string[] = [];
+  const searched = new Set<string>();
   const added = new Set<string>(),
     cleared = new Set<string>(),
     switched = new Set<string>();
@@ -252,7 +326,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     attempt = 0,
     issues?: Record<string, string[]>,
     sources = new Map<string, Source[]>(),
-  ): Promise<void> {
+  ): Promise<'breach' | void> {
     if (expired() || stats.calls >= opts.maxCalls) return;
     const id = group[0].vendorId;
     if (id && !vendors.has(id))
@@ -297,6 +371,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }),
     );
     function needsSearch({ item, pages }: Batch['items'][number]) {
+      if (issues?.[item.ref]?.some((code) => code === 'search_enabled' || code.startsWith('page_added:')))
+        return true;
       if (issues?.[item.ref]?.some((code) => /^official_page_(missing|unreadable)(:|$)/.test(code)))
         return true;
       const official = pages.filter((p) => p.official);
@@ -306,6 +382,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     }
     const batch: Batch = {
       problems: issues,
+      now: new Date(now()).toISOString().slice(0, 16) + 'Z',
       items,
       vendor,
       today,
@@ -315,20 +392,110 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     batch.reserveRetry = reserve;
     async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false): Promise<string[]> {
       const pages = sources.get(item.ref)!;
-      if (item.kind === 'lead' && answer.verdict === 'reject' && answer.rejectCategory === 'wrong_platform')
+      const reassigned = item.kind === 'card' && (cleared.has(item.ref) || switched.has(item.ref));
+      if (
+        item.kind !== 'offer' &&
+        answer.verdict === 'reject' &&
+        answer.rejectCategory === 'wrong_platform'
+      ) {
+        if (item.kind === 'card') await add(item, answer.officialUrl);
         return ['vendor_guess_wrong'];
+      }
       if (answer.verdict === 'park' && item.kind === 'offer' && !answer.officialUrl)
         answer = { ...answer, officialUrl: item.sourceUrl };
-      const notShown = !pages.some((p) => pageKey(p.url) === pageKey(answer.officialUrl));
-      await add(item, answer.officialUrl);
+      const parking = answer.verdict === 'park';
+      if (!parking) await add(item, answer.officialUrl);
       if (expired()) return [];
-      let admission = false;
-      if (item.kind === 'lead' && answer.officialUrl) {
-        const selected =
-          leadVendor(item, answer.officialUrl, id, platforms) ??
-          (vendor && dutyOfficialTier(answer.officialUrl, vendor) ? id : null);
+      // Authoritative evidence can correct an assigned card directly. An unrecognized
+      // address alone is not a reason to forget the issuer or propose a new vendor.
+      if (
+        item.kind === 'card' &&
+        !reassigned &&
+        answer.officialUrl &&
+        ['new', 'same', 'update', 'ended'].includes(answer.verdict) &&
+        (!vendor || !dutyOfficialTier(answer.officialUrl, vendor))
+      ) {
+        const selected = leadVendor(item, answer.officialUrl, id, await loadDirectory());
         if (selected && selected !== id) return ['vendor_is:' + selected];
+        stats.refused++;
+        return [
+          URL.canParse(answer.officialUrl)
+            ? 'official_page_missing:' + new URL(answer.officialUrl).hostname
+            : 'official_page_missing',
+        ];
+      }
+      let admission = false;
+      let readForAdmission =
+        parking && !answer.officialUrl && !vendor && (item.kind === 'lead' || reassigned);
+      const retryCodes: string[] = [];
+      let readerVendor = vendor;
+      if ((item.kind === 'lead' || reassigned) && answer.officialUrl) {
+        const selected =
+          leadVendor(
+            item,
+            answer.officialUrl,
+            reassigned ? (originalCards.get(item.ref) ?? null) : id,
+            await loadDirectory(),
+          ) ?? (vendor && dutyOfficialTier(answer.officialUrl, vendor) ? id : null);
+        if (selected && selected !== id) {
+          if (!parking) return ['vendor_is:' + selected];
+          retryCodes.push('vendor_is:' + selected);
+          const issuer = (await loadDirectory()).find((p) => p.id === selected)!;
+          readerVendor = {
+            platform: issuer,
+            sources: issuer.sources,
+            entries: [],
+            products: [],
+            profile: '',
+          };
+        }
         admission = !selected && answer.verdict === 'new';
+        readForAdmission = parking && !selected;
+      }
+      if (parking) {
+        // Only the primary address selects the issuer. Admission candidates may supply
+        // text for one retry, but never inherit a registered issuer's publication tier.
+        const seen = new Set(pages.map((p) => pageKey(p.url)));
+        const requested = [answer.officialUrl, ...(answer.pagesToRead ?? []).slice(0, 3)].filter(
+          (url): url is string => {
+            if (
+              !url ||
+              !URL.canParse(url) ||
+              !/^https?:$/.test(new URL(url).protocol) ||
+              seen.has(pageKey(url))
+            )
+              return false;
+            seen.add(pageKey(url));
+            return true;
+          },
+        );
+        const readable = await Promise.all(
+          requested.map(async (url) => {
+            if (expired()) return null;
+            const eligible = readForAdmission
+              ? admissionReaderUrl(url)
+              : readerVendor && dutyOfficialTier(url, readerVendor, approved(item, answer));
+            if (!eligible) return null;
+            const p = await read(url);
+            if (!('text' in p) || pageState(p, null, []) === 'unreadable') return null;
+            if (readForAdmission && !admissionReaderUrl(p.sourceFetch.finalUrl)) return null;
+            return (await evidence(p, readerVendor, approved(item, answer), readForAdmission)).official
+              ? p
+              : null;
+          }),
+        );
+        if (expired()) return [];
+        const extra = readable.filter((p): p is Source => p !== null);
+        pages.push(...extra);
+        if (canRetry && extra.length && !added.has(item.ref)) {
+          added.add(item.ref);
+          retryCodes.push('page_added:' + extra.map((p) => p.url).join('、'));
+        }
+        if (canRetry && !batch.search && !searched.has(item.ref)) {
+          searched.add(item.ref);
+          retryCodes.push('search_enabled');
+        }
+        if (retryCodes.length) return retryCodes;
       }
       const views = await Promise.all(
         pages.map((p) =>
@@ -341,45 +508,52 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         ),
       );
       const official = views.find((p) => p.official && pageKey(p.url) === pageKey(answer.officialUrl));
-      if (
-        canRetry &&
-        item.kind !== 'offer' &&
-        answer.verdict === 'park' &&
-        official &&
-        notShown &&
-        !added.has(item.ref)
-      ) {
-        added.add(item.ref);
-        return ['page_added:' + official.url];
-      }
       answer = {
         ...answer,
         snippets: answer.snippets.filter((s) => official && pageContains(official.text, s)),
       };
-      const problems = checkAnswer({
-        item,
-        answer,
-        entries: admission ? [] : entries,
-        pages: views,
-        today:
-          answer.verdict === 'ended'
-            ? new Date(now()).toLocaleDateString('sv-SE', {
-                timeZone: entries.find((e) => e.id === answer.entryId)?.terms.sourceTz || 'UTC',
-              })
-            : today,
-        site: admission ? answer.officialUrl : vendor?.platform.site,
-        vendor: admission ? null : vendor,
-      });
+      // A change at a different issuer belongs to the existing offer's daily review.
+      const parkChange =
+        reassigned && id !== originalCards.get(item.ref) && ['update', 'ended'].includes(answer.verdict);
+      const suppliedRequirements = answer.fields?.requirements;
+      const problems = parkChange
+        ? []
+        : checkAnswer({
+            item:
+              reassigned && answer.verdict === 'new' && id !== originalCards.get(item.ref)
+                ? { ...item, terms: null }
+                : item,
+            answer,
+            entries: admission ? [] : entries,
+            pages: views,
+            today:
+              answer.verdict === 'ended'
+                ? new Date(now()).toLocaleDateString('sv-SE', {
+                    timeZone: entries.find((e) => e.id === answer.entryId)?.terms.sourceTz || 'UTC',
+                  })
+                : today,
+            site: admission ? answer.officialUrl : vendor?.platform.site,
+            vendor: admission ? null : vendor,
+          });
       if (problems.length) {
         stats.refused++;
         return problems;
       }
+      // Preserve the difference between a model-supplied member gate and a client-side draft fallback.
+      if (
+        answer.verdict === 'new' &&
+        answer.fields &&
+        !suppliedRequirements?.length &&
+        answer.fields.requirements?.some((r) => r.startsWith('member:'))
+      )
+        answer.fields.requirements = null;
       const { ref, revision } = item;
+      const { pagesToRead: _readerOnly, ...decision } = answer;
       const body = {
         runId,
         item: { ref, revision },
-        ...(item.kind === 'lead' ? { vendorId: id } : {}),
-        answer,
+        ...(item.kind === 'lead' || reassigned ? { vendorId: id } : {}),
+        answer: decision,
         pages: pages.map(({ sourceText, sourceFetch }) => ({ sourceText, sourceFetch })),
       };
       let response: Decision;
@@ -397,7 +571,20 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
     }
     if (!reserve()) return;
-    const answers = await judge(batch);
+    let answers: DutyAnswer[];
+    try {
+      answers = await judge(batch);
+    } catch (error) {
+      if (!(error instanceof JudgeBreach)) throw error;
+      const refs = group.map(({ item }) => safeRef(item));
+      log(JSON.stringify({ refs, error: 'JudgeBreach', tool: error.tool }));
+      breaches.push(error.tool);
+      if (breaches.length >= 3) {
+        stopped = true;
+        result.ok = false;
+      }
+      return 'breach';
+    }
     // Corrections can split a mixed batch. Carry the fetched pages forward but rebuild each vendor's shortlist.
     const retries = new Map<string | null, { rows: Work[]; problems: Record<string, string[]> }>();
     for (const row of group) {
@@ -417,8 +604,9 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       if (wrong) cleared.add(ref);
       if (switchTo) switched.add(ref);
       const next = wrong ? null : (switchTo ?? id);
-      if (!retries.has(next)) retries.set(next, { rows: [], problems: {} });
-      const retry = retries.get(next)!;
+      const key = errors.includes('search_enabled') ? 'search:' + ref : next;
+      if (!retries.has(key)) retries.set(key, { rows: [], problems: {} });
+      const retry = retries.get(key)!;
       retry.rows.push(
         wrong || switchTo
           ? { ...row, item: { ...item, platformId: next }, vendorId: next, candidates: undefined }
@@ -426,7 +614,10 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       );
       retry.problems[ref] = errors;
     }
-    for (const retry of retries.values()) await review(retry.rows, attempt + 1, retry.problems, sources);
+    let outcome: 'breach' | undefined;
+    for (const retry of retries.values())
+      if ((await review(retry.rows, attempt + 1, retry.problems, sources)) === 'breach') outcome = 'breach';
+    return outcome;
   }
   await api('/runs', { runId });
   try {
@@ -436,9 +627,13 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     await watch();
     const cards = await workQueue(api, 'card'),
       leads = await workQueue(api, 'lead');
-    platforms = leads.length ? (await api<{ platforms: DutyPlatform[] }>('/vendors')).platforms : [];
+    const platforms = leads.length ? await loadDirectory() : [];
     stats.seen = cards.length + leads.length;
-    for (const item of cards) enqueue(item, 1);
+    for (const item of cards) {
+      originalCards.set(item.ref, item.platformId);
+      if (!item.platformId) cleared.add(item.ref);
+      enqueue(item, 1);
+    }
     for (const item of leads)
       enqueue(
         item,
@@ -460,11 +655,9 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       const results = await Promise.allSettled(
         wave.map((group) =>
           review(group).catch((error) => {
-            if (error instanceof JudgeBreach || error instanceof JudgeUnavailable) stopped = true;
+            if (error instanceof JudgeUnavailable) stopped = true;
             const { code } = failure(error);
-            const refs = group.map(({ item }) =>
-              /^(?:card|lead|offer):[a-z0-9_.:-]{1,100}$/i.test(item.ref) ? item.ref : item.kind,
-            );
+            const refs = group.map(({ item }) => safeRef(item));
             log(JSON.stringify({ refs, error: code }));
             throw error;
           }),
@@ -473,10 +666,11 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       // Count in dispatch order, independent of network completion order.
       for (const r of results) {
         if (r.status === 'fulfilled') {
+          if (r.value === 'breach') continue;
           consecutive = 0;
           continue;
         }
-        if (r.reason instanceof JudgeBreach || r.reason instanceof JudgeUnavailable) throw r.reason;
+        if (r.reason instanceof JudgeUnavailable) throw r.reason;
         if (!stopped) {
           result.note = failure(r.reason).note;
           if (++consecutive === 3) {
@@ -493,6 +687,13 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     result.note = note;
     log(JSON.stringify({ phase: 'run', error: code }));
   } finally {
+    if (breaches.length) {
+      const notice =
+        '模型调用了未授权工具 ' +
+        [...new Set(breaches)].join('、') +
+        (breaches.length >= 3 ? '，累计三次，已停止本轮' : '');
+      result.note = [result.note, notice].filter(Boolean).join('；');
+    }
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         await api('/runs/' + runId + '/finish', result);

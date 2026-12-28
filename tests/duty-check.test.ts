@@ -507,3 +507,9 @@ it('accepts a spelled-out seat count in the changed amount quote', () => {
   a.fields.valueText = '最多 15 个席位';
   expect(validate()).toContain('value_not_quoted:15');
 });
+it('limits park alternatives to three and accepts legacy requests without the field', () => {
+  expect(dutyAnswer.parse(same).pagesToRead).toEqual([]);
+  const pagesToRead = ['a', 'b', 'c', 'd'];
+  expect(dutyAnswer.safeParse({ ...same, verdict: 'park', pagesToRead }).success).toBe(false);
+  expect(dutyAnswer.parse({ ...same, pagesToRead }).pagesToRead).toEqual([]);
+});

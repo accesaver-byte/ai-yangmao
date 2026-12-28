@@ -156,3 +156,24 @@ it('announces a new vendor URL only on its first run', async () => {
   expect((await submit(f, r)).problems).toEqual(['new_vendor']);
   expect((await dutyDigest(f.db, new Date()))?.newVendors).toEqual([]);
 });
+it.each(['waiting', 'asked'])('digest and spot checks show only the latest %s decision for an offer', async (state) => {
+  const { dutyDigest } = await import('../src/worker/duty/owner');
+  await submit(f, state === 'waiting' ? await listing(f) : await kiro(f, 'offer'));
+  const d = row('select * from duty_decisions');
+  f.sqlite.exec("insert into duty_runs(id,started_at,finished_at,ok) values('older','2020-01-01','2020-01-01',1)");
+  f.sqlite
+    .prepare(
+      `insert into duty_decisions(id,run_id,ref,revision,verdict,offer_id,line_zh,detail_json,state,task_id,task_revision,due_at,created_at)
+ select 'old','older','card:older',revision,verdict,offer_id,'过时草稿',json_set(detail_json,'$.fields.title','过时草稿'),state,task_id,task_revision-1,'2020-01-01',? from duty_decisions`,
+    )
+    .run(new Date(Date.now() - 60000).toISOString());
+  const digest = await dutyDigest(f.db, new Date());
+  expect(digest?.[state]).toHaveLength(1);
+  expect(digest?.[state][0].title).not.toContain('过时草稿');
+  expect((await f.call(path, undefined, admin)).body.decisions.map((x: any) => x.id)).toEqual([d.id]);
+  if (state === 'waiting') {
+    expect((await f.call('settle', { runId: 'run' })).body.dropped).toBe(1);
+    expect(row("select state from duty_decisions where id='old'").state).toBe('dropped');
+    expect(row("select state from duty_decisions where id!='old'").state).toBe('waiting');
+  }
+});

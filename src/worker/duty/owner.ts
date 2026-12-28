@@ -40,14 +40,25 @@ function decisionLine(row: Decision, d: Detail) {
     .replace(/[\r\n]+/g, ' ');
   return row.line_zh + (changes ? '｜' + Array.from(changes).slice(0, 60).join('') : '');
 }
+// Both queries order newest first, with insertion order breaking timestamp ties.
+// Keep the full history for settlement and outcome counts.
+function latestPending<T extends Decision>(rows: T[]) {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    if (!r.offer_id || !['waiting', 'asked'].includes(r.state)) return true;
+    if (seen.has(r.offer_id)) return false;
+    seen.add(r.offer_id);
+    return true;
+  });
+}
 export async function listDuty(db: D1Database, days: number) {
   const rows = await db
     .prepare(
-      "select * from duty_decisions where created_at>=? and not (ref like 'offer:%' and verdict='same') order by created_at desc",
+      "select * from duty_decisions where created_at>=? and not (ref like 'offer:%' and verdict='same') order by created_at desc,rowid desc",
     )
     .bind(new Date(Date.now() - days * 86400000).toISOString())
     .all<Decision>();
-  return rows.results.map((r) => {
+  return latestPending(rows.results).map((r) => {
     const d: Detail = JSON.parse(r.detail_json),
       a = d.answer;
     return {
@@ -266,16 +277,15 @@ export async function dutyDigest(db: D1Database, now: Date) {
   const rows = await db
     .prepare(
       `select d.*,p.name vendor,t.state task_state,r.actor from duty_decisions d left join offers o on o.id=d.offer_id left join platforms p on p.id=o.platform_id left join review_tasks t on t.id=d.task_id left join review_decisions r on r.id=t.decision_id
- where d.run_id=? or d.state in ('waiting','asked') or d.created_at>=? or d.outcome_at>=?`,
+ where d.run_id=? or d.state in ('waiting','asked') or d.created_at>=? or d.outcome_at>=? order by d.created_at desc,d.rowid desc`,
     )
     .bind(r.id, new Date(+now - 8 * 86400000).toISOString(), new Date(+now - 8 * 86400000).toISOString())
     .all<Decision & { vendor: string; task_state: string; actor: string }>();
   const active = rows.results.filter((x) => !JSON.parse(x.detail_json).reuse);
+  const pending = latestPending(rows.results.filter((x) => ['open', 'manual', 'checking'].includes(x.task_state)));
   const list = (state: string, listing = false) =>
-    active
-      .filter(
-        (x) => x.state === state && (x.verdict === 'new') === listing && ['open', 'manual', 'checking'].includes(x.task_state),
-      )
+    pending
+      .filter((x) => x.state === state && (x.verdict === 'new') === listing)
       .map((x) => {
         const detail: Detail = JSON.parse(x.detail_json);
         return {
@@ -289,7 +299,9 @@ export async function dutyDigest(db: D1Database, now: Date) {
   const current = rows.results.filter((x) => x.run_id === r.id && ny(new Date(r.started_at)) === today);
   // Deduplicate by the normalized evidence address over all runs, including those before this week's window.
   const newVendors: { title: string; url: string }[] = [];
-  if (current.some((x) => x.state === 'parked' && x.verdict === 'new' && x.ref.startsWith('lead:'))) {
+  if (
+    current.some((x) => x.state === 'parked' && x.verdict === 'new' && (x.ref.startsWith('lead:') || x.ref.startsWith('card:')))
+  ) {
     const first = await db
       .prepare(
         `select id from duty_decisions where run_id=? and rowid in (

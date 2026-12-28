@@ -3,7 +3,7 @@ import { platformMentioned } from './lead-scope';
 import { officialTier, type OfficialPlatform, type OfficialSource } from './official-review';
 import { z } from 'zod';
 import { REASON_CATEGORIES, type ReasonCategory } from './screening/types';
-import { OFFER_TYPES } from './lifecycle';
+import { claimEndAt, OFFER_TYPES } from './lifecycle';
 import { amounts, modelSet, samePerk, textSimilarity, pageContains, foldText } from './identity/perk-anchors';
 export const ASPECTS = ['amount', 'models', 'audience', 'claim', 'deadline', 'available'] as const;
 export type Aspect = (typeof ASPECTS)[number];
@@ -72,6 +72,7 @@ export type DutyAnswer = {
   fields: { [K in keyof DutyTerms]: DutyTerms[K] | null } | null;
   membership: { productId: string; planIds: string[]; anyPaid: boolean } | null;
   officialUrl: string | null;
+  pagesToRead: string[];
   snippets: string[];
   explained: { fact: string; why: string }[];
   differs: { entryId: string; aspect: Aspect; why: string }[];
@@ -115,6 +116,7 @@ const wireAnswer = z.strictObject({
   fields: fields.nullable(),
   membership: z.strictObject({ productId: s, planIds: list, anyPaid: z.boolean() }).nullable(),
   officialUrl: t,
+  pagesToRead: list.max(3).default([]),
   snippets: list,
   explained: z.array(z.strictObject({ fact: s, why: s })),
   differs: z.array(z.strictObject({ entryId: s, aspect: z.enum(ASPECTS), why: s })),
@@ -130,6 +132,8 @@ const optionalListingFields = Object.fromEntries(
     .map((k) => [k, null]),
 );
 export const dutyAnswer: z.ZodType<DutyAnswer> = z.preprocess((input) => {
+  if (input && typeof input === 'object' && 'verdict' in input && input.verdict !== 'park' && 'pagesToRead' in input)
+    input = { ...input, pagesToRead: [] };
   if (
     input &&
     typeof input === 'object' &&
@@ -146,6 +150,8 @@ export const dutyAnswer: z.ZodType<DutyAnswer> = z.preprocess((input) => {
 }, wireAnswer);
 // The transport parser also accepts legacy field values so the service can explain invalid_fields.
 const judgeAnswer = wireAnswer.extend({
+  // The strict judge schema requires this list; enforce the bound when parsing.
+  pagesToRead: list,
   fields: fields
     .extend({
       type: z.enum(OFFER_TYPES).nullable(),
@@ -427,6 +433,10 @@ function evidenceFacts(text: string, models: string[]) {
   }
   return facts;
 }
+const mentionsPerk = (text: string) => /免费|赠|送|额度|积分|领取|试用|会员|限免|重置|free|credit|token|quota|trial/i.test(text);
+export function benefitExcerpt(snippets: string[]) {
+  return snippets.find((s) => mentionsPerk(s) || /体验|bonus|no cost/i.test(s)) ?? snippets[0];
+}
 function newFacts(item: DutyItem, entry: DutyEntry) {
   const old = entry.terms,
     models = [...old.models, ...(item.terms?.models ?? [])];
@@ -434,7 +444,7 @@ function newFacts(item: DutyItem, entry: DutyEntry) {
     item.kind === 'lead'
       ? item.text
           .split(/[。！？!?\n]|[.](?!\d)/)
-          .filter((x) => /免费|赠|送|额度|积分|领取|试用|会员|限免|重置|free|credit|token|quota|trial/i.test(x))
+          .filter(mentionsPerk)
           .join(' ')
       : item.text;
   const seen = benefitFacts(
@@ -506,6 +516,17 @@ function listingFields(f: NonNullable<DutyAnswer['fields']>, item: DutyItem, ent
     sourceTz: f.sourceTz?.trim() || fallbackZone(item, entries, site),
   };
 }
+const instant = z.union([z.iso.datetime({ offset: true }), z.iso.datetime({ offset: true, precision: -1 })]);
+export function dutyDeadline(end: string | null | undefined, sourceTz: string) {
+  if (!end) return null;
+  if (instant.safeParse(end).success) return new Date(end);
+  if (!z.iso.date().safeParse(end).success) return null;
+  try {
+    return claimEndAt({ type: 'free', claimStart: null, claimEnd: end, endKind: 'date', sourceTz, lastVerifiedAt: null });
+  } catch {
+    return null;
+  } // The offer validator reports invalid issuer zones.
+}
 function dateSupported(key: string, proof: string, known: DateFact[]) {
   const md = key.slice(-5),
     year = key.length === 10 ? key.slice(0, 4) : '';
@@ -532,7 +553,7 @@ export function checkAnswer({
   vendor?: VendorEvidence | null;
 }): string[] {
   if (a.verdict === 'park') return [];
-  if (item.kind === 'lead' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform') return ['vendor_guess_wrong'];
+  if (item.kind !== 'offer' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform') return ['vendor_guess_wrong'];
   entries = entries.filter((e) => e.id !== item.ownDraftId);
   const ending = a.verdict === 'ended';
   const duplicate = a.verdict === 'reject' && a.rejectCategory === 'duplicate';
@@ -594,7 +615,10 @@ export function checkAnswer({
       if (!quotes.some((q) => a.snippets.includes(q))) a.snippets = [endQuote];
       const date = a.fields?.claimEnd;
       const proof = quoted;
-      const verified = date && z.iso.date().safeParse(date).success && dateSupported(date, proof, benefitFacts(proof, []).dates);
+      const verified =
+        date &&
+        (z.iso.date().safeParse(date).success || instant.safeParse(date).success) &&
+        dateSupported(date.slice(0, 10), proof, benefitFacts(proof, []).dates);
       a.fields = {
         ...(a.fields ?? fields.parse({ ...optionalListingFields, title: null, type: null, valueText: null })),
         claimEnd: verified ? date : today,
@@ -619,6 +643,10 @@ export function checkAnswer({
   }
   if (fresh && a.fields) a.fields = listingFields(a.fields, item, entries, site);
   const f = a.fields;
+  if ((fresh || edit) && f?.tags?.includes('reset')) {
+    if ((fresh ? f.type : entry?.terms.type) === 'perk') errors.push('reset');
+    else f.tags = f.tags.filter((tag) => tag !== 'reset');
+  }
   if (a.verdict === 'update' && (!changed.length || (!Object.values(f ?? {}).some((v) => v != null) && !a.membership)))
     errors.push('nothing_changed');
 
@@ -684,7 +712,12 @@ export function checkAnswer({
     for (const k of ['claimStart', 'claimEnd'] as const) {
       const value = f[k];
       if (ending && k === 'claimEnd') continue;
-      if (value && value !== old?.[k] && (!/^\d{4}-\d\d-\d\d$/.test(value) || !dateSupported(value, deadlineProof, dates))) {
+      if (k === 'claimEnd' && value?.includes('T') && !instant.safeParse(value).success) {
+        errors.push('invalid_fields:claimEnd 请使用带时区的 ISO 时间');
+        continue;
+      }
+      const date = k === 'claimEnd' && value && instant.safeParse(value).success ? value.slice(0, 10) : value;
+      if (date && value !== old?.[k] && (!z.iso.date().safeParse(date).success || !dateSupported(date, deadlineProof, dates))) {
         if (fresh) {
           f[k] = null;
           if (k === 'claimEnd') f.endKind = 'unknown';
