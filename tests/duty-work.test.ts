@@ -167,6 +167,8 @@ it('derives the deadline from claimStart, publication or X snowflake, never from
     ["it's FREE in Kilo for a week", '2026-10-09', '2026-10-11', '2026-10-16'],
     ["it's FREE in Kilo for a week", null, '2026-10-09', '2026-10-16'],
     ['free for the next 3 days', null, null, '2026-10-22'],
+    ['Hy Image 3.5 preview is FREE on GMI Cloud for 7 days', '2026-09-30', null, '2026-10-07'],
+    ['每次发放的活动积分有效期为 1 天，从发放之时起算。', '2026-01-19', null, null],
     ...['有效期至领取日后第 7 天', '14 天 Pro 试用', '首次使用 5 天内每日发放'].map((q) => [q, null, null, null]),
   ]) {
     f.sqlite
@@ -178,5 +180,21 @@ it('derives the deadline from claimStart, publication or X snowflake, never from
     const [item] = (await f.call('work?kind=offer')).body.items;
     expect(item.durationEnd ?? null).toBe(end);
     expect(item.backfillAt).toBe(start ?? published ?? f.sqlite.prepare('select discovered_at d from offers').get()!.d);
+  }
+});
+
+it('rechecks existing baselines without an offer decision using verification then creation time', async () => {
+  await f.seed('legacy', 'live');
+  f.sqlite.exec(`update offers set type='free',claim_end=null,end_kind='unknown';
+    insert into offer_passages select id,json_extract(evidence,'$.url'),'["original"]',datetime('now'),0 from offers`);
+  const ago = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
+  for (const [verified, created, expected] of [
+    [ago(29), ago(60), false],
+    [ago(30), ago(60), true],
+    [null, ago(29), false],
+    [null, ago(30), true],
+  ] as const) {
+    f.sqlite.prepare('update offers set last_verified_at=?,created_at=?').run(verified, created);
+    expect((await f.call('work?kind=offer')).body.items[0].recheck).toBe(expected);
   }
 });

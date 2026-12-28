@@ -266,6 +266,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
     .map((o) => {
       const p = passages.get(o.id);
       const dates = timing(o);
+      const lastReview = p?.judged ?? o.lastVerifiedAt ?? o.createdAt;
       const snippets: string[] | null = p ? JSON.parse(p.snippets_json) : null;
 
       return {
@@ -273,7 +274,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
         evidenceUrl: o.evidence.url,
         item: {
           ...dates,
-          recheck: !!dates.backfillAt && !!p?.judged && !!snippets?.length && Date.parse(p.judged) <= Date.now() - 30 * 86400000,
+          recheck: !!dates.backfillAt && !!snippets?.length && Date.parse(lastReview) <= Date.now() - 30 * 86400000,
           ref: 'offer:' + o.id,
           kind,
           revision: o.updatedAt,

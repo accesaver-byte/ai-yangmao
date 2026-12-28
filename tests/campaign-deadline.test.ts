@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {fillCampaignDeadline} from '../src/shared/campaign-deadline';
+import {fillCampaignDeadline,parseCampaignDuration} from '../src/shared/campaign-deadline';
 import {collectedOfferIn,offerIn} from '../src/shared/ingest';
 const base={id:'kilo-step5-week',platformId:'kilo',title:'Step 5 Preview 免费一周',type:'free',modalities:['text'],claimMethod:'auto',requirements:['net'],valueText:'限时免费',claimStart:'2026-10-09',claimEnd:null,endKind:'unknown',sourceTz:'UTC',publishedAt:'2026-10-09T13:55:42Z',evidence:{url:'https://x.com/kilocode/status/2108557014913691902',tier:'official',capturedAt:'2026-10-11',excerpts:{benefit:"Step 5 Preview is FREE in Kilo for a week:"}}};
 describe('grounded one-week campaign deadlines',()=>{
@@ -51,4 +51,21 @@ describe('explicit natural-unit wording',()=>{
 describe('duration versus absolute date syntax',()=>{
  it.each(['2026年活动限免至年末','限免截止30日','免费至十四日'])('does not reinterpret absolute date wording as a duration: %s',quote=>{expect(fillCampaignDeadline({...base,evidence:{...base.evidence,excerpts:{validity:quote}}}).claimEnd).toBeNull();});
  it.each(['14-day free access','Free for 14days'])('handles explicit compact period wording: %s',quote=>{expect(fillCampaignDeadline({...base,evidence:{...base.evidence,excerpts:{validity:quote}}}).claimEnd).toBe('2026-10-23');});
+});
+
+it.each([
+ '自北京时间 2026 年 11 月 18 日 12:00 起',
+ '自 2026 年 11 月 14 日 16 点起，结束时间将提前在本页公告',
+ '每次发放的活动积分有效期为 1 天，从发放之时起算。',
+ '活动积分有效期 1 天',
+ '每笔发放后限用 1 天',
+ '自到账起 7 天',
+ '活动积分发放之时起 7 天有效',
+ '从领取之日起 7 天',
+])('keeps dates and personal grants out of collection deadlines: %s',quote=>{
+ expect(parseCampaignDuration(quote)).toBeNull();
+ expect(collectedOfferIn.parse({...base,evidence:{...base.evidence,excerpts:{benefit:quote}}}).claimEnd).toBeNull();
+});
+it('recognizes an explicit activity validity period after a spaced date',()=>{
+ expect(parseCampaignDuration('自 2026 年 11 月 14 日起，活动有效期 7 天')).toEqual([{unit:'day',count:7}]);
 });

@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { ASPECTS, answerJsonSchema, checkAnswer, shortlist, dutyAnswer } from '../src/shared/duty';
 const terms = {
   title: 'Kiro Free',
@@ -706,4 +706,147 @@ it.each([
   expect(answer).toEqual(copy);
   expect(answer.fields?.claimEnd).toBe(expected);
   if (durationEnd) expect(answer.reason).toContain('推算');
+});
+
+describe('approved offer expiry replay', () => {
+  const beam = ['Beam'];
+  const cases: [string, string | null, string?, string[]?, string?][] = [
+    ['限时领取福利Tokens活动于10月20日22:00下线', '2026-10-20', '2026-08-19', ['DeepSeek-V4.1-Flash']],
+    [
+      'Claude Opus 4.6 (fast mode) is now live in Windsurf in research preview with limited-time promotional pricing for self serve users until Feb 16:',
+      '2026-02-16',
+      '2026-02-07',
+      ['Claude Opus 4.6 (fast mode)'],
+    ],
+    [
+      "Yes. You can watch all the lessons for free. To complete the required homework and unlock later lessons, you'll need an active Higgsfield subscription and credits.",
+      '2026-12-27',
+      '2026-07-14',
+    ],
+    [
+      'It first appeared in the selector under the stealth name Ox Alpha, free during that period; it now runs under its real name and uses credits.',
+      null,
+      '2026-08-24',
+      ['Ox Alpha', 'GLM-5.3-Flash'],
+    ],
+    ['每次发放的活动积分有效期为 1 天，从发放之时起算。', null, '2026-01-19'],
+    ['The scheduled offer starts on October 21, 2026; the end date has not been confirmed.', null, '2026-10-21'],
+    ['Startups are only able to redeem the free offer one time for 12 consecutive months.', null, '2026-11-08', [], 'apply'],
+    ['Our current cohort is now full, and we’re not accepting new applications right now.', '2026-12-27'],
+    ['Access ended for new and existing integrations.', '2026-12-27'],
+    [
+      'No. The 7-day window has ended. All four models are available pay-as-you-go on GMI Cloud.',
+      '2026-12-27',
+      undefined,
+      beam,
+    ],
+    ['Hy Image 3.5 preview is FREE on GMI Cloud for 7 days', '2026-10-07', '2026-09-30', ['Hy Image 3.5']],
+    ['Available through Jan 5', '2026-01-05', '2025-12-15'],
+    ['Available until Jan 5', null, '2026-12-01'],
+    ['Ends on December 27, 2026', null],
+    ['Access has not ended on December 1, 2026.', null],
+    ['Access ends on December 1, 2026.', '2026-12-01'],
+    ['This offer expired on February 29, 2026.', null],
+    ['2026 年 12 月 28 日下线', null],
+    ['2026年1月1日起开放，结束日期另行公告', null],
+    ['活动从10月1日至10月20日', '2026-10-20'],
+    ['每个账号只能一次性领取', null],
+    ['每家企业限一次性领取', null],
+    ['Each user may redeem one time.', null],
+    ['今日一次性发放额度', '2026-01-01', '2026-01-01', [], 'new'],
+    ['Beam now uses credits.', '2026-12-27', undefined, beam],
+    ['Beam costs credits.', '2026-12-27', undefined, beam],
+    ['Beam requires a subscription.', '2026-12-27', undefined, beam],
+    ['Beam 按量计费', '2026-12-27', undefined, beam],
+    ['Beam 扣积分', '2026-12-27', undefined, beam],
+    ['Nova requires a subscription.', null, undefined, beam],
+    ['需要付费才能使用', '2026-12-27'],
+    ['无需付费即可使用', null],
+    ['该功能不再支持', '2026-12-27'],
+    ['Get over 100 credits for free.', null],
+    ['会员可随时取消订阅', null],
+    ['活动有效期将另行公告，尚未结束', null],
+    ['新用户注册一次性送的额度', null],
+    ['活动积分在发放后 7 天过期', null],
+    ['活动于2026年10月20日22点结束', '2026-10-20'],
+    ['The offer is over.', '2026-12-27'],
+  ];
+  for (const type of ['new', 'trial', 'standing', 'apply', 'topup'])
+    cases.push(['新用户注册一次性送的额度', null, '2026-01-01', [], type]);
+  for (const quote of [
+    '将结束',
+    'will end',
+    '尚未结束',
+    'not ended',
+    '永不过期',
+    'never expires',
+    'closed beta',
+    '尚未下线',
+    'The offer has not expired',
+    '活动结束时间待定',
+    '活动将于明天结束',
+  ])
+    cases.push([quote, null]);
+  for (const phrase of [
+    '结束',
+    '下线',
+    '停止',
+    '终止',
+    '取消',
+    '关闭',
+    '失效',
+    '过期',
+    '领完',
+    '抢光',
+    '售罄',
+    '名额已满',
+    '不再提供',
+    '不再接受',
+    '不再支持',
+    '不再发放',
+    'ended',
+    'over',
+    'expired',
+    'closed',
+    'discontinued',
+    'retired',
+    'sunset',
+    'shut down',
+    'no longer available',
+    'no longer offered',
+    'no longer accepting',
+    'no longer supported',
+    'not accepting',
+    'sold out',
+    'fully claimed',
+    'is full',
+  ])
+    cases.push([phrase, '2026-12-27']);
+  it.each(cases)(
+    'validates expiry proof %s as %s (start %s, models %j, type %s)',
+    (quote, expected, claimStart = '2026-01-01', models = [], type = 'free') => {
+      const answer = dutyAnswer.parse({
+        ...same,
+        verdict: 'ended',
+        snippets: [quote],
+        aspects: { ...aspects, available: { ...changed, now: '已结束', quote } },
+      });
+      const target = { ...entry, terms: { ...terms, models, claimStart, type } };
+      const duration = quote.startsWith('Hy Image') ? { durationEnd: '2026-10-07', durationQuote: quote } : {};
+      const validate = () =>
+        checkAnswer({
+          item: { ...item, kind: 'offer', ref: 'offer:' + entry.id, ...duration },
+          answer,
+          entries: [target],
+          pages: [{ url, text: quote, official: true }],
+          today: '2026-12-27',
+        } as any);
+      if (!expected) return expect(validate()).toContain('ended_without_proof');
+      expect(validate()).toEqual([]);
+      expect(answer.fields?.claimEnd).toBe(expected);
+      const copy = structuredClone(answer);
+      expect(validate()).toEqual([]);
+      expect(answer).toEqual(copy);
+    },
+  );
 });

@@ -1,4 +1,4 @@
-import { parseCampaignDuration } from './campaign-deadline';
+import { parseCampaignDuration, personalPeriod } from './campaign-deadline';
 import { normalizeMembership, type MembershipRequirement } from './membership';
 import { normalizeModelNames } from './model-names';
 import { isCloudReset } from './aihot-reset';
@@ -395,7 +395,7 @@ const englishDate = new RegExp(
     '))\\b(?:,?\\s+(\\d{4}))?',
   'gi',
 );
-type DateFact = { key: string; year: string; md: string };
+type DateFact = { raw: string; key: string; year: string; md: string };
 /** Keep calendar facts separate: a known amount of 15 does not prove a December 15 deadline. */
 export function benefitFacts(text: string, models: string[]) {
   let body = text.normalize('NFKC');
@@ -403,7 +403,7 @@ export function benefitFacts(text: string, models: string[]) {
   function date(raw: string, y: string | undefined, m: number, d: number) {
     if (m < 1 || m > 12 || d < 1 || d > 31) return raw;
     const md = String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
-    dates.push({ key: y ? y + '-' + md : md, year: y ?? '', md });
+    dates.push({ raw, key: y ? y + '-' + md : md, year: y ?? '', md });
     return ' ';
   }
   for (const name of new Set(models)) {
@@ -554,44 +554,92 @@ function dateSupported(key: string, proof: string, known: DateFact[]) {
 }
 const reviewDateNote = /官方没写结束日期，按核对日 (\d{4}-\d\d-\d\d) 记录。/;
 const durationNote = /按官方活动时长推算，截止日为 \d{4}-\d\d-\d\d。/;
-function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage[], today: string) {
-  if (
-    /已(?:全部)?(?:结束|领完|抢光|售罄|停止)|不再接受|\b(?:ended|closed|sold out|fully claimed|not accepting|no longer accepting)\b/i.test(
-      quote,
+const stopped =
+  /结束|下线|停止|终止|(?<!随时)取消|关闭|失效|过期|领完|抢光|售罄|名额已满|不再(?:提供|接受|支持|发放)|\b(?:ended|over(?!\s+(?:[$\d]|the\b|a\b|one\b))|expired|closed(?![-\s]+beta)|discontinued|retired|sunset|shut down|no longer (?:available|offered|accepting|supported)|not accepting|sold out|fully claimed|is (?:now )?full)\b/i;
+const uncertainEnd =
+  /(?:将|未|永不|不会|没有|并非|尚不).{0,8}(?:结束|下线|停止|终止|取消|关闭|失效|过期|领完|抢光|售罄)|结束(?:时间|日期).{0,12}(?:待定|未定|另行|公告|未确认|将)|\b(?:will|never|not|hasn['’]t|isn['’]t)\s+(?:yet\s+|be\s+)?(?:end(?:ed)?|over|expir(?:e[ds]?|ing)|closed?|discontinued|retired|sunset|shut down|sold out|fully claimed|full)\b/i;
+const paidUse =
+  /收费|付费|按量计费|扣积分|(?:需要?|必须|要).{0,8}(?:订阅|积分)|\b(?:paid|(?:uses?|costs?)\s+(?:\d+\s+)?credits?|(?:requires?|needs?)\s+(?:an?\s+)?(?:active\s+)?(?:[\w.-]+\s+){0,3}(?:subscription|credits?|payment))\b/i;
+
+function calendarDay(d: DateFact, start: string | null | undefined, approved: string | null) {
+  if (d.year) return z.iso.date().safeParse(d.key).success ? d.key : null;
+  if (!start) return approved?.endsWith('-' + d.md) ? approved : null;
+  // First occurrence after the start, including a leap day after a non-leap year.
+  if (!z.iso.date().safeParse(start).success) return null;
+  const year = Number(start.slice(0, 4));
+  for (let y = year; y <= year + 8; y++) {
+    const date = String(y) + '-' + d.md;
+    if (date > start && z.iso.date().safeParse(date).success) return date;
+  }
+  return null;
+}
+function linkedDeadline(quote: string, d: DateFact) {
+  const at = quote.indexOf(d.raw);
+  if (at < 0) return false;
+  const before = quote.slice(0, at),
+    after = quote.slice(at + d.raw.length);
+  return (
+    /(?:\b(?:until|through|ends?|ended|expires?|expired|closed)(?:\s+on)?|截止(?:到|至)?|截至|至|(?:结束|下线|停止|终止|关闭|失效|过期)(?:于|日期为)?)\s*[:：]?\s*$/i.test(
+      before,
+    ) ||
+    /^\s*(?:\d{1,2}(?::\d{2}(?::\d{2})?|[点时])\s*)?(?:正式|已)?(?:截止|结束|下线|停止|终止|取消|关闭|失效|过期|\b(?:ends?|ended|expired|closed)\b)/i.test(
+      after,
     )
+  );
+}
+function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage[], today: string) {
+  quote = quote.normalize('NFKC');
+  const day = old.claimStart || item.eventDay;
+  const dates = benefitFacts(quote, old.models).dates;
+  const deadlines = dates.filter((d) => linkedDeadline(quote, d));
+  if (
+    personalPeriod.test(quote) ||
+    /(?:尚未|并未|永不)(?:结束|停止|关闭|过期|下线)|\b(?:not|never)\s+(?:yet\s+)?(?:ended|expired|closed)\b/i.test(quote)
   )
-    return { source: 'explicit' };
+    return null;
+  if (deadlines.length) {
+    const date = deadlines.length === 1 && calendarDay(deadlines[0], day, old.claimEnd);
+    return date && date < today ? { source: 'explicit', date } : null;
+  }
+  if (uncertainEnd.test(quote)) return null;
+  if (stopped.test(quote)) return dates.length ? null : { source: 'explicit' };
   if (
     item.durationEnd &&
     item.durationQuote &&
     (pageContains(quote, item.durationQuote) || (pageContains(item.durationQuote, quote) && parseCampaignDuration(quote)))
   )
     return item.durationEnd < today ? { source: 'duration', date: item.durationEnd } : null;
-  if (/领取日?后|首次使用|试用|有效期|\btrial\b/i.test(quote)) return null;
-  const day = item.eventDay || old.claimStart;
-  const dates = benefitFacts(quote, old.models).dates;
-  const oneOff = /一次性|单次|仅限今[日天]|\b(?:one[- ]time|today only)\b/i.test(quote) ||
-    (/今天|今日|当天|\btoday\b/i.test(quote) && /发放|重置|赠送|活动|\b(?:reset|granted|issued|event)\b/i.test(quote));
-  if (oneOff || (dates.length === 1 && /活动|场次|重置|场直播|\b(?:event|reset|webinar)\b/i.test(quote))) {
-    const event = dates.length === 1 && dates[0].year ? dates[0].key : day;
-    return event &&
-      z.iso.date().safeParse(event).success &&
-      event < today &&
-      (!dates.length || dateSupported(event, quote, dates))
-      ? { source: 'event', date: event }
+  if (/试用|\btrial\b/i.test(quote)) return null;
+  const once = /一次性|单次|\bone[- ]time\b/i.test(quote);
+  const event = /发放|重置|赠送|场次|单场|场直播|\b(?:reset|granted|issued|event|webinar)\b/i.test(quote);
+  const datedEvent =
+    /仅限今[日天]|\btoday only\b/i.test(quote) ||
+    ((event || once) && (/今天|今日|当天|\btoday\b/i.test(quote) || dates.length === 1));
+  const perRecipient =
+    /每(?:人|个?账[户号]|家企业|个?用户)|新用户注册|\b(?:each|every|per)\s+(?:user|account|company|business|organization|startup)\b/i.test(
+      quote,
+    );
+  if (datedEvent || (once && !perRecipient && !['new', 'trial', 'standing', 'apply', 'topup'].includes(old.type))) {
+    const date = dates.length === 1 && dates[0].year ? dates[0].key : day;
+    return date &&
+      z.iso.date().safeParse(date).success &&
+      date < today &&
+      (!dates.length || dateSupported(date, quote, dates))
+      ? { source: 'event', date }
       : null;
   }
   if (
-    dates.length &&
-    /截止|截至|结束|\b(?:until|through|ends?)\b/i.test(quote) &&
-    dates.some((d) => (d.year ? d.key < today : old.claimEnd && old.claimEnd < today && old.claimEnd.endsWith(d.md)))
+    once ||
+    dates.length ||
+    /无需付费|不收费|无需订阅|不扣积分|不需要?订阅|无需积分|\b(?:no|without)\s+(?:subscription|payment|credits?)\b/i.test(
+      quote,
+    )
   )
-    return { source: 'explicit' };
+    return null;
 
   // An absent name only proves removal on a complete list. A partial change belongs in update.
   const names = old.models.map(foldText).filter(Boolean);
-  if (/已停用|\bdiscontinued\b/i.test(quote) && !names.length) return { source: 'explicit' };
-  if (!names.length) return null;
+  if (!names.length) return /已停用/.test(quote) || paidUse.test(quote) ? { source: 'explicit' } : null;
   const body = pages.map((p) => foldText(p.text));
   const present = names.filter((name) => body.some((text) => text.includes(name)));
   if (pages.some((p) => p.truncated) && present.length !== names.length) return null;
@@ -604,13 +652,13 @@ function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage
     )
       return null;
   } else {
-    const removed = /收费|付费|停用|下架|移除|不再免费|\b(?:paid|removed|discontinued|disabled|no longer free)\b/i;
+    const removed = /停用|下架|移除|不再免费|\b(?:removed|disabled|no longer free)\b/i;
     if (
       !quote
         .split(/[。；;!?\n]|\.\s/)
         .some(
           (sentence) =>
-            removed.test(sentence) &&
+            (removed.test(sentence) || paidUse.test(sentence)) &&
             !/不收费|无需付费|仍免费|\b(?:still free|not paid|not removed)\b/i.test(sentence) &&
             !/免费|\bfree\b/i.test(sentence.replace(/不再免费|从免费(?:模型)?(?:名单|列表)|no longer free|removed from (?:the )?free/gi, '')) &&
             present.every((name) => foldText(sentence).includes(name)),
@@ -627,7 +675,13 @@ function endedDate(
   today: string,
   proofType?: { source: string; date?: string },
 ) {
-  if (proofType?.date) return { date: proofType.date, source: proofType.source };
+  // For existing offers only a linked deadline, a dated event or a verified duration can supply a new date.
+  if (proofType) {
+    if (proofType.date) return { date: proofType.date, source: proofType.source };
+    if (old?.claimEnd && old.claimEnd < today && z.iso.date().safeParse(old.claimEnd).success)
+      return { date: old.claimEnd, source: 'approved' };
+    return { date: today, source: 'review' };
+  }
   const proof = quotes.join('\n'),
     known = benefitFacts(proof, []).dates;
   const date = answer.fields?.claimEnd;
@@ -707,8 +761,8 @@ export function checkAnswer({
     if (required && (!quote?.trim() || !now?.trim())) errors.push('quote_missing:' + k);
     if (quote) {
       const proofPages = edit || fresh || item.kind === 'offer' ? official : pages;
-      // Short, verbatim sold-out notices can be shorter than the normal six-character anchor.
-      const shortNotice = ending && k === 'available' && item.kind === 'offer' && /已领完|已抢光|已售罄|已结束|已停用/.test(quote);
+      // Short, verbatim ending notices can be shorter than the normal six-character anchor.
+      const shortNotice = ending && k === 'available' && item.kind === 'offer' && (stopped.test(quote) || paidUse.test(quote));
       if (!proofPages.some((p) => pageContains(p.text, quote) || (shortNotice && p.text.includes(quote)))) {
         a.aspects = { ...a.aspects, [k]: { ...a.aspects[k], quote: null } };
         if (required) errors.push('quote_not_on_page:' + k);
