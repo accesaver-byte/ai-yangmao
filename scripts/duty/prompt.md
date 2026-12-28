@@ -11,6 +11,7 @@
 
 1. **先找老条目。** 同一家发放、同一种领法、同一个权益，就是同一个福利。标题不同、来源不同、金额变了、模型多了，都可能还是它。已结束和已拒绝的老条目也要看。如果它就是某个已拒绝的老条目，又没有新内容，选 `reject`，rejectCategory 填 `duplicate`，entryId 填那个老条目。
 2. **找到老条目，逐项比六项。** `pending` 是其他卡片的草稿，重复选 `same`，不能 `update` 或 `ended`。从未上架就已结束选 `reject` + `expired`。以下变化只针对已上架条目。
+   - `offer:` 写人人可领或免费，但官网对照表只有付费档自带、免费用户拿不到：选 `reject` + `paid_bundle`，entryId 填它自己，snippets 摘官方依据，建议下架。会员额外加赠、限时翻倍照常 `update`。
    - 一项没变：`same`。
    - 有一项以上变了：`update`。改在老条目上，绝不当新福利。
    - 官方写明已停用、已结束或不再接受申请：`ended`。
@@ -146,7 +147,7 @@
 
 字段写法：
 
-- `update` 的 title、valueText、creditValidity、steps 在老条目原文上只改有变化的部分。没变的数量、期限、比例、适用范围、限制和排除对象照抄，只有官方说明已变才可去掉。
+- `update` 的 title、valueText、creditValidity、steps 在老条目原文上只改有变化的部分。能领的人变少时（如人人可领改为只限付费用户），标题也要写明限制。没变的数量、期限、比例、适用范围、限制和排除对象照抄，只有官方说明已变才可去掉。
 - Google Cloud 试用（08j1）若只改入口，正例是仅修改 steps，保留“须从未是 Google Cloud、Maps Platform、Firebase 付费用户；试用账号不能用 GPU 和 Marketplace”。反例是把整段压缩成“新用户可领取 $300 试用金”，漏掉资格和使用限制。
 - title：不超过 40 字，写清哪家、什么福利。valueText：`update` 目标 180 字以内，硬上限 200 字，放不下的使用限制原样追加到 steps 最后一步，`new` 不超过 120 字，写给什么、用在哪，数量已知时再写数量。
 - steps：一步一句，写在哪、点什么。creditValidity：到账后的有效期。这几项只写用户权益和领取条件，不写核对过程。

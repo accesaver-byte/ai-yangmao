@@ -81,7 +81,7 @@ it.each([true, false])('releases the page after owner approval (edited %s)', asy
     actor: 'owner',
   });
   await refreshOutcomes(f.db, new Date(Date.now() + 7 * 86400000));
-  expect(decision()).toMatchObject({ state: 'done', outcome: edited ? 'wrong' : 'right' });
+  expect(decision()).toMatchObject({ state: 'done', outcome: 'right' });
   expect((await f.call('work?kind=offer')).body.items).toHaveLength(1);
 });
 it.each(['new', 'update'])('earns and loses %s autonomy', async (verdict) => {
@@ -148,6 +148,7 @@ it.each(['v1', 'v2'] as const)('publishes all-unknown %s identity candidates via
   }
   const input = await request(f, 'card', { verdict: 'new', fields, membership });
   expect(await submit(f, input)).toMatchObject({ state: 'waiting' });
+  if (membership) f.sqlite.exec('update membership_catalog set revision=revision+1');
   due();
   expect(await settle()).toMatchObject({ published: 1, dropped: 0 });
   const stored = f.sqlite.prepare('select review_state, membership_requirement from offers').get() as any;
@@ -275,4 +276,47 @@ it.each(['fresh', 'same', 'empty', 'older', 'automatic'])('checks missing eviden
     await approval;
   }
   expect(f.sqlite.prepare('select verify_result from offers').get()).toEqual({ verify_result: '审核员确认官方证据' });
+});
+
+it('replays a corrected old score before later judgments and dates a subsequent withdrawal anew', async () => {
+  const { readFileSync } = await import('node:fs');
+  await submit(f, await kiro(f, 'offer'));
+  const d = decision();
+  const edit = await f.service.editManagedOffer(d.offer_id, {
+    taskId: d.task_id, expectedTaskRevision: d.task_revision, requestId: 'copy',
+    fields: { title: '改写标题' }, actor: 'owner',
+  });
+  await f.service.decideTask(d.task_id, {
+    expectedRevision: edit.revision, requestId: 'approve', action: 'approve', role: 'admin', actor: 'owner',
+  });
+  f.sqlite.exec("update duty_decisions set state='done',outcome='wrong',outcome_at='2026-01-01'");
+  for (let n = 1; n <= 30; n++) {
+    f.sqlite.prepare(`insert into duty_decisions(id,run_id,ref,revision,verdict,state,detail_json,line_zh,created_at,outcome,outcome_at)
+      values(?,'run',?,'1','update','done','{}','','',?,'2026-02-01')`).run('s'+n,'s'+n,n === 30 ? 'wrong' : 'right');
+  }
+  f.sqlite.exec(readFileSync('migrations/0057_duty_rescore.sql', 'utf8'));
+  expect(decision()).toMatchObject({ outcome: null, outcome_at: '2026-01-01' });
+  await refreshOutcomes(f.db);
+  expect(decision()).toMatchObject({ outcome: 'right', outcome_at: '2026-01-01' });
+  expect((await dutyStage(f.db)).updates).toBe('wait');
+  f.sqlite.exec("update offers set withdrawn_at='2026-03-01'");
+  const now = new Date('2026-03-02');
+  await refreshOutcomes(f.db, now);
+  expect(decision()).toMatchObject({ outcome: 'wrong', outcome_at: now.toISOString() });
+  expect((await dutyStage(f.db)).updates).toBe('confirm');
+});
+
+it('scores removed models against the task version, even if the live offer later adds them back', async () => {
+  await submit(f, await kiro(f, 'offer'));
+  const d = decision();
+  const edit = await f.service.editManagedOffer(d.offer_id, {
+    taskId: d.task_id, expectedTaskRevision: d.task_revision, requestId: 'remove',
+    fields: { models: ['model-v1', 'Alpha'] }, actor: 'owner',
+  });
+  await f.service.decideTask(d.task_id, {
+    expectedRevision: edit.revision, requestId: 'approve', action: 'approve', role: 'admin', actor: 'owner',
+  });
+  f.sqlite.prepare('update offers set models=?').run(JSON.stringify(JSON.parse(d.detail_json).fields.models));
+  await refreshOutcomes(f.db);
+  expect(decision().outcome).toBe('wrong');
 });

@@ -44,3 +44,9 @@ it('shows up to eight new vendor links after owner confirmations',()=>{
  expect(text).toContain('🏭 新厂商 9 条，想收就把链接粘到「快速上架」\n• 厂商0  https://example.org/0');
  expect(text.indexOf('等你确认')).toBeLessThan(text.indexOf('🏭'));expect(text).toContain('厂商7');expect(text).not.toContain('厂商8');
 });
+it('limits paid-bundle suggestions to eight while counting all of them',()=>{
+ const delist=Array.from({length:9},(_,i)=>({title:'套餐'+i,reason:'只限付费',url:'https://example.org/'+i}));
+ const text=formatNotice('digest',{duty:{delist},items:{new:[],ending:[],changed:[],ended:[]}});
+ expect(text).toContain('🗑 建议下架 9 条，点开决定\n• 套餐0 · 只限付费  https://example.org/0');
+ expect(text).toContain('套餐7');expect(text).not.toContain('套餐8');
+});

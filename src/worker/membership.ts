@@ -36,14 +36,14 @@ export async function prepareMembershipFields(db:D1Database,original:MemberOffer
  }
  return {...fields,membershipRequirement:r,requirements:requirements.length?requirements:['none']};
 }
-export async function membershipPublicationError(db:D1Database,offer:MemberOffer):Promise<string|null>{
+export async function membershipPublicationError(db:D1Database,offer:MemberOffer,snapshot?:MembershipCatalog):Promise<string|null>{
  const r=offer.membershipRequirement;
  if(!r){return memberTexts(offer.requirements).length?'会员资格尚未结构化确认，请选择产品、套餐和限制':null;}
  const parsed=membershipSchema.safeParse(r);if(!parsed.success)return '会员资格结构不正确';
  if(r.status==='needs_review')return '新的会员资格组合尚未确认，请明确产品、套餐和限制';
  if(r.status==='not_required')return memberTexts(offer.requirements).length?'会员资格与门槛文案冲突':null;
- const catalog=await readMembershipCatalog(db);
- const errors=validateMembership(r,catalog);
+ const catalog=snapshot??await readMembershipCatalog(db);
+ const errors=validateMembership({...r,catalogRevision:catalog.revision},catalog);
  if(errors.length)return errors.join('；');
  return same(memberTexts(offer.requirements),['member:'+formatMembership(r,catalog)])?null:'会员资格与门槛文案冲突，请重新保存选择结果';
 }

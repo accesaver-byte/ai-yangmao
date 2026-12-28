@@ -4,8 +4,7 @@ import {noticeAlarms} from './notice-alarms';
 import {aiHotResetProfileForSource,CLOUD_RESET_REASON} from '../shared/aihot-reset';
 import { parseDiscordChannelLink, registerDiscordPublisher, unmappedDiscordOrigins } from './discord-publishers';
 import { learnWechatAccount } from './wechat-accounts';
-import type {MembershipRequirement} from '../shared/membership';
-import {membershipAdminRoutes,prepareMembershipFields,MembershipError} from './membership';
+import {membershipAdminRoutes,prepareMembershipFields,MembershipError,readMembershipCatalog} from './membership';
 import {needsEvidence,reviewPreparation} from '../shared/review-preparation';
 import {closeIdentityLead} from './identity/lead-closure';
 import {ownerRejectInput,recordOwnerLabel} from './screening/labels';
@@ -51,7 +50,7 @@ export function monthlyModelCaps(env: Env) {
 }
 
 const db = (env: Env) => drizzle(env.DB, { schema: s });
-const membershipCatalogGuard=(r?:MembershipRequirement|null)=>r?sql`EXISTS(SELECT 1 FROM membership_catalog WHERE id=1 AND revision=${r.catalogRevision})`:undefined;
+const membershipCatalogGuard=(revision?:number)=>revision!=null?sql`EXISTS(SELECT 1 FROM membership_catalog WHERE id=1 AND revision=${revision})`:undefined;
 
 /** 4 位短码，方便在手机上回复（例如"通过 a3f9"）。 */
 export function shortCode(id: string): string {
@@ -315,12 +314,13 @@ admin.post('/offers/:ref/:action{approve|reject}', async c => {
   const [proposal] = await d.select().from(s.offerProposals).where(eq(s.offerProposals.offerId, o.id));
   if (body.expectedReviewVersion && body.expectedReviewVersion !== (proposal?.updatedAt ?? o.updatedAt)) return c.json({ error: '内容已更新，请刷新这条活动后再审核' }, 409);
   if (o.reviewState !== 'pending' && !proposal) return c.json({ error: '这条活动目前没有待审核内容' }, 409);
+  const candidate = proposal ? proposalOffer(o, proposal.candidate) : o;
+  const catalog = action==='approve' && candidate.membershipRequirement ? await readMembershipCatalog(c.env.DB) : undefined;
   if (action === 'approve') {
-    const candidate = proposal ? proposalOffer(o, proposal.candidate) : o;
-    const issue = await publicationError(c.env, candidate,{original:o});
+    const issue = await publicationError(c.env, candidate,{original:o,catalog});
     if (issue) return c.json({ error: issue }, 400);
   }
-  const membershipGuard=action==='approve'?membershipCatalogGuard((proposal?proposalOffer(o,proposal.candidate):o).membershipRequirement):undefined;
+  const membershipGuard=membershipCatalogGuard(catalog?.revision);
   const nowIso = new Date().toISOString();
   if (proposal && o.reviewState === 'approved') {
     if (action === 'approve') {
@@ -419,7 +419,8 @@ admin.post('/offers/:ref/edit', async c => {
   if (body?.expectedReviewVersion && body.expectedReviewVersion !== (proposal?.updatedAt ?? o.updatedAt)) return c.json({ error: '内容已更新，请刷新这条活动后再审核' }, 409);
   const base = proposal ? proposalOffer(o, proposal.candidate) : o;
   const candidate = { ...base, ...patch.data } as OfferRow;
-  const membershipGuard=(Object.hasOwn(patch.data,'membershipRequirement')||body?.approve)?membershipCatalogGuard(candidate.membershipRequirement):undefined;
+  const catalog=body?.approve&&candidate.membershipRequirement?await readMembershipCatalog(c.env.DB):undefined;
+  const membershipGuard=membershipCatalogGuard(Object.hasOwn(patch.data,'membershipRequirement')?candidate.membershipRequirement?.catalogRevision:catalog?.revision);
   const valid = validateStoredOffer(candidate);
   if (!valid.success) return c.json({ error: '活动字段不正确', issues: valid.error.issues }, 400);
   const diff = Object.keys(patch.data)
@@ -439,7 +440,7 @@ admin.post('/offers/:ref/edit', async c => {
     return c.json({ok:true,code:shortCode(o.id),changed:diff.map(x=>x.field),approved:false,pendingUpdate:true,reviewVersion:nowIso});
   }
   if (body?.approve || (!proposal && o.reviewState === 'approved')) {
-    const issue = await publicationError(c.env, candidate,{original:proposal?o:undefined,preserveExistingMembership:!body?.approve&&!proposal&&o.reviewState==='approved'&&diff.every(d=>!['requirements','membershipRequirement'].includes(d.field))});
+    const issue = await publicationError(c.env, candidate,{catalog,original:proposal?o:undefined,preserveExistingMembership:!body?.approve&&!proposal&&o.reviewState==='approved'&&diff.every(d=>!['requirements','membershipRequirement'].includes(d.field))});
     if (issue) return c.json({ error: issue }, 400);
   }
 

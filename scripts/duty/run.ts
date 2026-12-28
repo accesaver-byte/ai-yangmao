@@ -39,7 +39,7 @@ type Dependencies = {
   now: () => number;
   log: (line: string) => void;
 };
-type Options = { maxCalls: number; minutes: number; backfill: number };
+type Options = { ifMissed?: boolean; maxCalls: number; minutes: number; backfill: number };
 type Result = { ok: boolean; stats: DutyStats; note: string | null };
 type Decision = {
   state: 'done' | 'waiting' | 'asked' | 'parked' | 'refused' | 'dropped';
@@ -425,7 +425,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     const entries = (vendor?.entries ?? []).filter((e) => !ownDrafts.has(e.id));
 
     const approved = (item: DutyItem, answer?: DutyAnswer) =>
-      item.kind === 'offer' && (!answer || answer.verdict === 'same' || answer.verdict === 'park')
+      item.kind === 'offer' && (!answer || answer.verdict === 'same' || answer.verdict === 'park' || answer.verdict === 'reject')
         ? entries.find((e) => 'offer:' + e.id === item.ref)
         : undefined;
     async function add(item: DutyItem, url: string | null) {
@@ -510,6 +510,10 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         answer = { ...answer, officialUrl: item.sourceUrl };
       const parking = answer.verdict === 'park';
       if (!parking) await add(item, answer.officialUrl);
+      if (answer.verdict === 'update' || answer.verdict === 'ended') {
+        const original = entries.find((e) => e.id === answer.entryId)?.url;
+        if (original && vendor && dutyOfficialTier(original, vendor) && pages.length < 10) await add(item, original);
+      }
       if (expired()) return [];
       // Authoritative evidence can correct an assigned card directly. An unrecognized
       // address alone is not a reason to forget the issuer or propose a new vendor.
@@ -791,7 +795,12 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       if ((await review(retry.rows, attempt + 1, retry.problems, sources)) === 'breach') outcome = 'breach';
     return outcome;
   }
-  await api('/runs', { runId });
+  try {
+    await api('/runs', opts.ifMissed ? { runId, ifMissed: true } : { runId });
+  } catch (error) {
+    if (opts.ifMissed && error instanceof DutyHttpError && error.status === 409) return result;
+    throw error;
+  }
   try {
     while (!expired() && (await api<{ more: boolean }>('/settle', { runId })).more) {
       /* settle two at a time */

@@ -177,3 +177,76 @@ it.each(['waiting', 'asked'])('digest and spot checks show only the latest %s de
     expect(row("select state from duty_decisions where id!='old'").state).toBe('waiting');
   }
 });
+
+it('parks only proven paid bundles, shows the reason once and never changes the offer', async () => {
+  const { dutyDigest } = await import('../src/worker/duty/owner');
+  const old = await f.seed('bundle', 'live');
+  const reason = '只有付费套餐包含此权益。'.repeat(6);
+  const r = await request(f, 'offer', { verdict: 'reject', rejectCategory: 'paid_bundle', entryId: old.canonicalOfferId, reason });
+  const before = row('select * from offers');
+  for (const [patch, problem] of [[{ rejectCategory: 'other' }, 'entry_unknown'], [{ entryId: 'other' }, 'entry_unknown'],
+    [{ snippets: ['invented text'] }, 'snippets_missing']] as const)
+    expect((await submit(f, { ...r, answer: { ...r.answer, ...patch } })).problems).toContain(problem);
+  expect(await submit(f, r)).toEqual({ state: 'parked', problems: ['delist'] });
+  expect(row('select * from offers')).toEqual(before);
+  expect(row('select count(*) n from offer_proposals')).toEqual({ n: 0 });
+  expect(row('select snippets_json from offer_passages')).toEqual({ snippets_json: JSON.stringify([r.answer.snippets[0]]) });
+  expect((await f.call(path, undefined, admin)).body.decisions[0]).toMatchObject({
+    line: expect.stringContaining('建议下架'), reason,
+  });
+  expect((await dutyDigest(f.db, new Date()))?.delist).toEqual([{
+    title: expect.stringContaining(before.title), reason: reason.slice(0,60), url: 'https://ai-yangmao.com/#admin-offer-' + old.canonicalOfferId,
+  }]);
+  f.sqlite.exec("update duty_runs set finished_at=started_at,started_at='2001-01-01'");
+  await f.call('runs', { runId: 'next' });
+  expect((await dutyDigest(f.db, new Date()))?.delist).toEqual([]);
+});
+
+it.each([
+  ['OfficeAce', '注册送 4000 积分，首次体验 500 积分', '注册送 300 积分', '(4,000 注册奖励 +500 首次体验)积分 × (¥98 /2,000 积分)', 32.95, true],
+  ['Higgsfield MCP', '赠送 100 积分', '3 天不限量', '100 credits × (99 USD/month equivalent annual / 3000 credits/month)', 3.3, true],
+  ['千分位', '赠送 4000 积分', '赠送 300 积分', '4,000 × 0.01', 40, true],
+  ['扣子', '赠送 1,500 积分', '60 积分相当于原来的 1,500 积分', '1500 × 0.01', 15, false],
+  ['移除非计价数字', '赠送 100 积分，最多 3 天', '赠送 100 积分', '100 × 0.01', 1, false],
+  ['Free.ai', '赠送 100 积分', null, '100 × 0.01', 1, false],
+] as const)('checks valuation inputs through approval and undo for %s', async (title, before, after, formula, usdEstimate, stale) => {
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const r = await kiro(f, 'offer');
+  const usdMax = title === 'OfficeAce' ? null : usdEstimate;
+  const valuation = {
+    version: 'v1', status: 'priced', method: 'official_price', period: 'one_time',
+    usdEstimate, usdMax, fullValue: null, formula, inputs: {}, assumptions: [], reviewedAt: '2026-12-01',
+    sources: [{ url: r.answer.officialUrl, checkedAt: '2026-12-01', excerpt: before, priceBasis: '积分单价' }],
+  };
+  f.sqlite.prepare('update offers set title=?,value_text=?,usd_estimate=?,usd_max=?,valuation=?')
+    .run(title, before, usdEstimate, usdMax, JSON.stringify(valuation));
+  if (after) {
+    r.answer.fields.models = null;
+    r.answer.fields.valueText = after;
+    r.answer.aspects.models = { state: 'same', now: null, quote: null };
+    const quote = title + ' 的免费权益已调整为：' + after;
+    r.answer.aspects.amount = { state: 'changed', now: after, quote };
+    r.answer.snippets = [quote];
+    r.pages[0].sourceText = quote;
+    r.pages[0].sourceFetch.contentHash = await sha256(quote);
+  }
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  const d = row('select * from duty_decisions');
+  const { fields, previous } = JSON.parse(d.detail_json);
+  const original = { usdEstimate, usdMax, valuation };
+  const cleared = { usdEstimate: null, usdMax: null, valuation: null };
+  if (stale) {
+    expect(fields).toMatchObject(cleared);
+    expect(previous).toMatchObject(original);
+  } else expect(fields).not.toHaveProperty('valuation');
+  await f.service.decideTask(d.task_id, {
+    action: 'approve', requestId: 'approve', expectedRevision: d.task_revision, actor: 'owner', role: 'admin',
+  });
+  const money = () => {
+    const record = row('select usd_estimate as usdEstimate,usd_max as usdMax,valuation from offers');
+    return { ...record, valuation: JSON.parse(record.valuation) };
+  };
+  expect(money()).toEqual(stale ? cleared : original);
+  await undo();
+  expect(money()).toEqual(original);
+});

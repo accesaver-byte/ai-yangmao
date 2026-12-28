@@ -232,14 +232,12 @@ export async function publishFastTrack(env: Env, job: JobRow, fields: FastTrackF
     const ownerLine = `管理员提供的主要权益：${job.benefit}`;
     const official = officialTier(job.url, toOfficial(platform), await platformSources(db, job.platform_id)), tier = official ?? 'official';
     const given = (fields.excerpts ?? {}) as Record<string, unknown>;
-    const quotes = (hay: string) => Object.fromEntries(['benefit', 'eligibility', 'claim', 'validity'].flatMap(key => { const value = given[key]; return typeof value === 'string' && value.trim() && hay.includes(value) ? [[key, value]] : []; })) as Record<string, string>;
+    const excerpts = Object.fromEntries(['benefit', 'eligibility', 'claim', 'validity'].flatMap(key => { const value = given[key]; return typeof value === 'string' && value.trim() && sourceText.includes(value) ? [[key, value]] : []; })) as Record<string, string>;
     // Valuation needs the untouched page text and its fetch proof (the same binding as collection intake); the identity
     // system then prices it. Only when the official page itself supports the benefit quote; otherwise list unvalued as before.
     const proof = sourceFetchSchema.safeParse(fields.sourceFetch);
-    const pageQuotes = quotes(sourceText);
-    const bound = !!fields.valuationFactors && !!official && proof.success && proof.data.sourceVerified && !proof.data.truncated && proof.data.finalUrl === job.url && (pageQuotes.benefit?.trim().length ?? 0) >= 12;
+    const bound = !!fields.valuationFactors && !!official && proof.success && proof.data.sourceVerified && !proof.data.truncated && proof.data.finalUrl === job.url && (excerpts.benefit?.trim().length ?? 0) >= 12;
     const text = bound ? sourceText : [ownerLine, job.note ? `管理员备注：${job.note}` : '', sourceText].filter(Boolean).join('\n').slice(0, 250_000);
-    const excerpts = bound ? pageQuotes : quotes(text);
     if ((excerpts.benefit?.trim().length ?? 0) < 12) excerpts.benefit = ownerLine;
     const draft = {
       id: `${job.platform_id}-ft-${job.id.slice(0, 8)}`.toLowerCase().slice(0, 80), platformId: job.platform_id,

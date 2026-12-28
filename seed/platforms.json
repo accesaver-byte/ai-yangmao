@@ -953,6 +953,7 @@
     {"id": "munito", "name": "Munito AI", "type": "infra", "site": "https://munito.ai", "x": ["@munitoai"]},
     {"id": "lg-exaone", "name": "LG AI Research（EXAONE）", "type": "lab", "site": "https://docs.exaone.ai", "x": []},
     {"id": "teleai", "name": "中国电信 天翼AI（TeleAgent）", "type": "tool", "site": "https://www.teleai.com.cn", "x": [], "aliases": ["TeleAgent", "星辰超级智能体", "天翼AI", "中国电信"]},
+    {"id": "rabbit", "name": "Rabbit（OS3 / R1）", "type": "tool", "site": "https://www.rabbit.tech", "x": [], "aliases": ["Rabbit", "Rabbit OS3", "Rabbit R1", "OS3"]},
     {"id": "seoul-city", "name": "首尔市政府", "type": "tool", "site": "https://youth.seoul.go.kr", "x": [], "aliases": ["首尔市", "Seoul", "서울시"]}
   ],
  "sources": [

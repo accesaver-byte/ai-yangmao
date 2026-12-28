@@ -20,6 +20,10 @@ export function formatNotice(kind:Kind,r:any){
    lines.push(key==='waiting'?`🆕 明早上架 ${list.length} 条，不同意就点开拒绝`:key==='updating'?`✏️ 明早自动更新 ${list.length} 条，不同意就点开拒绝`:`✏️ 等你确认 ${list.length} 条`);
    for(const item of list.slice(0,10))lines.push(`• ${clean(item.title)}  ${item.url}`);
   }
+  if(duty.delist?.length){
+   lines.push(`🗑 建议下架 ${duty.delist.length} 条，点开决定`);
+   for(const item of duty.delist.slice(0,8))lines.push(`• ${clean(item.title)} · ${clean(item.reason)}  ${item.url}`);
+  }
   if(duty.newVendors?.length){
    lines.push(`🏭 新厂商 ${duty.newVendors.length} 条，想收就把链接粘到「快速上架」`);
    for(const item of duty.newVendors.slice(0,8))lines.push(`• ${clean(item.title)}  ${item.url}`);

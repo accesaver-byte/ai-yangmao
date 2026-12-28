@@ -7,7 +7,7 @@ describe('administrator network access policy',()=>{
  it('requires overseas network for foreign issuers while preserving other eligibility',()=>{
   expect(applyNetworkRequirements(candidate('openai','https://openai.com',['none','card','student','unknown','member:ChatGPT Plus'])).requirements).toEqual(['card','student','unknown','member:ChatGPT Plus','net']);
  });
- it.each(['river-ai','ifm-mbzuai','munito','lg-exaone','seoul-city'])('requires overseas network for %s',id=>{
+ it.each(['river-ai','ifm-mbzuai','munito','lg-exaone','seoul-city','rabbit'])('requires overseas network for %s',id=>{
   expect(applyNetworkRequirements(candidate(id,'https://example.com')).requirements).toEqual(['net']);
  });
  it.each(['scnet','huaweicloud','teleai'])('recognizes domestic %s',id=>{
