@@ -796,3 +796,25 @@ it('silently skips a 409 only when opening a catch-up run', async () => {
   f.api.mockRejectedValueOnce(new DutyHttpError(409));
   await expect(f.run()).rejects.toMatchObject({ status: 409 });
 });
+
+it('sorts first checks before page batches and gives unchanged 30-day reviews the remaining slots with search', async () => {
+  const first = (id: string, backfillAt?: string) => ({ ...item('offer', id), snippets: null, backfillAt });
+  const rows = [
+    { ...item('offer', 'a-same'), recheck: true },
+    ...Array.from({ length: 51 }, (_, i) => first('b' + i)),
+    first('y', '2026-10-19'),
+    first('z', '2026-10-09'),
+  ];
+  const f = fixture(rows);
+  await f.run({ ...opts, backfill: 2 });
+  expect(f.judge.mock.calls.flatMap(([b]) => b.items.map((i) => i.item.ref))).toEqual(['offer:z', 'offer:y']);
+  const limited = fixture([rows[0], ...rows.slice(1, 41)]);
+  expect((await limited.run()).stats.left).toBe(1);
+  expect(limited.judge.mock.calls.flatMap(([b]) => b.items.map((i) => i.item.ref))).not.toContain('offer:a-same');
+  const g = fixture([rows[0], rows.at(-1)!]);
+  await g.run({ ...opts, backfill: 2 });
+  expect(g.judge.mock.calls.map(([b]) => [b.items[0].item.ref, b.search])).toEqual([
+    ['offer:z', true],
+    ['offer:a-same', true],
+  ]);
+});

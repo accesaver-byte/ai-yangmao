@@ -358,7 +358,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       const candidate = admission && page(p.originalUrl) === page(a.officialUrl);
       const proof = await verifyDutyPage(p, p.originalUrl, text, v, approved, candidate);
       if (!proof.valid) return refuse('invalid_hash');
-      checked.push({ url: p.originalUrl, text, official: proof.official, tier: proof.tier });
+      checked.push({ url: p.originalUrl, text, truncated: p.truncated, official: proof.official, tier: proof.tier });
     }
   }
   const official = checked.find((p) => p.official && page(p.url) === page(a.officialUrl));

@@ -666,3 +666,24 @@ it('continues later leads and sources for free after a paid cost refusal',async(
  await expect(extract('Vendor',lead.url,benefit,undefined,{allowPaid:true,budget:modelBudget})).rejects.toBeInstanceOf(DeferError);
  expect(h.payloads('/model-budget/reserve').filter(b=>b.provider==='deepseek')).toHaveLength(1);
 });
+
+it.each([[327, 1, 1, true], [327, 15, 1, true], [327, 16, 1, false], [10, 1, 0, false]] as const)(
+  'combines coverage for %i sources, %i failures and %i deferred pages', async (count, failed, deferred, ok) => {
+    vi.stubEnv('FAST_LEADS', count === 10 ? '1' : '0');
+    const sources: Record<string, unknown>[] = Array.from({ length: count - deferred }, (_, i) => ({
+      ...aihotSource, kind: 'feed', id: String(i),
+    }));
+    if (deferred) sources.push({ ...rssSource, kind: 'web_list', url: lead.url });
+    const h = harness({ sources });
+    vi.spyOn(await import('../pipeline/collectors'), 'feed').mockImplementation(async src => {
+      if (Number(src.id) < failed) throw new Error('offline');
+      return [];
+    });
+    const llm = await import('../pipeline/llm');
+    vi.spyOn(llm, 'extract').mockRejectedValue(new llm.DeferError('timeout'));
+    vi.spyOn(await import('../pipeline/identity-workflow'), 'resumeIdentityIntake').mockResolvedValue({ deferred: 0 } as any);
+    const { runPipeline } = await import('../pipeline/run');
+    const result = await runPipeline();
+    expect(result.stats).toMatchObject({ sources: count, failed, deferred, systemicErrors: 0 });
+    expect(h.payloads('/runs').at(-1)).toMatchObject({ ok, stats: { coverageDegraded: !ok } });
+  });

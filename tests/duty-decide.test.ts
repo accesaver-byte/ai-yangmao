@@ -901,11 +901,29 @@ it.each(['update', 'ended'])('retains evidence notes but drops stale hashes and 
     .run(JSON.stringify({ ...original, ...notes, claimEndDerivation, pageHash: 'a'.repeat(64) }));
   if (verdict === 'ended') {
     r.answer.verdict = verdict;
-    r.answer.aspects.available = { state: 'changed', now: '已结束', quote };
+    const ended = 'This campaign has ended.';
+    r.pages[0].sourceText += ' ' + ended;
+    r.pages[0].sourceFetch.contentHash = await (await import('../src/shared/identity/normalize')).sha256(r.pages[0].sourceText);
+    r.answer.aspects.available = { state: 'changed', now: '已结束', quote: ended };
   }
   expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
   const { evidence } = JSON.parse(String(row('select candidate from offer_proposals')?.candidate));
   expect(evidence).toMatchObject(notes);
   expect(evidence.pageHash).toBeUndefined();
   expect(evidence.claimEndDerivation).toEqual(verdict === 'update' ? claimEndDerivation : undefined);
+});
+
+it('recomputes an elapsed week at submission and keeps the proposal pending', async () => {
+  const old = await f.seed('kilo', 'live', { type: 'free', claimStart: '2026-10-09', claimEnd: null, endKind: 'unknown' });
+  const text = "it's FREE in Kilo for a week";
+  f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.excerpts',json_object('benefit',?))").run(text);
+  const r = await request(f, 'offer', { verdict: 'ended', entryId: old.canonicalOfferId, snippets: [text] });
+  r.pages[0].sourceText = text;
+  r.pages[0].sourceFetch.contentHash = await (await import('../src/shared/identity/normalize')).sha256(text);
+  r.answer.aspects.available = { state: 'changed', now: '活动已结束', quote: text };
+  expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
+  const detail = JSON.parse(String(row('select detail_json from duty_decisions')?.detail_json));
+  expect(detail.answer.fields.claimEnd).toBe('2026-10-16');
+  expect(detail.answer.reason).toContain('推算');
+  expect(row('select claim_end from offers')?.claim_end).toBeNull();
 });

@@ -559,12 +559,15 @@ export async function runPipeline() {
   if(officialReview.failed)stats.deferred++;
   stats.backlogDeferred+=officialReview.deferred;
   } catch(error) { stats.deferred++; systemic(`官方复核：${(error as Error).message}`); }
+  let deferredPages = 0;
   if (!FAST) {
+    const beforePages = stats.deferred;
     const queue = list.filter(s => !leadSources.includes(s));
     await Promise.all(Array.from({ length: 4 }, async () => {
       while (queue.length && !needsWrapUp()) await runSource(queue.shift()!);
     }));
     stats.deferred += queue.length;
+    deferredPages = stats.deferred - beforePages;
     try { await verifyExistingOffers(sources); }
     catch (error) {
       stats.verificationFailed++;
@@ -574,12 +577,12 @@ export async function runPipeline() {
   // Leads whose identity cards are all decided, or stuck in automatic review, would otherwise wait forever (2026-10-16).
   if(!DRY)try {const swept={reconciled:0,handedToOwner:0,remaining:0};for(let i=0;i<6;i++){const r=await api<{reconciled:number;handedToOwner:number;remaining:number}>('/lead-sweep',{});swept.reconciled+=r.reconciled;swept.handedToOwner+=r.handedToOwner;swept.remaining=r.remaining;if(!r.reconciled||!r.remaining)break;}Object.assign(stats,{leadSweep:swept});} catch(error){log('线索清理失败', error instanceof Error ? error.message : error);}
   try {const identity=await resumeIdentityIntake(Math.min(deadline,Date.now()+90000));Object.assign(stats,{identity});stats.backlogDeferred+=identity.deferred;if(identity.status==='not_evaluated')systemic('身份维护未评估：'+identity.reason);}catch{stats.deferred++;systemic('身份候选重试暂不可用');}
-  // 个别信源失败在健康页逐条列出；只有系统性错误、未完成的工作或失败超过 5% 才算本轮覆盖不完整。
-  // 2026-10-16：几个长期打不开的页面让“最近一次完整成功采集”8 天没有更新，告警一直亮着而失去意义。
+  // 同一页可能既记入 deferred 又标记 deferThisRun。其他阶段推迟仍按原规则处理。
   const failureTolerance = Math.floor(stats.sources * 0.05);
-  stats.coverageDegraded = stats.deferred > 0 || stats.extractSkipped > 0 || stats.failed > failureTolerance || stats.verificationFailed > 0
-    || stats.verificationDeferred > 0 || stats.systemicErrors > 0 || list.some(source => source.deferThisRun);
-  const ok = (FAST || !only) && stats.sources > 0 && stats.sources - stats.ok <= failureTolerance && !stats.coverageDegraded;
+  const delayed = Math.max(deferredPages, list.filter(source => source.deferThisRun).length);
+  stats.coverageDegraded = stats.deferred > deferredPages || stats.extractSkipped > 0 || stats.failed + delayed > failureTolerance
+    || stats.verificationFailed > 0 || stats.verificationDeferred > 0 || stats.systemicErrors > 0;
+  const ok = (FAST || !only) && stats.sources > 0 && stats.sources - stats.ok + delayed <= failureTolerance && !stats.coverageDegraded;
   log('完成', JSON.stringify(stats));
   // 模型调用逐次在 runs(kind=model) 预留并结算；汇总行不能再次计费。
   if (!DRY) await api('/runs', { kind: FAST ? 'sweep' : 'collect', startedAt, finishedAt: new Date().toISOString(), ok, stats, tokens: 0, costCny: 0 });

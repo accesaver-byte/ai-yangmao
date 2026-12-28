@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { ASPECTS, answerJsonSchema, checkAnswer, shortlist, dutyAnswer } from '../src/shared/duty';
 const terms = {
   title: 'Kiro Free',
@@ -647,4 +647,288 @@ it('allows only verbatim approved links, domains and codes in edits', () => {
   expect(verify(steps[0])).toEqual([]);
   for (const extra of ['https://forms.example/apply-more', 'other.example', '兑换码 NEWCODE', '加微信'])
     expect(verify(steps[0] + ' ' + extra)).toContainEqual(expect.stringMatching(/^public_text:/));
+});
+
+it.each([
+  ["it's FREE in Kilo for a week", '', '2026-10-16'],
+  ['free for the next 3 days', '', '2026-10-22'],
+  ['Kimi 今天一次性重置所有额度', '', '2026-10-25'],
+  ['本场活动已全部领完', '', '2026-12-27'],
+  ['已抢光', '', '2026-12-27'],
+  ['Kimi 2026年10月25日单场活动', '', '2026-10-25'],
+  ['Beam is still free for paid subscribers', '', null],
+  ['Beam is free. Nova is paid', '', null],
+  ['有效期至领取日后第 7 天', '', null],
+  ['14 天 Pro 试用', '', null],
+  ['首次使用 5 天内每日发放', '', null],
+  ['Free models: Nova', '', '2026-12-27'],
+  ['Free models: Nova', 'Beam is free', null],
+  ['Free models: Nova', 'truncated', null],
+  ['Free models: Nova', 'no models', null],
+  ['Beam is free, Nova is paid', '', null],
+  ['Free models: Beam', '', null],
+  ['Beam is now paid only', '', '2026-12-27'],
+  ['Beam 已从免费模型名单中移除', '', '2026-12-27'],
+  ['Beam is free today', '', null],
+  ['Beam is now paid only', 'Ling-3.1-Flash is free', null],
+  ['Other models are paid', '', null],
+] as const)('checks offer ending evidence %s / %s twice', (quote, extra, expected) => {
+  const answer = dutyAnswer.parse({
+    ...same,
+    verdict: 'ended',
+    snippets: [quote],
+    aspects: { ...aspects, available: { ...changed, now: '已结束', quote } },
+  });
+  const durationEnd = quote.includes('week') ? '2026-10-16' : quote.includes('3 days') ? '2026-10-22' : null;
+  const target = {
+    ...entry,
+    terms: { ...terms, models: extra === 'no models' ? [] : ['Beam', 'Ling-3.1-Flash'], claimStart: '2026-10-25' },
+  };
+  const validate = () =>
+    checkAnswer({
+      item: {
+        ...item,
+        kind: 'offer',
+        ref: 'offer:' + entry.id,
+        durationEnd,
+        durationQuote: durationEnd ? quote : null,
+        quotes: [quote],
+      },
+      answer,
+      entries: [target],
+      pages: [{ url, text: quote + '\n' + extra, official: true, truncated: extra === 'truncated' }],
+      today: '2026-12-27',
+    } as any);
+  if (!expected) return expect(validate()).toContain('ended_without_proof');
+  expect(validate()).toEqual([]);
+  const copy = structuredClone(answer);
+  expect(validate()).toEqual([]);
+  expect(answer).toEqual(copy);
+  expect(answer.fields?.claimEnd).toBe(expected);
+  if (durationEnd) expect(answer.reason).toContain('推算');
+});
+
+describe('approved offer expiry replay', () => {
+  const beam = ['Beam'];
+  const cases: [string, string | null, string?, string[]?, string?][] = [
+    ['限时领取福利Tokens活动于10月20日22:00下线', '2026-10-20', '2026-08-19', ['DeepSeek-V4.1-Flash']],
+    [
+      'Claude Opus 4.6 (fast mode) is now live in Windsurf in research preview with limited-time promotional pricing for self serve users until Feb 16:',
+      '2026-02-16',
+      '2026-02-07',
+      ['Claude Opus 4.6 (fast mode)'],
+    ],
+    [
+      "Yes. You can watch all the lessons for free. To complete the required homework and unlock later lessons, you'll need an active Higgsfield subscription and credits.",
+      '2026-12-27',
+      '2026-07-14',
+    ],
+    [
+      'It first appeared in the selector under the stealth name Ox Alpha, free during that period; it now runs under its real name and uses credits.',
+      null,
+      '2026-08-24',
+      ['Ox Alpha', 'GLM-5.3-Flash'],
+    ],
+    ['每次发放的活动积分有效期为 1 天，从发放之时起算。', null, '2026-01-19'],
+    ['The scheduled offer starts on October 21, 2026; the end date has not been confirmed.', null, '2026-10-21'],
+    ['Startups are only able to redeem the free offer one time for 12 consecutive months.', null, '2026-11-08', [], 'apply'],
+    ['Our current cohort is now full, and we’re not accepting new applications right now.', '2026-12-27'],
+    ['Access ended for new and existing integrations.', '2026-12-27'],
+    [
+      'No. The 7-day window has ended. All four models are available pay-as-you-go on GMI Cloud.',
+      '2026-12-27',
+      undefined,
+      beam,
+    ],
+    ['Hy Image 3.5 preview is FREE on GMI Cloud for 7 days', '2026-10-07', '2026-09-30', ['Hy Image 3.5']],
+    ['Available through Jan 5', '2026-01-05', '2025-12-15'],
+    ['Available until Jan 5', null, '2026-12-01'],
+    ['Ends on December 27, 2026', null],
+    ['Access has not ended on December 1, 2026.', null],
+    ['Access ends on December 1, 2026.', '2026-12-01'],
+    ['This offer expired on February 29, 2026.', null],
+    ['2026 年 12 月 28 日下线', null],
+    ['2026年1月1日起开放，结束日期另行公告', null],
+    ['活动从10月1日至10月20日', '2026-10-20'],
+    ['每个账号只能一次性领取', null],
+    ['每家企业限一次性领取', null],
+    ['Each user may redeem one time.', null],
+    ['今日一次性发放额度', '2026-01-01', '2026-01-01', [], 'gift'],
+    ['1-day free trial\n Ended\n Activation before July 23, 2026\n 24 hours of Unlimited generation for new users, including Seedance 2.0 at 720p and up to 8 seconds', '2026-12-27', '2026-07-22', ['Seedance 2.0'], 'trial'],
+    ['Access ended. Activation before July 23, 2027.', null],
+    ['Access is now paid.', '2026-12-27'],
+    ['Access is no longer free.', '2026-12-27'],
+    ['该服务已改为收费', '2026-12-27'],
+    ['该服务不再免费', '2026-12-27'],
+    ['Access requires a paid plan.', '2026-12-27'],
+    ['须订阅才能使用', '2026-12-27'],
+    ['仅限付费会员', '2026-12-27'],
+    ['Access requires a paid plan but basic use remains free.', null],
+    ['Access does not require a paid plan.', null],
+    ['Free access remains; premium requires a paid plan.', null],
+    ['用户退出登录后，服务自动停止。', null],
+    ['用户注销时关闭服务。', null],
+    ['Beam now uses credits.', '2026-12-27', undefined, beam],
+    ['Beam costs credits.', '2026-12-27', undefined, beam],
+    ['Beam requires a subscription.', '2026-12-27', undefined, beam],
+    ['Beam 按量计费', '2026-12-27', undefined, beam],
+    ['Beam 扣积分', '2026-12-27', undefined, beam],
+    ['Nova requires a subscription.', null, undefined, beam],
+    ['需要付费才能使用', '2026-12-27'],
+    ['无需付费即可使用', null],
+    ['该功能不再支持', '2026-12-27'],
+    ['Get over 100 credits for free.', null],
+    ['会员可随时取消订阅', null],
+    ['活动有效期将另行公告，尚未结束', null],
+    ['新用户注册一次性送的额度', null],
+    ['活动积分在发放后 7 天过期', null],
+    ['活动于2026年10月20日22点结束', '2026-10-20'],
+    ['The offer is over.', '2026-12-27'],
+  ];
+  for (const type of ['new', 'trial', 'standing', 'apply', 'topup'])
+    cases.push(['新用户注册一次性送的额度', null, '2026-01-01', [], type], ['今日一次性发放额度', null, '2026-01-01', [], type]);
+  for (const quote of [
+    '将结束',
+    'will end',
+    '尚未结束',
+    'not ended',
+    '永不过期',
+    'never expires',
+    'closed beta',
+    '尚未下线',
+    'The offer has not expired',
+    '活动结束时间待定',
+    '活动将于明天结束',
+  ])
+    cases.push([quote, null]);
+  for (const phrase of [
+    '结束',
+    '下线',
+    '停止',
+    '终止',
+    '取消',
+    '关闭',
+    '失效',
+    '过期',
+    '领完',
+    '抢光',
+    '售罄',
+    '名额已满',
+    '不再提供',
+    '不再接受',
+    '不再支持',
+    '不再发放',
+    'ended',
+    'over',
+    'expired',
+    'closed',
+    'discontinued',
+    'retired',
+    'sunset',
+    'shut down',
+    'no longer available',
+    'no longer offered',
+    'no longer accepting',
+    'no longer supported',
+    'not accepting',
+    'sold out',
+    'fully claimed',
+    'is full',
+  ])
+    cases.push([phrase, '2026-12-27']);
+  it.each(cases)(
+    'validates expiry proof %s as %s (start %s, models %j, type %s)',
+    (quote, expected, claimStart = '2026-01-01', models = [], type = 'free') => {
+      const answer = dutyAnswer.parse({
+        ...same,
+        verdict: 'ended',
+        snippets: [quote],
+        aspects: { ...aspects, available: { ...changed, now: '已结束', quote } },
+      });
+      const target = { ...entry, terms: { ...terms, models, claimStart, type } };
+      const duration = quote.startsWith('Hy Image') ? { durationEnd: '2026-10-07', durationQuote: quote } : {};
+      const validate = () =>
+        checkAnswer({
+          item: { ...item, kind: 'offer', ref: 'offer:' + entry.id, ...duration },
+          answer,
+          entries: [target],
+          pages: [{ url, text: quote, official: true }],
+          today: '2026-12-27',
+        } as any);
+      if (!expected) return expect(validate()).toContain('ended_without_proof');
+      expect(validate()).toEqual([]);
+      expect(answer.fields?.claimEnd).toBe(expected);
+      const copy = structuredClone(answer);
+      expect(validate()).toEqual([]);
+      expect(answer).toEqual(copy);
+    },
+  );
+});
+
+it.each([
+  ['new', null, '仅华北 2（北京）地域模型享有免费额度，其他地域无免费额度。 开通阿里云百炼需先完成 实名认证 ，未完成实名认证不发放免费额度。 免费额度用完后自动转为按量付费。如需避免意外扣费，可提前开启 免费额度用完即停 ，额度耗尽时服务自动停止。'],
+  ['standing', null, 'Every Vercel team account gets access to both a free tier and a paid tier for AI Gateway Credits.'],
+  ['standing', null, 'Once you purchase credits, your account transitions to the paid tier and the monthly free credit no longer applies.'],
+  ['standing', null, 'Usage limits reset at the start of each billing month. Unused credits do not roll over to the next month.'],
+  ['standing', null, 'Workers AI is included in both the Free and Paid Workers plans'],
+  ['standing', null, 'Workers AI is included in both the Free and Paid Workers plans and is priced at $0.011 per 1,000 Neurons .'],
+  ['standing', null, 'Some models require a paid billing method.'],
+  ['new', '2025-07-15', 'The account closes on its own 6 months after you open it or when your credits run out, whichever comes first. You won’t be charged unless you convert to a Paid plan.'],
+  ['new', '2025-07-15', 'Access the full range of AWS services with pay-as-you-go pricing. New customers on the Paid plan are also eligible for up to $200 in credits.'],
+  ['apply', null, 'After your grant period is over or once you have 10,000 credits left, your plan will automatically convert to a Free plan, unless you have selected otherwise.'],
+  ['standing', null, 'Unused usage-specific grants do not roll over.'],
+  ['new', null, 'On the Free plan, all AI actions use credits, and credits do not refresh . Once your initial credits are used, you must either earn more through referrals or upgrade to a'],
+  ['new', null, 'AI actions use credits. That includes generating with Create with AI or Agent, editing with Agent, adding cards with AI, trying new layouts, and generating or editing AI'],
+  ['standing', null, 'Your usage for the Free Tier is calculated each month across all AWS Regions and automatically applied to your bill; unused monthly usage will not roll over.'],
+  ['trial', null, '产品免费体验仅对产品新用户开放，已购买、体验过对应产品（包括包年包月和按量付费）的用户不能参加该活动。'],
+  ['apply', null, 'Yes. Apply with your existing account email. If approved, your credits will be added to your existing account. However, you cannot be on a current paid plan to qualify.'],
+  ['apply', null, 'Companies less than 3 years old with less than $5M in total funding, a working product or prototype, and not currently on a paid Free.ai plan.'],
+  ['standing', null, '从2026年11月1日18:00:起，新注册和付费个人用户无每日登录赠送积分。'],
+  ['standing', '2026-07-01', '开通付费会员后，体验版 500 积分不再另行发放。'],
+  ['standing', '2026-07-01', 'WorkBuddy 提供体验版及多个付费订阅版本，其中体验版可免费使用，标准版、高级版和旗舰版为付费订阅版本。'],
+  ['standing', '2026-07-17', 'Image and video generation still use credits, so users can work through ideas and instructions before spending credits on generation.'],
+  ['perk', '2026-09-10', 'If the plan ends, Unlimited is no longer available.'],
+  ['perk', null, '未使用的额度会在每个计费周期结束时（年度计划则为每月）到期，且不可结转。'],
+  ['perk', '2026-08-29', 'Paid Grok Bot users get free X API credits to start.'],
+  ['free', '2026-09-18', 'The free period, originally set to end on September 30, has been extended.'],
+  ['trial', null, 'It never turns into a paid plan.'],
+  ['perk', '2026-09-18', '免费用户及个人付费订阅用户均可参与。'],
+  ['trial', null, '注意：以下额度仅在这 5 天内每日发放，5 天后失效，并非长期每天都有。'],
+  ['trial', null, '仅在这 5 天内每日发放，5 天后失效，并非长期每天都有。'],
+  ['perk', '2026-10-28', 'Business 每个付费 Standard 席位 $20、Premium 席位 $100（每个工作区合计最高 $500）。'],
+  ['apply', '2026-11-23', 'ChatGPT 学术研究人员计划扩大：11 月 23 日开放新一轮申请，先到先得发放 5 万份资助，每份含获资助者及最多 2 名合作者的免费 ChatGPT Plus。'],
+  ['gift', null, 'Yes. A valid payment method is required at sign-up, but you are not charged until the 3-month period is over.'],
+  ['standing', null, 'Your daily hours reset at midnight in your local timezone. The monthly bonus covers extra usage. Unused daily hours do not roll over'],
+] as const)('rejects routine terms as expiry proof for %s starting %s: %s', (type, claimStart, quote) => {
+  const target = { ...entry, terms: { ...terms, type, claimStart, models: [], claimEnd: null } };
+  const answer = dutyAnswer.parse({
+    ...same, verdict: 'ended', snippets: [quote],
+    aspects: { ...aspects, available: { ...changed, now: '已结束', quote } },
+  });
+  expect(checkAnswer({
+    item: { ...item, kind: 'offer', ref: 'offer:' + entry.id, terms: target.terms },
+    answer, entries: [target], pages: [{ url, text: quote, official: true }], today: '2026-12-27',
+  } as any)).toContain('ended_without_proof');
+});
+
+it('keeps the Hume cutoff verified by the separate deadline quotation', () => {
+  const available = 'Access ended for new and existing integrations.';
+  const deadline = 'Hume retired its hosted Octave text-to-speech and EVI speech-to-speech APIs on November 13, 2026.';
+  const answer = dutyAnswer.parse({
+    ...same, verdict: 'ended', snippets: [available],
+    fields: { ...Object.fromEntries(Object.keys(terms).map(k => [k, null])), claimEnd: '2026-11-13', endKind: 'date' },
+    aspects: {
+      ...aspects,
+      available: { ...changed, now: '已结束', quote: available },
+      deadline: { ...changed, now: '服务停止', quote: deadline },
+    },
+  });
+  for (let i = 0; i < 2; i++) {
+    expect(checkAnswer({
+      item: { ...item, kind: 'offer', ref: 'offer:' + entry.id }, answer, entries: [entry],
+      pages: [{ url, text: available + '\n' + deadline, official: true }], today: '2026-12-27',
+    } as any)).toEqual([]);
+    expect(answer.fields?.claimEnd).toBe('2026-11-13');
+    expect(answer.reason).not.toContain('按核对日');
+  }
 });
