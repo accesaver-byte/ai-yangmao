@@ -16,6 +16,10 @@ export const UA = 'Mozilla/5.0 (compatible; ai-yangmao-bot/0.1; +https://ai-yang
  */
 export const LEAD_POST_CHUNK = 5;
 
+export class ApiQuotaError extends Error {
+  constructor(message: string, readonly quota: string) { super(message); }
+}
+
 export async function api<T = unknown>(path: string, body?: unknown): Promise<T> {
   // 每次调用时再读环境变量：中继脚本会在启动后才加载密钥
   const base = (process.env.API_BASE ?? 'https://ai-yangmao.com').replace(/\/$/, '');
@@ -26,7 +30,15 @@ export async function api<T = unknown>(path: string, body?: unknown): Promise<T>
     signal: AbortSignal.timeout(30000),
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(`写入接口 ${path} 返回 ${res.status}：${text.slice(0, 300)}`);
+  if (!res.ok) {
+    const message = `写入接口 ${path} 返回 ${res.status}：${text.slice(0, 300)}`;
+    if (res.status === 429) {
+      let quota: unknown;
+      try { quota = JSON.parse(text)?.quota; } catch { /* Non-JSON 429s keep the generic error. */ }
+      if (typeof quota === 'string') throw new ApiQuotaError(message, quota);
+    }
+    throw new Error(message);
+  }
   return JSON.parse(text) as T;
 }
 

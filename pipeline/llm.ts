@@ -220,6 +220,14 @@ function providers(): Provider[] {
 export const llmAvailable = () => providers().length > 0;
 // 每次采集是独立进程。额度/鉴权故障或连续网络故障后，本轮不再逐条重复撞同一个供应商。
 const unavailableProviders = new Set<string>();
+function paidCostRefused(provider: Provider, error: unknown) {
+  return provider.paid && error instanceof BudgetExhaustedError && error.quota === 'cost_exhausted';
+}
+function disablePaidProvider(provider: Provider, log: (...args: unknown[]) => void) {
+  if (unavailableProviders.has(provider.name)) return;
+  unavailableProviders.add(provider.name);
+  log(`  ${provider.name} 费用余额不足，本轮停用该付费模型`);
+}
 // 免费模型 429 只是每分钟限流：冷却两分钟后恢复，不再整轮停用，否则本轮其后所有页面都直接走付费（2026-11 共 48 次）。
 const rateLimitedUntil = new Map<string, number>();
 const rateLimited = (name: string) => (rateLimitedUntil.get(name) ?? 0) > Date.now();
@@ -233,7 +241,7 @@ export async function providerCall(name: 'gemini', system: string, user: string,
   if (!provider) throw Object.assign(new Error('gemini unavailable'), { httpStatus: 503 });
   return provider.call(system, user, timeoutMs);
 }
-export const paidAvailable = () => providers().some(p => p.paid);
+export const paidAvailable = () => providers().some(p => p.paid && !unavailableProviders.has(p.name));
 
 /**
  * 宽容地解析模型输出的 JSON：去掉代码块标记，只取第一个完整的 {...}（模型偶尔在后面多吐内容），
@@ -404,6 +412,7 @@ export async function extract(platformName: string, url: string, text: string, l
   let valuationRepairUsed=false;
   for (let providerIndex=0;providerIndex<chain.length;providerIndex++) {
     const p=chain[providerIndex];
+    if(p.paid && unavailableProviders.has(p.name))continue;
     try {
       const currentSystem=lastErr instanceof ModelOutputError?sys+'\n上次抽取未通过校验，请按原文修正：'+lastErr.message.slice(0,350):sys;
       let res: Awaited<ReturnType<Provider['call']>> | null = null;
@@ -471,7 +480,7 @@ export async function extract(platformName: string, url: string, text: string, l
               else{repairResult.tokens=reservation.tokens;repairResult.costCny=reservation.costCny;log(`  ${p.name} 因子自纠未返回可靠用量，保留预算预留`);}
             }
           }catch(error){
-            if(error instanceof BudgetLedgerError)throw error;
+            if(error instanceof BudgetLedgerError || paidCostRefused(p, error))throw error;
             const status=(error as {httpStatus?:number}).httpStatus;
             if(reservation&&status)await opts.budget!.settle(reservation,p.name,0,0);
             if(reservation&&!status&&!(error instanceof DeferError)){tokens+=reservation.tokens;costCny+=reservation.costCny;}
@@ -502,6 +511,7 @@ export async function extract(platformName: string, url: string, text: string, l
       });
       return { offers, ...(leadResult?{leadAssessment:leadResult.assessment}:{}), tokens, costCny, provider: p.name };
     } catch (e) {
+      if (paidCostRefused(p, e)) { disablePaidProvider(p, log); lastErr = e; continue; }
       if (e instanceof BudgetExhaustedError || e instanceof BudgetLedgerError || e instanceof DeferError) throw e;
       if(e instanceof SuspectedOmissionError&&!omissionRechecks.has(p.name)){
         omissionRechecks.add(p.name);chain.splice(providerIndex+1,0,p);
@@ -529,7 +539,15 @@ export async function completeTierPrompt(system: string, user: string, deadlineA
   let last: unknown = new DeferError(`no ${tier} model available`);
   for (const provider of providers().filter(p => !!p.paid === (tier === 'paid') && !unavailableProviders.has(p.name))) {
     if (Date.now() >= deadlineAt) throw new DeferError('model deadline reached');
-    const reservation = await modelBudget.reserve(provider.name, system, user, provider.price);
+    let reservation: ModelReservation;
+    try {
+      reservation = await modelBudget.reserve(provider.name, system, user, provider.price);
+    } catch (error) {
+      if (!paidCostRefused(provider, error)) throw error;
+      disablePaidProvider(provider, console.log);
+      last = new DeferError('付费模型费用余额不足，推迟到下一轮');
+      continue;
+    }
     try {
       await pace();
       const result = await provider.call(system, user, Math.min(deadlineAt - Date.now(), 90000), thinking);

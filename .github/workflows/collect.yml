@@ -121,7 +121,7 @@ jobs:
           DEEPSEEK_PRICE_IN: ${{ vars.DEEPSEEK_PRICE_IN || '1' }}
           DEEPSEEK_PRICE_OUT: ${{ vars.DEEPSEEK_PRICE_OUT || '4' }}
           DEEPSEEK_PRICE_HIT: ${{ vars.DEEPSEEK_PRICE_HIT || '0.02' }}
-          MONTHLY_COST_CAP_CNY: ${{ vars.MONTHLY_COST_CAP_CNY || '7' }}
+          MONTHLY_COST_CAP_CNY: ${{ vars.MONTHLY_COST_CAP_CNY || '72' }}
           EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
           JINA_API_KEY: ${{ secrets.JINA_API_KEY }}
           REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}

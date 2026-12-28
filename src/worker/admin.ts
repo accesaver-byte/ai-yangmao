@@ -47,7 +47,7 @@ import { reconcileFastTrackJob, advanceFastTrack, completeFastTrack, createFastT
 
 type OfferRow = typeof s.offers.$inferSelect;
 export function monthlyModelCaps(env: Env) {
-  return { extraction: Number(env.MONTHLY_COST_CAP_CNY ?? 7), screening: Number(env.SCREENING_MONTHLY_CAP_CNY ?? 6) };
+  return { extraction: Number(env.MONTHLY_COST_CAP_CNY ?? 72), screening: Number(env.SCREENING_MONTHLY_CAP_CNY ?? 72) };
 }
 
 const db = (env: Env) => drizzle(env.DB, { schema: s });

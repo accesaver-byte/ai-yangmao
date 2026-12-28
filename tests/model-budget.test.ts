@@ -93,12 +93,29 @@ it.each([
   }finally{now.mockRestore();}
 });
 
-it('enforces default monthly and daily caps while allowing free calls after a cap reduction',async()=>{
+it('enforces default monthly and daily caps while allowing free calls above the monthly cap',async()=>{
  const f=identityDb();
  const reserve=async(line:string,costCny:number,dailyCny?:number)=>(await worker.fetch(new Request('https://local.test/api/ingest/model-budget/reserve',{method:'POST',headers:{Authorization:'Bearer ingest-test-token-123','Content-Type':'application/json'},body:JSON.stringify({provider:'test',tokens:10,line,costCny,dailyCny})}),{DB:f.db,INGEST_TOKEN:'ingest-test-token-123',ADMIN_TOKEN:'admin-test-token-123456'} as never,{} as ExecutionContext)).status;
- expect(await reserve('extraction',7.01)).toBe(429);
+ expect(await reserve('extraction',72)).toBe(200);
+ expect(await reserve('extraction',0.01)).toBe(429);
  expect(await reserve('screening',0.21)).toBe(429);
- expect(await reserve('screening',6.01,10)).toBe(429);
- f.sqlite.prepare("INSERT INTO runs(kind,started_at,ok,stats,tokens,cost_cny) VALUES ('model',?,0,'{}',10,8)").run(new Date().toISOString());
+ expect(await reserve('screening',72,100)).toBe(200);
+ expect(await reserve('screening',0.01,100)).toBe(429);
+ f.sqlite.prepare("INSERT INTO runs(kind,started_at,ok,stats,tokens,cost_cny) VALUES ('model',?,0,'{}',10,73)").run(new Date().toISOString());
  expect(await reserve('extraction',0)).toBe(200);
+});
+
+it.each(['cost_exhausted','pool_exhausted',undefined])('only disables paid tier reservations for structured cost exhaustion (%s)',async quota=>{
+ vi.stubEnv('DEEPSEEK_API_KEY','test');
+ vi.stubEnv('GEMINI_API_KEY','');
+ vi.stubEnv('OPENROUTER_API_KEY','');
+ vi.stubEnv('USE_GLM','0');
+ const fetcher=vi.fn(async()=>Response.json({error:'cost_exhausted',quota},{status:429}));
+ vi.stubGlobal('fetch',fetcher);
+ const {completeTierPrompt,modelAvailable,DeferError}=await import('../pipeline/llm');
+ const {BudgetExhaustedError}=await import('../pipeline/budget');
+ const blocked=quota==='cost_exhausted';
+ for(let i=0;i<2;i++)await expect(completeTierPrompt('s','u',Date.now()+60000,'paid')).rejects.toBeInstanceOf(blocked?DeferError:BudgetExhaustedError);
+ expect(modelAvailable(true)).toBe(!blocked);
+ expect(fetcher).toHaveBeenCalledTimes(blocked?1:2);
 });

@@ -1,8 +1,10 @@
-import { api } from './lib';
+import { api, ApiQuotaError } from './lib';
 
 // 推理型模型（DeepSeek Flash、openrouter/free 路由到的思考模型）先消耗输出额度思考；4096 时常见 finish=length 且正文为空（2026-10-15）。
 export const MODEL_OUTPUT_LIMIT = 8192;
-export class BudgetExhaustedError extends Error {}
+export class BudgetExhaustedError extends Error {
+  constructor(message: string, readonly quota?: string) { super(message); }
+}
 export class BudgetLedgerError extends Error {}
 
 export interface ModelPrice { in: number; out: number; hit?: number }
@@ -17,7 +19,7 @@ export async function reserveModel(provider: string, system: string, user: strin
     const result = await api<{ id: number }>('/model-budget/reserve', { provider, tokens, costCny, line: opts?.line, pool: opts?.pool, purpose: opts?.purpose, dailyCny: opts?.dailyCny });
     return { id: result.id, tokens, costCny };
   } catch (error) {
-    throw new BudgetExhaustedError(`模型预算无法预留：${(error as Error).message}`);
+    throw new BudgetExhaustedError(`模型预算无法预留：${(error as Error).message}`, error instanceof ApiQuotaError ? error.quota : undefined);
   }
 }
 
