@@ -37,7 +37,7 @@
 
 ## 第二/第三阶段实施SPEC
 
-先读 [Codex执行入口](superpowers/specs/2026-10-10-dedupe-handoff.md)，再读 [第二阶段：统一身份与审核记忆](superpowers/specs/2026-10-10-dedupe-phase2.md) 和 [第三阶段：历史回填与合并](superpowers/specs/2026-10-10-dedupe-phase3.md)。这些是待实施规格，不是已实现或已上线功能。
+当时的三份待实施规格已由[去重第二、三阶段正式入口](specs/dedupe-identity-2026-10-10/README.md)取代，两个阶段都已实现并发布。
 
 本PR不是完整语义去重系统。跨语言/跨页面统一身份、结构化拒绝范围、从未生成offer的拒绝线索、通用资格冲突、并发不同ID身份约束、明确重开审核、候选级部分失败账本、跨页面条款变化三态，以及历史重复合并，属于后续SPEC，不在此补丁中宣称完成。
 

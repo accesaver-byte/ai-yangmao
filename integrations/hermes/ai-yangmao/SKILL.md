@@ -18,7 +18,7 @@ cd "$AI_YANGMAO_DIR" && ./node_modules/.bin/tsx scripts/ym.ts <命令>
 
 下文用 `ym` 代指上面这一整行。`$AI_YANGMAO_DIR` 是本机项目克隆的根目录，`scripts/install-hermes.sh` 安装时会替换成实际路径。
 
-文档路径以项目根目录 `$AI_YANGMAO_DIR` 为基准，安装到 Hermes 后也不能按技能安装目录解析：`docs/data-contract.md`、`pipeline/learned-rules.md`、`pipeline/platform-notes.md`；命令与权限见 `docs/operations.md`，完整索引 `docs/README.md`。当前口径覆盖历史设计决定。
+文档路径以项目根目录 `$AI_YANGMAO_DIR` 为基准，安装到 Hermes 后也不能按技能安装目录解析：`docs/data-contract.md`、`pipeline/learned-rules.md`；平台事实在 D1 平台画像，读写接口、命令与权限见 `docs/operations.md`，完整索引 `docs/README.md`。当前口径覆盖历史设计决定。
 
 ## 命令
 
@@ -38,7 +38,7 @@ cd "$AI_YANGMAO_DIR" && ./node_modules/.bin/tsx scripts/ym.ts <命令>
 | 准入 / 拒绝新平台 xxx | `ym platform-approve <id>` / `ym platform-reject <id>` |
 | 放开 / 关闭某信源的自动上架 | `ym auto-publish <信源id> on` / `off` |
 | 官方宣布撤回某条权益 | 核对原文后执行 `ym withdraw <短码> <官方撤回链接> <具体理由>` |
-| 核对结果不明的 Telegram 推送 | `ym health --verbose` 查看 ID；确认收到后执行 `ym delivery-delivered <ID> <核对依据>`，确认没收到后执行 `ym delivery-unsent <ID> <核对依据>` |
+| 核对结果不明的管理员推送 | `ym health --verbose` 查看 ID；确认收到后执行 `ym delivery-delivered <ID> <核对依据>`，确认没收到后执行 `ym delivery-unsent <ID> <核对依据>` |
 
 `edit` 可改字段：title type valueText usdEstimate claimStart claimEnd endKind creditValidity audience requirements modalities platformId sourceTz claimMethod。
 - type：new 注册新人礼 / trial 应用尝鲜 / free 限时免费开放 / perk 会员福利 / topup 历史充值赠送/身份专享折扣 / gift 会员免费送 / standing 常驻免费额度 / apply 申请制

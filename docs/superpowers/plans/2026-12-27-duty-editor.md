@@ -1,5 +1,7 @@
 # Duty Editor Implementation Plan
 
+> 状态：已完成，2026-12-28 上线。不要再按本计划实施；现行行为见 [值班编辑](../../duty-editor.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Once a day a program reviews every open card, stuck lead and changed official page, decides with an isolated model, and leaves the owner one short message.

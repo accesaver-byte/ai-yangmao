@@ -1,6 +1,6 @@
 # 运维说明
 
-校对日期：2026-10-15。本文描述现役命令和源码机制；当次线上版本、任务和未完成项见最近的[整理凭证](closeout-2026-11-24.md)。字段与业务口径由[数据合同](data-contract.md)维护，文档职责见[索引](README.md)。
+校对日期：2026-12-28。本文描述现役命令和源码机制；当次线上版本、任务和未完成项见最近的[整理凭证](closeout-2026-12-28.md)。字段与业务口径由[数据合同](data-contract.md)维护，文档职责见[索引](README.md)。
 
 ## 身份改造发布状态
 
@@ -35,7 +35,9 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 
 ## GitHub 协作与 Actions 凭据保护
 
-`main` 的 `protect-main` 规则要求 PR、至少 1 个批准、代码所有者审核和 `check` 检查通过；新提交会撤销旧批准，审核讨论必须解决。`.github/CODEOWNERS` 将全部文件（包括它自身及工作流）指定给 `@accesaver-byte`。另设主分支更新限制，仅仓库所有者可通过 PR 合并；协作者不能直接推送或自行合并，部署密钥和 GitHub App 不再豁免。所有者自己发起的 PR 无法自我批准，须由所有者主动选择 PR 豁免合并；普通协作者没有此权限。
+`main` 的 `protect-main` 规则要求 PR、至少 1 个批准、代码所有者审核和 `check` 检查通过；新提交会撤销旧批准，审核讨论必须解决。`.github/CODEOWNERS` 将全部文件（包括它自身及工作流）指定给 `@accesaver-byte`。另设主分支更新限制，仅仓库所有者可通过 PR 合并；协作者不能直接推送或自行合并，部署密钥和 GitHub App 不再豁免。所有者自己发起的 PR 无法自我批准，只能由所有者账号豁免合并；普通协作者没有此权限。
+
+2026-12-28 起管理员长期授权代理使用这项豁免。条件有两个：写代码的代理之外，有一个独立代理审核同意；本地测试和云端 `check` 都通过。命令是 `gh pr merge <编号> --merge --admin --match-head-commit <审过的完整提交号>`。审核后又有新提交的要重审，条件不满足时先问管理员。
 
 采集、纠正归纳、两项真实模型回归及凭据验收共用 `production` Environment：仅允许 `main` 分支，不设置 required reviewers 或等待时间。已审核合入 `main` 的代码可自动取用环境凭据运行，开发分支仍不能取用。敏感凭据仅保存在环境 Secrets，仓库级同名副本必须为空；增加新凭据时也遵循此规则，不能放回仓库级 Secrets。
 
@@ -44,8 +46,6 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 普通 PR 的 `check` 不使用生产环境或生产凭据。默认 `GITHUB_TOKEN` 仅只读；纠正归纳为创建规则建议 PR 显式申请 contents/pull-requests 写权限。GitHub Actions 创建/批准 PR 的仓库开关保留开启以支持该功能，但机器人不在 CODEOWNERS 或主分支更新豁免名单，不能代替所有者批准或合并。
 
 手动验收运行 `verify-credential-protection.yml`：它只检查 8 项环境 Secrets 是否非空，不调用模型、不写业务数据、不输出凭据。从 `main` 运行应无需人工审批直接成功，运行审批记录为空；从非 `main` 分支运行时应被环境分支策略阻止。
-
-仓库已开启 GitHub Secret scanning 和 Push protection；GitHub 仅对其支持的密钥格式提供原生检测与拦截，不能据此保证识别所有自定义业务令牌。当前个人仓库不支持委派绕过审批：有写权限的贡献者仍可填写理由绕过原生推送拦截，因此须关注绕过告警，不能把推送保护当作不可绕过的门禁。不要提交真实密钥来测试拦截。`.github/workflows/` 的外部 Actions 均固定为官方仓库中核实的完整 40 位提交 SHA（注释保留原主版本），仓库 Actions 策略强制使用完整 SHA；新增或升级 Action 必须先核实官方提交，再通过所有者审核的 PR 更新，不能改回可移动的版本标签。旧开发分支须同步这些工作流后再运行 CI。
 
 仓库已开启 GitHub Secret scanning 和 Push protection；GitHub 仅对其支持的密钥格式提供原生检测与拦截，不能据此保证识别所有自定义业务令牌。当前个人仓库不支持委派绕过审批：有写权限的贡献者仍可填写理由绕过原生推送拦截，因此须关注绕过告警，不能把推送保护当作不可绕过的门禁。不要提交真实密钥来测试拦截。`.github/workflows/` 的外部 Actions 均固定为官方仓库中核实的完整 40 位提交 SHA（注释保留原主版本），仓库 Actions 策略强制使用完整 SHA；新增或升级 Action 必须先核实官方提交，再通过所有者审核的 PR 更新，不能改回可移动的版本标签。旧开发分支须同步这些工作流后再运行 CI。
 
@@ -63,14 +63,15 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 | Worker | UTC每小时第7分钟 | 飞书48小时临期检查；东京09:00后再补跑本日漏发日报 |
 | Worker → GitHub Actions | UTC每6小时第17分钟 | 全量采集 |
 | Worker → GitHub Actions | UTC每小时第27分钟 | 快速线索与官方补证 |
-| Hermes | 调度器时区每日09:00 | Telegram日报 |
+| Codex 定时任务（本机） | 纽约时间每日07:30 | [值班编辑](duty-editor.md) |
+| Hermes | 调度器时区每日09:00 | 管理员日报 |
 | Hermes | 调度器时区每小时第7分钟 | 重置、72 小时临期、故障及恢复提醒，另检查健康接口可达性 |
 
 Worker UTC 00:00对应东京09:00、上海08:00。Hermes未设置独立任务时区时使用调度器时区，不能从脚本“东京时间”注释推断；2026-10-09实际安装为纽约时间09:00，详见整理凭证。安装脚本会重建定时任务，不能作为文档同步命令运行。
 
 **仓库通知机器人（2026-11-26 管理员要求与 Hermes 对话分开）**：Hermes 只负责定时调度。`.prod.secrets` 写入 `YM_TELEGRAM_BOT_TOKEN`（BotFather 新建的机器人）与 `YM_TELEGRAM_CHAT_ID` 后，`ym dispatch` 与接口不可用时的兜底提醒（`ym send`）直接调用 Telegram Bot API 发出，Hermes 定时任务的输出为空、不再转发；任一未配置时沿用 `hermes send`（Hermes 的机器人）。`ym telegram-status` 查看当前通道，`ym telegram-chats` 在给新机器人发过一条消息后列出 chat_id。健康接口不可用时，兜底提醒若发送失败则由 Hermes 转发；脚本异常的失败通知仍走 Hermes。修改 `integrations/hermes/scripts/` 后须把脚本同步到 `~/.hermes/scripts/`（安装脚本会一并重建定时任务）。
 
-**Discord 通道**：进程环境变量 `YM_HERMES_DISCORD_CHANNEL`（17–20 位频道 ID，不从 `.prod.secrets` 读取）存在时，`ym dispatch` 与 `ym send` 改经 `hermes send --to discord:<频道 ID>` 发出，优先于 Telegram 机器人；ID 格式不对则报失败、不发送。由 `scripts/install-hermes.sh` 写入 `~/.hermes/scripts/ai-yangmao-*.sh`，定时任务的投递目标同步设为该频道；重新安装时沿用已装的频道，首次启用或更换用 `YM_HERMES_DISCORD_CHANNEL=<频道 ID> bash scripts/install-hermes.sh`，改回 Telegram 则把它显式设为空。`ym telegram-status` 不反映 Discord 通道。
+**Discord 通道**：进程环境变量 `YM_HERMES_DISCORD_CHANNEL`（17–20 位频道 ID，不从 `.prod.secrets` 读取）存在时，`ym dispatch` 与 `ym send` 改经 `hermes send --to discord:<频道 ID>` 发出，优先于 Telegram 机器人；ID 格式不对则报失败、不发送。由 `scripts/install-hermes.sh` 写入 `~/.hermes/scripts/ai-yangmao-*.sh`，定时任务的投递目标同步设为该频道；重新安装时沿用已装的频道，首次启用或更换用 `YM_HERMES_DISCORD_CHANNEL=<频道 ID> bash scripts/install-hermes.sh`，改回 Telegram 则把它显式设为空。`ym telegram-status` 不反映 Discord 通道。本机现用此通道（2026-12-28 核对）。
 
 两种collect任务共用并发组、不取消正在执行的任务，默认研判最多50条。快速通道采AIHOT与社区feed，之后研判并执行待审官方补证；全量再处理其他官方信源。已批准条目不再因旧证据页定期重抓而转待核验；新发现的明确业务变化仍生成待审更新。初抽最多15分钟，并给后续补证留时间；整轮40分钟工作窗口，Actions45分钟限时。
 
@@ -92,9 +93,9 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 
 海外网络门槛由`src/shared/network-requirements.ts`统一执行：采集抽取保留/补上国际产品的net，入库共享schema再次执行，none不会与net并存，其他资格与官方identityFacts不改。国内WorkBuddy、火山引擎等保持独立口径；共用平台ID按产品入口/明确版本判定，版本未明且原为none时改为unknown，不能假定国内直领。新增平台准入时须同时登记该模块的国内/国际/混合分类；未登记ID不能凭域名猜厂商归属。修改此规则须推送GitHub采集代码并部署Worker入库校验。
 
-`pipeline/llm.ts`加载通用规则、D1 平台画像及管理员纠正。现行平台事实在 `platform_profiles`；`pipeline/platform-notes.md` 已冻结为历史快照，只在没有画像时回退。抽取优先使用画像里的 pitfalls 与 patterns。GitHub 采集读取远端代码；修改规则后只部署 Worker 不会更新管线，需推送。画像变更写 D1，不靠改这份历史文件。
+`pipeline/llm.ts`加载通用规则、D1 平台画像及管理员纠正。现行平台事实在 `platform_profiles`；`pipeline/platform-notes.md` 已冻结为历史快照，只在没有画像时回退。抽取优先使用画像里的 pitfalls 与 patterns。GitHub 采集读取远端代码；修改规则后只部署 Worker 不会更新管线，需推送。画像变更写 D1：先 `GET /api/admin/screening/profiles/<平台ID>` 取 `revision`，再 `PUT` 同一地址，正文 `{"profile":{…},"expectedRevision":<revision>}`，版本不符返回 409。
 
-模型链为Gemini免费层、OpenRouter、可选GLM、预算内DeepSeek付费兜底。免费供应商受限会本轮冷却；重要或积压超过2小时的线索可使用既有付费预算。默认`DAILY_TOKEN_CAP=0`、`MONTHLY_COST_CAP_CNY=72`，实际覆盖以部署变量和Actions配置为准。DeepSeek 仅在快速上架第二次语义核对时开启思考，空闲时每百万 token 缓存命中、未命中、输出分别按 ¥0.02、¥1、¥4 结算（`DEEPSEEK_PRICE_HIT`、`DEEPSEEK_PRICE_IN`、`DEEPSEEK_PRICE_OUT`）。按请求开始时的北京时间，周一至周五 9:00–12:00、14:00–18:00 翻倍，不扣除节假日。预算原子预留按高峰全未命中计算，缺命中数据按全未命中结算，用量不明保留预留；RSS单篇失败不阻断后续，FORCE可以重抽。
+模型链为Gemini免费层、OpenRouter、可选GLM、预算内DeepSeek付费兜底。免费供应商受限会本轮冷却；重要或积压超过2小时的线索可使用既有付费预算。默认`DAILY_TOKEN_CAP=0`、`MONTHLY_COST_CAP_CNY=72`，实际覆盖以部署变量和Actions配置为准。2026-12-28 管理员决定上限先不降，观察实际花费和报错后再定。DeepSeek 仅在快速上架第二次语义核对时开启思考，空闲时每百万 token 缓存命中、未命中、输出分别按 ¥0.02、¥1、¥4 结算（`DEEPSEEK_PRICE_HIT`、`DEEPSEEK_PRICE_IN`、`DEEPSEEK_PRICE_OUT`）。按请求开始时的北京时间，周一至周五 9:00–12:00、14:00–18:00 翻倍，不扣除节假日。预算原子预留按高峰全未命中计算，缺命中数据按全未命中结算，用量不明保留预留；RSS单篇失败不阻断后续，FORCE可以重抽。
 
 工作流`extraction-lessons.yml`用合成文本驱动真实模型，`only_cases`以[scripts/eval-extraction-lessons.ts](../scripts/eval-extraction-lessons.ts)的cases为准，留空全部；涵盖套餐/免费额度、账单模式、日期、重置、身份认证、资助与比赛及官方活动错配。禁止付费兜底，不写条目/线索，模型仍记预算，输出保留artifact。通过不等于官网事实全部核验；失败需查具体结果，不能降低验收标准。
 
@@ -212,7 +213,7 @@ OpenRouter默认备用为`openrouter/free`；404须检查模型可用性，不�
 
 ### 里程碑 2：gate0 自动生效（2026-10-21）
 
-Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型判断仍为 `shadow`）：gate0 的确定性判断直接作用于线索——与管理员已拒绝线索相同的转帖关闭（`resolution.gate0=true`），与已上架活动相同的线索关联。按最终结果核对 142/142（排除自我匹配后）。不处理：标题或活动含每日/每周/每月/重置等周期词的线索与活动、已关联查重卡的线索。回滚：把该变量改成 `shadow`。防误判：线索与已上架活动的金额都写明但无一相同时不自动关联；系统自动关联的线索进入「🔍 自动关闭抽查」（标“系统判为重复并关联”），点「↩ 不是重复，放回队列」即解除关联、回到线索队列。模型固定为 `SCREENING_MODELS=nvidia/nemotron-3-ultra-550b-a55b:free,minimax/minimax-m3.1-flash:free`（2026-10-21 当日 29 张卡盲测：重复判断 21/21、19/19）。模型对线索的判断仍为影子，原计划 2026-10-28 复核（关闭精确率 ≥97% 且周期/重置类零误关）；查重卡上的“与已上架重复”判断已于 2026-10-22 由管理员提前放行，见下节。
+Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型判断仍为 `shadow`）：gate0 的确定性判断直接作用于线索——与管理员已拒绝线索相同的转帖关闭（`resolution.gate0=true`），与已上架活动相同的线索关联。按最终结果核对 142/142（排除自我匹配后）。不处理：标题或活动含每日/每周/每月/重置等周期词的线索与活动、已关联查重卡的线索。回滚：把该变量改成 `shadow`。防误判：线索与已上架活动的金额都写明但无一相同时不自动关联；系统自动关联的线索进入「🔍 自动关闭抽查」（标“系统判为重复并关联”），点「↩ 不是重复，放回队列」即解除关联、回到线索队列。模型判断不在此列，2026-12-28 起只提供建议，名单见上文[筛选模型兜底与预算](#筛选模型兜底与预算)。
 
 ### 估值补算与价格目录（2026-10-28）
 
@@ -294,7 +295,7 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 
 - **同页重读自动确认**（`findSameSourceReread`）：按同平台 + 同一官方页面（规范化 URL）匹配已批准条目，不再要求模型生成相同的条目 ID；已批准的权益原文须仍在页面上（`pageContains` 折叠换行、全半角、标点、千分位），候选的金额、模型、门槛须都已在批准条款里（`introducesNothingNew`）。同页多条已批准条目时须恰好一条符合，否则人工。命中后默认沿用批准条款；页面写明的延期、提前结束或模型减少按上文「自动条款更新」自动应用。
 - **同一权益合并一张卡**（`identity/perk-group.ts`）：同平台、金额/模型一致且文字相近（或文字高度相近）的未决候选并入 21 天内已开的同类卡（每卡最多 10 条），金额或模型冲突一律不并。卡片上的“关联/新建”作用于所选来源，其余来源随后按 `duplicate` 一并结案；拒绝整组拒绝。2026-11-24 起同一官方页面（规范化 URL）且标题相近（≥0.5）、金额/模型不冲突的也并卡，即使只有一条写了金额。存量卡用 `POST /api/admin/identity/regroup`（默认演练，`dryRun:false` 执行）合并。
-- **积压提醒**：Telegram 每日至多一次，查重卡超过 20 张或最久超过 48 小时即加入日报队列（`IDENTITY_BACKLOG_MAX`）。
+- **积压提醒**：管理员提醒每日至多一次，查重卡超过 20 张或最久超过 48 小时即加入日报队列（`IDENTITY_BACKLOG_MAX`）。
 - **真实分工统计**：`GET /api/admin/review-stats?days=7`，后台「准确率」页显示。查重决定按请求 ID 区分：`ui-` 为网页点击、`fast-track-` 为快速上架、其余管理员请求为代理/脚本；线索区分系统、入口规则、人工。
 
 ### 查重卡“系统核查中”死锁（2026-10-16 修复）
@@ -308,7 +309,7 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 
 ### 查重模型辅助下线（2026-10-17）
 
-Worker 的规则比较器在入库时已自动结案约 95% 候选（重复已拒/已上架）；剩下的才开查重卡。GitHub 采集原先再领取这些卡、重跑同一比较器后调用免费模型，但结果只能是“仍需人工”：10-11 至 10-17 约 246 次，0 次自动决定，存下的 128 个结果全是 `retrieval_incomplete`（同产品历史超过 8 条或产品未知，根本没调用模型）。现采集只做重试、原文核实和历史扫描，不再领取 `/api/ingest/identity-tasks`，也不读 `IDENTITY_MODEL_ASSIST`（GitHub/Worker 的该变量可删除）。查重卡由管理员按“系统建议”与同厂商历史列表决定；2026-10-22 起固定筛选模型的重复判断可结案，见上文“查重卡：页面记忆、阅读器页面与模型结案”。
+Worker 的规则比较器在入库时已自动结案约 95% 候选（重复已拒/已上架）；剩下的才开查重卡。GitHub 采集原先再领取这些卡、重跑同一比较器后调用免费模型，但结果只能是“仍需人工”：10-11 至 10-17 约 246 次，0 次自动决定，存下的 128 个结果全是 `retrieval_incomplete`（同产品历史超过 8 条或产品未知，根本没调用模型）。现采集只做重试、原文核实和历史扫描，不再领取 `/api/ingest/identity-tasks`，也不读 `IDENTITY_MODEL_ASSIST`（GitHub/Worker 的该变量可删除）。查重卡由每日[值班编辑](#值班编辑)先判，未决的由管理员按“系统建议”与同厂商历史列表决定。
 
 ### 自动关闭抽查（2026-10-16）
 
@@ -344,11 +345,11 @@ Worker 的规则比较器在入库时已自动结案约 95% 候选（重复已�
 
 ## 线索关键词与综合福利版块
 
-线索关键词（`pipeline/lib.ts` 的 LEAD）覆盖服务故障补偿/消耗返还和只写“全局重置/Day N Reset”的员工公告，也识别 `Day 13/ Le limit reset` 这种带简短修饰词的写法。AIHOT 动态按标题与摘要一起判断；重置接口每个事件只出一条线索，用最早的主公告并附全部回帖与事件时间。若主公告只在 `posts[].context`，仅补同作者、ID/网址一致、含福利语义的 `reply` 上文，规范化 `/i/status/` 为作者地址；不将 `quote` 旧事件或其他作者上下文选作本轮主帖。正文优先 `fullOriginalText/fullText`，同一推文去重；上下文仍只是线索，官方证据须单独读取（2026-10-18 Day 13 回归修复，发布状态见[排查凭证](codex-reset-missed-2026-10-18.md)）。社区 feed 的 `config.filter`：`all` 整版收录，`ai` 只收标题涉及 AI 产品/模型且不是中转站、号池、倍率推广的帖子（综合福利版块用），缺省按 LEAD。中继信源的代码由 Mac 主检出运行，合并并拉取后再切换配置。
+线索关键词（`pipeline/lib.ts` 的 LEAD）覆盖服务故障补偿/消耗返还和只写“全局重置/Day N Reset”的员工公告，也识别 `Day 13/ Le limit reset` 这种带简短修饰词的写法。AIHOT 动态按标题与摘要一起判断；重置接口每个事件只出一条线索，用最早的主公告并附全部回帖与事件时间。若主公告只在 `posts[].context`，仅补同作者、ID/网址一致、含福利语义的 `reply` 上文，规范化 `/i/status/` 为作者地址；不将 `quote` 旧事件或其他作者上下文选作本轮主帖。正文优先 `fullOriginalText/fullText`，同一推文去重；上下文仍只是线索，官方证据须单独读取（2026-10-18 Day 13 回归修复，发布状态见[排查凭证](codex-reset-missed-2026-10-18.md)）。社区 feed 的 `config.filter`：`all` 整版收录，`ai` 只收标题涉及 AI 产品/模型且不是中转站、号池、倍率推广的帖子（综合福利版块用），缺省按 LEAD。中继信源的代码由 Mac 主检出运行，合并并拉取后再切换配置。三个 Reddit 中继信源自 2026-11-17 起读不到（匿名 RSS 返回 404），恢复需在 Reddit 注册应用并配置 `REDDIT_CLIENT_ID`、`REDDIT_CLIENT_SECRET`。
 
 官方出处搜索：配置了 Actions secret `EXA_API_KEY`（2026-10-15 已配置）时调用 Exa REST `POST https://api.exa.ai/search`（`type:auto` + `objective`，不取正文，只要结果网址），调用方以 `site:` 写的登记官方站点与 X 账号转成 `includeDomains`；未配置密钥时用 Exa 匿名 MCP 端点。两者限流或出错时改用 OpenRouter 联网搜索插件（免费模型，约 $0.007/次），按次预留并入账到同一月度付费上限，每轮最多 `OPENROUTER_SEARCH_PER_RUN`（默认 6）次。线索研判只附线索提到的平台的已有条目；`MODEL_OUTPUT_LIMIT` 为 8192，给推理型模型留出输出余量。
 
-微信公众号文章：云端直读不足时先试 Exa，再试 Jina。值班编辑直读和 Jina 都失败、正文不足或遇到微信验证页时再试 Exa（其他网页同样兜底，X 帖子除外）。验证页和空正文不算证据，Exa 仍按间接来源处理。只有公众号原文的线索立即转人工（`manualNow`），结论附可读到的原文，Telegram 审核提醒置顶为「⚡ 公众号福利：点开一键快速上架」，后台线索卡的快速上架表单预填链接、标题与备注。诊断某个网址能否被生产读取器读到：`gh workflow run collect.yml -f probe_urls=<网址,…>`（只读取并打印方式、长度与正文开头，不运行采集，不输出密钥；排队时会取代同组尚在等待的定时任务）。
+微信公众号文章：云端直读不足时先试 Exa，再试 Jina。值班编辑直读和 Jina 都失败、正文不足或遇到微信验证页时再试 Exa（其他网页同样兜底，X 帖子除外）。验证页和空正文不算证据，Exa 仍按间接来源处理。只有公众号原文的线索立即转人工（`manualNow`），结论附可读到的原文，管理员审核提醒置顶为「⚡ 公众号福利：点开一键快速上架」，后台线索卡的快速上架表单预填链接、标题与备注。诊断某个网址能否被生产读取器读到：`gh workflow run collect.yml -f probe_urls=<网址,…>`（只读取并打印方式、长度与正文开头，不运行采集，不输出密钥；排队时会取代同组尚在等待的定时任务）。
 
 已收录内容不反复交给模型：官方页面只有出现上次快照里没有的羊毛相关句子时才重新抽取（删句、换序、空白变化只更新快照，计 `unchangedPages`）；已批准条目被重读且全部原文摘录仍在页面上时不再提交（`rereadUnchanged`），身份侧同一官方页面重读按 `same_source_reread` 沿用已批准版本；线索自身网址就是某条已批准条目的证据原文（同一网址或同一条 X 帖子）时直接关联、不调用模型（`leadsLinkedByUrl`）。自动受阻复核只处理 3 天内的线索，管理员补录和管理员手动重试不受限，更早的线索留在后台列表。
 
