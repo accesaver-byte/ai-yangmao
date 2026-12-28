@@ -48,7 +48,7 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({})) as T & { error?: string; issues?: unknown };
-  if (!r.ok) throw new Error(`${r.status} ${j.error ?? ''}${j.issues ? ' ' + JSON.stringify(j.issues).slice(0, 400) : ''}`);
+  if (!r.ok) throw Object.assign(new Error(`${r.status} ${j.error ?? ''}${j.issues ? ' ' + JSON.stringify(j.issues).slice(0, 400) : ''}`), { status: r.status });
   return j;
 }
 async function write(path: string, body: unknown) {
@@ -86,6 +86,33 @@ function platformNotes(id: string): string {
   const out: string[] = [];
   for (const l of lines.slice(i + 1)) { if (l.startsWith('## ')) break; if (l.trim()) out.push(l); }
   return out.join('\n');
+}
+async function printPlatformNotes(id: string) {
+  try {
+    const data = await call<{ profile?: unknown }>(`/screening/profiles/${encodeURIComponent(id)}`);
+    const { platformProfileSchema } = await import(new URL('src/shared/screening/types.ts', ROOT).href) as typeof import('../../../../src/shared/screening/types');
+    const parsed = platformProfileSchema.safeParse(data?.profile);
+    if (!parsed.success || parsed.data.platformId !== id) throw new Error('返回格式或平台 ID 不符');
+    const p = parsed.data;
+    console.log(`\n## 平台要点（线上现行，修订 ${p.revision}）`);
+    const kinds = { announcement:'公告', pricing:'定价', docs:'文档', changelog:'更新日志', rss:'RSS', x:'X', wechat:'微信公众号', other:'其他' };
+    for (const c of p.channels) console.log(`- 渠道：${kinds[c.kind]} ${c.url}（已批准证据 ${c.approvedEvidenceCount} 条）`);
+    for (const [label, items] of [['规律', p.patterns], ['注意事项', p.pitfalls]] as const) {
+      for (const item of items) if (item.text.trim()) console.log(`- ${label}${item.since ? '（自 ' + item.since + ' 起）' : ''}：${item.text}`);
+    }
+    for (const c of p.cadence) {
+      const parts = [c.sourceId, c.medianDaysBetweenPerks != null && `福利间隔中位数 ${c.medianDaysBetweenPerks} 天`, c.lastChangeAt && `上次变动 ${c.lastChangeAt}`].filter(Boolean);
+      if (parts.length) console.log(`- 更新频率：${parts.join('，')}`);
+    }
+    for (const [field, rate] of Object.entries(p.fieldEditRates)) console.log(`- 字段修改率：${field} ${Number((rate * 100).toFixed(2))}%`);
+    console.log(`- 容易领完：${p.quicklyExhausted ? '是' : '否'}`);
+    return;
+  } catch (error) {
+    const status = error instanceof Error && 'status' in error ? error.status : undefined;
+    const reason = status ? `HTTP ${status}` : error instanceof TypeError ? '网络请求失败' : '返回格式或平台 ID 不符';
+    console.log(status === 404 ? '线上还没有这个平台的画像' : `线上画像读取失败：${reason}`);
+  }
+  console.log(`\n## 平台要点（旧版，2026-10-12 起冻结，仅供参考）\n${platformNotes(id) || '这个平台还没有要点'}`);
 }
 function platformSources(id: string): string[] {
   const f = new URL('seed/platforms.json', ROOT);
@@ -135,8 +162,7 @@ async function main() {
     if (v.reviewMemo) console.log(`- 核验记录：${String(v.reviewMemo).replace(/\n/g, ' / ')}`);
     printChecks(v.checks ?? []);
     if (revisions.length) console.log(`\n## 修订 ${revisions.length} 次：${revisions.slice(0, 5).map(x => `${x.at.slice(0, 10)}${x.author === 'admin' ? '（人工）' : ''} ${x.diff.map(d => d.field).join('、')}`).join('；')}`);
-    const notes = platformNotes(v.platformId);
-    console.log(`\n## 平台要点（pipeline/platform-notes.md）\n${notes || '（这个平台还没有要点）'}`);
+    await printPlatformNotes(v.platformId);
     console.log(`\n## 平台信源（seed/platforms.json）\n${platformSources(v.platformId).join('\n')}`);
     return;
   }

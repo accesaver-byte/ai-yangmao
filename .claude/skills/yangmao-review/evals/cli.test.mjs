@@ -8,14 +8,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const cli = fileURLToPath(new URL('../scripts/offer.ts', import.meta.url));
-const view = { id:'synthetic',code:'test',platformId:'synthetic',platform:'合成',title:'合成权益',type:'standing',value:'每日60积分',reviewVersion:'v1',reviewState:'approved',status:'active',requirements:['none'],excerpts:{benefit:'60 credits'},evidenceUrl:'https://example.invalid',evidenceTier:'site',checks:[],updateDiff:[{field:'valueText',from:'每日60积分',to:'每日80积分'}] };
-async function run(args, { conflict = false } = {}) {
+const view = { id:'synthetic',code:'test',platformId:'kiro',platform:'合成',title:'合成权益',type:'standing',value:'每日60积分',reviewVersion:'v1',reviewState:'approved',status:'active',requirements:['none'],excerpts:{benefit:'60 credits'},evidenceUrl:'https://example.invalid',evidenceTier:'site',checks:[],updateDiff:[{field:'valueText',from:'每日60积分',to:'每日80积分'}] };
+const currentProfile = {
+  platformId:'kiro', revision:7, channels:[{kind:'docs',url:'https://example.invalid/docs',approvedEvidenceCount:2}],
+  patterns:[], pitfalls:[{text:'合成画像中的提醒',since:null}], cadence:[], fieldEditRates:{}, quicklyExhausted:false,
+};
+async function run(args, { conflict = false, profileStatus = 200, profile = currentProfile } = {}) {
   const requests = [];
   const server = createServer(async (req, res) => {
     let body=''; for await (const part of req) body += part;
     requests.push({method:req.method,url:req.url,body:body ? JSON.parse(body) : null});
     res.setHeader('Content-Type','application/json');
-    if (req.method === 'GET') res.end(JSON.stringify({offer:view,pendingUpdate:true,revisions:[]}));
+    if (req.url === '/screening/profiles/kiro') {
+      if (profileStatus === '断网') return req.socket.destroy();
+      res.statusCode=profileStatus;
+      res.end(JSON.stringify({profile}));
+    } else if (req.method === 'GET') res.end(JSON.stringify({offer:view,pendingUpdate:true,revisions:[]}));
     else if (conflict) { res.statusCode=409; res.end(JSON.stringify({error:'内容已更新'})); }
     else res.end(JSON.stringify({ok:true}));
   });
@@ -32,7 +40,26 @@ for (const command of ['apply','approve','reject']) test(`${command} 没有审�
   assert.equal(r.code,1);assert.match(r.output,/必须传 --version/);assert.equal(r.requests.length,0);
 });
 test('show 明确候选并展示原版差异和版本',async()=>{
-  const r=await run(['show','test']);assert.equal(r.code,0);assert.match(r.output,/reviewVersion：v1/);assert.match(r.output,/下列字段是候选/);assert.match(r.output,/每日60积分/);assert.match(r.output,/每日80积分/);assert.equal(r.requests.length,1);
+  const r=await run(['show','test']);assert.equal(r.code,0);assert.match(r.output,/reviewVersion：v1/);assert.match(r.output,/下列字段是候选/);assert.match(r.output,/每日60积分/);assert.match(r.output,/每日80积分/);
+  assert.match(r.output,/平台要点（线上现行，修订 7）/);
+  assert.match(r.output,/合成画像中的提醒/);
+  assert.doesNotMatch(r.output,/免费版每月 50 credits|旧版/);
+  assert.deepEqual(r.requests.map(x=>[x.method,x.url]),[['GET','/offers/test'],['GET','/screening/profiles/kiro']]);
+});
+for (const profileStatus of [404,500,401,200,'断网']) test(`show 画像 ${profileStatus === 200 ? '格式错误' : profileStatus} 回退冻结要点`,async()=>{
+  const r=await run(['show','test'],{profileStatus,profile:{}});
+  assert.equal(r.code,0);
+  if (profileStatus === 404) assert.match(r.output,/线上还没有这个平台的画像/);
+  else {
+    const reason = profileStatus === 200 ? '返回格式' : profileStatus === '断网' ? '网络请求失败' : `HTTP ${profileStatus}`;
+    assert.ok(r.output.includes(`线上画像读取失败：${reason}`));
+    assert.doesNotMatch(r.output,/线上还没有这个平台的画像/);
+  }
+  assert.match(r.output,/旧版，2026-10-12 起冻结，仅供参考/);
+  assert.match(r.output,/免费版每月 50 credits/);
+  assert.match(r.output,/每日60积分/);
+  assert.match(r.output,/## 平台信源/);
+  assert.deepEqual(r.requests.map(x=>x.method),['GET','GET']);
 });
 test('apply 旧版本不提交补丁',async()=>{
   const r=await run(['apply','test','/nonexistent','--version','v0','--reason','合成']);assert.equal(r.code,1);assert.match(r.output,/不提交旧补丁/);assert.deepEqual(r.requests.map(x=>x.method),['GET']);
