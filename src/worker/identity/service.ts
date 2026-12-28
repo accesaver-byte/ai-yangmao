@@ -1,5 +1,5 @@
 import {assertOfficialLeadRejection} from '../official-lead-policy';
-import {prepareMembershipFields,MembershipError} from '../membership';
+import {prepareMembershipFields,MembershipError,readMembershipCatalog} from '../membership';
 import {membershipFacts} from '../../shared/membership';
 import {withMembershipFacts,membershipFactConsistent} from '../../shared/identity/membership';
 import {findReviewedLegacy,findSameSourceReread,findSameSourceRefusal,hasKnownTerms,type OwnerDecisionMemo} from './reviewed-legacy';
@@ -674,6 +674,7 @@ export class IdentityService {
   if(input.action==='approve'&&visibility?.closed&&!restoring)throw new IdentityError(409,'publication is paused; a fresh explicit reopen review is required');
   let accepted:OfferIn|null=null,reviewedDisplay:OfferIn|null=null;
   let preserveExistingMembership=false;
+  let catalog:Awaited<ReturnType<typeof readMembershipCatalog>>|undefined;
   const manualFields=new Set<string>(proposal?JSON.parse(proposal.manual_fields):[]);
   const moneyEdits=original?await this.db.prepare("SELECT diff FROM offer_revisions WHERE offer_id=? AND author='admin' LIMIT 1001").bind(original.id).all<{diff:string}>():{results:[]};if(moneyEdits.results.length>1000)throw new IdentityError(409,'manual value history requires reconciliation');
   const protectedMoney=original?protectedValuationFields(original,moneyEdits.results.flatMap(r=>JSON.parse(r.diff).map((d:{field:string})=>d.field))):new Set<string>();
@@ -690,13 +691,14 @@ export class IdentityService {
     && stableJson(original.membershipRequirement)===stableJson(accepted.membershipRequirement)
     && stableJson(memberLabels(original.requirements))===stableJson(memberLabels(accepted.requirements));
    const preserveExistingEvidence=original.reviewState==='approved'&&task.kind!=='initial'&&stableJson(original.evidence)===stableJson(accepted.evidence);
-   const error=await publicationError({DB:this.db},{...original,...accepted,...(supplemented?{verifyResult:null}:{}),...(restoring?{withdrawnAt:null,withdrawnReason:null}:{})},{original,preserveExistingMembership,preserveExistingEvidence});if(error)throw new IdentityError(400,error);
+   if(accepted.membershipRequirement&&!preserveExistingMembership)catalog=await readMembershipCatalog(this.db);
+   const error=await publicationError({DB:this.db},{...original,...accepted,...(supplemented?{verifyResult:null}:{}),...(restoring?{withdrawnAt:null,withdrawnReason:null}:{})},{original,preserveExistingMembership,preserveExistingEvidence,catalog});if(error)throw new IdentityError(400,error);
   }
   const builder=new MutationBuilder(this.db,command,hash),expected:ExpectedRevision[]=[{kind:'task',id:task.id,revision:input.expectedRevision},{kind:'entity',id:entity.id,revision:entity.business_revision}];
   if(input.action==='approve'){
    // Keep catalog validation and publication in one compare-and-swap boundary.
    // Editorial edits do not pass through this approval path.
-   if(accepted?.membershipRequirement&&!preserveExistingMembership)builder.require('EXISTS(SELECT 1 FROM membership_catalog WHERE id=1 AND revision=?)',[accepted.membershipRequirement.catalogRevision]);
+   if(catalog)builder.require('EXISTS(SELECT 1 FROM membership_catalog WHERE id=1 AND revision=?)',[catalog.revision]);
    builder.require(`NOT EXISTS(SELECT 1 FROM review_decisions d WHERE d.entity_id=? AND ${activeVisibilityPredicate})`,[entity.id]);builder.advancePublicGeneration();
   }
   if(proposal&&entity.canonical_offer_id)builder.require('EXISTS(SELECT 1 FROM offer_proposals WHERE offer_id=? AND updated_at=? AND candidate=?)',[entity.canonical_offer_id,proposal.updated_at,proposal.candidate]);

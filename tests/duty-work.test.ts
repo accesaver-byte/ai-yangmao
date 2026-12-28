@@ -111,3 +111,30 @@ it.each(['waiting', 'asked'])(
     }
   },
 );
+
+it.each(['2026-12-28T13:00:00Z', '2026-07-01T12:00:00Z'])('limits catch-up runs by New York day at %s', async (at) => {
+  const { vi } = await import('vitest');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const attempt = (runId: string) => f.call('runs', { runId, ifMissed: true });
+    const skip = { status: 409, body: { error: 'not_needed' } };
+    vi.setSystemTime(Date.parse(at) - 1);
+    expect(await attempt('early')).toMatchObject(skip);
+    vi.setSystemTime(Date.parse(at));
+    const yesterday = new Date(Date.now() - 8 * 3600000 - 1).toISOString();
+    f.sqlite.prepare("insert into duty_runs(id,started_at,finished_at,ok) values('previous',?,?,1)").run(yesterday,yesterday);
+    expect((await attempt('first')).status).toBe(200);
+    expect(await attempt('busy')).toMatchObject({ status: 409, body: { error: 'busy' } });
+    f.sqlite.exec("update duty_runs set finished_at=started_at,ok=1 where id='first'");
+    expect(await attempt('success')).toMatchObject(skip);
+    f.sqlite.exec("update duty_runs set ok=0 where id='first'");
+    for (const id of ['second','third']) {
+      expect((await attempt(id)).status).toBe(200);
+      f.sqlite.exec('update duty_runs set finished_at=started_at,ok=0 where finished_at is null');
+    }
+    expect(await attempt('fourth')).toMatchObject(skip);
+    expect((await f.call('runs', { runId: 'manual' })).status).toBe(200);
+  } finally {
+    vi.useRealTimers();
+  }
+});

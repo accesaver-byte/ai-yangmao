@@ -177,3 +177,27 @@ it.each(['waiting', 'asked'])('digest and spot checks show only the latest %s de
     expect(row("select state from duty_decisions where id!='old'").state).toBe('waiting');
   }
 });
+
+it('parks only proven paid bundles, shows the reason once and never changes the offer', async () => {
+  const { dutyDigest } = await import('../src/worker/duty/owner');
+  const old = await f.seed('bundle', 'live');
+  const reason = '只有付费套餐包含此权益。'.repeat(6);
+  const r = await request(f, 'offer', { verdict: 'reject', rejectCategory: 'paid_bundle', entryId: old.canonicalOfferId, reason });
+  const before = row('select * from offers');
+  for (const [patch, problem] of [[{ rejectCategory: 'other' }, 'entry_unknown'], [{ entryId: 'other' }, 'entry_unknown'],
+    [{ snippets: ['invented text'] }, 'snippets_missing']] as const)
+    expect((await submit(f, { ...r, answer: { ...r.answer, ...patch } })).problems).toContain(problem);
+  expect(await submit(f, r)).toEqual({ state: 'parked', problems: ['delist'] });
+  expect(row('select * from offers')).toEqual(before);
+  expect(row('select count(*) n from offer_proposals')).toEqual({ n: 0 });
+  expect(row('select snippets_json from offer_passages')).toEqual({ snippets_json: JSON.stringify([r.answer.snippets[0]]) });
+  expect((await f.call(path, undefined, admin)).body.decisions[0]).toMatchObject({
+    line: expect.stringContaining('建议下架'), reason,
+  });
+  expect((await dutyDigest(f.db, new Date()))?.delist).toEqual([{
+    title: expect.stringContaining(before.title), reason: reason.slice(0,60), url: 'https://ai-yangmao.com/#admin-offer-' + old.canonicalOfferId,
+  }]);
+  f.sqlite.exec("update duty_runs set finished_at=started_at,started_at='2001-01-01'");
+  await f.call('runs', { runId: 'next' });
+  expect((await dutyDigest(f.db, new Date()))?.delist).toEqual([]);
+});

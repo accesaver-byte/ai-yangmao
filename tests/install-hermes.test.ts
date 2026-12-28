@@ -46,3 +46,25 @@ it('rejects a malformed channel before changing anything', () => {
   expect(install('oops')).toMatchObject({ status: 2, targets: [] });
   expect(existsSync(join(home, '.hermes'))).toBe(false);
 });
+
+it('isolates the hourly catch-up from notification output and exit status', async () => {
+  const bin = join(home, 'node_modules/.bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'tsx'), `#!/bin/sh
+if [ "$1" = scripts/duty.ts ]; then
+  echo "$* $PATH"
+  echo isolated >&2
+  exit 1
+fi
+if [ "$2" = health ]; then echo reminder; fi
+exit 1
+`, { mode: 0o755 });
+  const result = spawnSync('bash', ['integrations/hermes/scripts/ai-yangmao-watch.sh'], {
+    env: { HOME: home, AI_YANGMAO_DIR: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8',
+  });
+  expect(result).toMatchObject({ status: 0, stdout: 'reminder', stderr: '' });
+  const log = join(home, '.hermes/logs/ai-yangmao-duty.log');
+  await expect.poll(() => existsSync(log) ? readFileSync(log, 'utf8') : '').toBe(
+    'scripts/duty.ts run --if-missed /opt/homebrew/bin:/usr/bin:/bin\nisolated\n',
+  );
+});

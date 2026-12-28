@@ -504,3 +504,15 @@ it.each([true,false])('only identical consecutive paid field errors stop the que
   expect(r.body.state).toBe(i===1&&same?'needs_owner':'queued');
  }
 });
+
+it('labels owner-only benefit text and excludes note-only excerpts from official quotes', async () => {
+  const benefit = 'Odyssey-3 公开研究预览，可免费试用', note = '通过浏览器申请本次测试资格';
+  const created = await call('admin/fast-track', { newPlatform: { name: 'Odyssey' }, url: 'https://odyssey.world/preview', benefit, note });
+  const id = created.body.jobId;
+  await ingest(`fast-track/${id}/claim`, {});
+  const fields = { ...extracted, excerpts: { benefit, eligibility: note, claim: extracted.excerpts.benefit } };
+  const result = await settle(id, await ingest(`fast-track/${id}/result`, { fields, sourceText: page, model: 'free' }));
+  expect(result.body.state).toBe('published');
+  const stored = f.sqlite.prepare('select evidence from offers where id=?').get(result.body.offerId);
+  expect(JSON.parse(String(stored?.evidence)).excerpts).toEqual({ benefit: '管理员提供的主要权益：' + benefit, claim: extracted.excerpts.benefit });
+});

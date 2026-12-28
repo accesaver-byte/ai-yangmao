@@ -820,3 +820,66 @@ it.each([
   });
   expect(row('select claim_start,claim_end,end_kind from offers')).toEqual({ claim_start: expected, claim_end: '2026-02-16', end_kind: 'date' });
 });
+
+it('keeps live approved excerpts and original URL when only the model list changes', async () => {
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const r = await kiro(f, 'offer');
+  const excerpts = { benefit: 'Free campaign grants credits.', eligibility: 'New accounts only.', claim: 'Sign up here.', validity: 'Within one month.' };
+  f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.excerpts',json(?))").run(JSON.stringify(excerpts));
+  const text = [quote, ...Object.values(excerpts)].join('\n');
+  const proof = { ...r.pages[0].sourceFetch, contentHash: await sha256(text) };
+  const md = url + '.md';
+  r.answer.officialUrl = md;
+  r.pages = [
+    { sourceText: text, sourceFetch: { ...proof, originalUrl: md, finalUrl: md, fetchedUrl: md } },
+    { sourceText: text, sourceFetch: proof },
+  ];
+  expect((await submit(f, r)).state).toBe('asked');
+  const detail = JSON.parse(String(row('select detail_json from duty_decisions')?.detail_json));
+  expect(detail.fields.evidence).toMatchObject({ url, excerpts });
+});
+it.each(['offer', 'card'])('normalizes away a bare family before saving a change from %s', async (kind) => {
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const r = await kiro(f, kind);
+  r.answer.fields.models = [...models.slice(0, 5), 'FLUX'];
+  r.pages[0].sourceText += ' FLUX';
+  r.pages[0].sourceFetch.contentHash = await sha256(r.pages[0].sourceText);
+  const result = await submit(f, r);
+  expect(row('select count(*) n from offer_proposals')).toEqual({ n: 0 });
+  if (kind === 'card') expect(result.problems).toEqual(['nothing_changed']);
+  else {
+    expect(result.state).toBe('done');
+    expect(row("select verdict,json_extract(detail_json,'$.answer.reason') reason from duty_decisions")).toEqual({
+      verdict: 'same', reason: '整理后没有变化。',
+    });
+    expect(row('select snippets_json from offer_passages')).toEqual({ snippets_json: JSON.stringify([quote]) });
+  }
+});
+it('keeps an explicit unknown end for previously standing offers', async () => {
+  const old = await f.seed('standing', 'live', { type: 'standing', endKind: 'standing' });
+  const r = await request(f, 'offer', { verdict: 'update', entryId: old.canonicalOfferId });
+  r.answer.fields = Object.fromEntries(Object.keys((await f.call('vendors/vendor')).body.entries[0].terms)
+    .map((key) => [key, key === 'endKind' ? 'unknown' : null]));
+  r.answer.aspects.deadline = { state: 'changed', now: '结束时间另行公告', quote };
+  expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
+  expect(row("select json_extract(candidate,'$.type') type,json_extract(candidate,'$.endKind') ending from offer_proposals"))
+    .toEqual({ type: 'free', ending: 'unknown' });
+});
+
+it('uses perk for an unknown end when the update also adds a membership gate', async () => {
+  const old = await f.seed('standing', 'live', { type: 'standing', endKind: 'standing' });
+  const product = { id: 'vendor', name: 'Vendor', aliases: [], status: 'verified', sourceUrl: url, verifiedAt: '2026-12-01', revision: 1 };
+  f.sqlite.prepare('update membership_catalog set data_json=?').run(JSON.stringify({
+    products: [product], plans: [{ ...product, id: 'pro', name: 'Vendor Pro', productId: 'vendor', billing: 'paid' }],
+  }));
+  const r = await request(f, 'offer', {
+    verdict: 'update', entryId: old.canonicalOfferId, membership: { productId: 'vendor', planIds: ['pro'], anyPaid: false },
+  });
+  r.answer.fields = Object.fromEntries(Object.keys((await f.call('vendors/vendor')).body.entries[0].terms)
+    .map((key) => [key, key === 'endKind' ? 'unknown' : null]));
+  r.answer.aspects.audience = { state: 'changed', now: '会员', quote };
+  r.answer.aspects.deadline = { state: 'changed', now: '结束时间另行公告', quote };
+  expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
+  expect(row("select json_extract(candidate,'$.type') type,json_extract(candidate,'$.endKind') ending from offer_proposals"))
+    .toEqual({ type: 'perk', ending: 'unknown' });
+});

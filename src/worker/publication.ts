@@ -1,4 +1,5 @@
 import { stableJson } from '../shared/identity/normalize';
+import type {MembershipCatalog} from '../shared/membership';
 import {membershipPublicationError} from './membership';
 import {needsEvidence} from '../shared/review-preparation';
 import {canonicalOffers} from './identity/canonical';
@@ -25,10 +26,10 @@ function replacesMissingEvidence(original: OfferRow | undefined, candidate: Offe
 }
 
 /** 管理员通过时的门槛：平台已准入、证据是该平台的官方出处。不能靠 reviewState 绕过准入。 */
-export async function publicationError(env: Pick<Env, 'DB'>, offer: OfferRow, options:{original?:OfferRow;preserveExistingMembership?:boolean;preserveExistingEvidence?:boolean}={}): Promise<string | null> {
+export async function publicationError(env: Pick<Env, 'DB'>, offer: OfferRow, options:{catalog?:MembershipCatalog;original?:OfferRow;preserveExistingMembership?:boolean;preserveExistingEvidence?:boolean}={}): Promise<string | null> {
   const valid = validateStoredOffer(offer);
   if (!valid.success) return '活动字段或日期不符合共享校验规则';
-  const membershipIssue=options.preserveExistingMembership?null:await membershipPublicationError(env.DB,offer);if(membershipIssue)return membershipIssue;
+  const membershipIssue=options.preserveExistingMembership?null:await membershipPublicationError(env.DB,offer,options.catalog);if(membershipIssue)return membershipIssue;
   if (offer.verifyResult === 'evidence_missing' && replacesMissingEvidence(options.original, offer)) offer = {...offer, verifyResult:null};
   if (offer.verifyResult === 'evidence_missing' && !options.preserveExistingEvidence) return '当前官方页面未能再次确认原条款，先核验再通过';
   const [platform] = await db(env).select().from(s.platforms).where(eq(s.platforms.id, offer.platformId));

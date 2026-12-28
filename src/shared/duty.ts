@@ -1,3 +1,5 @@
+import { normalizeMembership, type MembershipRequirement } from './membership';
+import { normalizeModelNames } from './model-names';
 import { isCloudReset } from './aihot-reset';
 import { registrableDomain, sameOrganization } from './domain';
 import { platformMentioned } from './lead-scope';
@@ -355,17 +357,25 @@ function quotedDate(date: string, q: string) {
     'i',
   ).test(q);
 }
-function unsafe(body: string, q: string, pages: DutyPage[], entry?: DutyEntry) {
+function unsafe(body: string, q: string, pages: DutyPage[], entry?: DutyEntry, prior = '') {
+  const url = /https?:\/\/[^\s，。；、！？「」【】（）<>“”]+/gi;
+  const domain = /\b(?:[\w-]+\.)+[a-z]{2,}\b/gi;
+  const promo = /(?:兑换码|优惠码|\bcode\b)\s*[:：]?\s*([a-z0-9]{5,})/gi;
+  const urls = new Set(prior.match(url));
+  const domains = new Set(prior.match(domain));
+  const codes = new Set([...prior.matchAll(promo)].map((m) => m[1]));
+  body = body.replace(url, (value) => (urls.has(value) ? ' ' : value)).normalize('NFKC');
   const hosts = [...pages.filter((p) => p.official).map((p) => p.url), entry?.url].flatMap((u) =>
     u && URL.canParse(u) ? [new URL(u).hostname] : [],
   );
   const mentioned = new Set(
     pages.filter((p) => p.official).flatMap((p) => p.text.toLowerCase().match(/\b(?:[\w-]+\.)+[a-z]{2,}\b/g) ?? []),
   );
-  for (const [host] of body.toLowerCase().matchAll(/\b(?:[\w-]+\.)+[a-z]{2,}\b/g))
-    if (!mentioned.has(host) && !hosts.some((h) => h === host || host.endsWith('.' + h))) return host;
-  for (const [, code] of body.matchAll(/(?:兑换码|优惠码|\bcode\b)\s*[:：]?\s*([a-z0-9]{5,})/gi))
-    if (!q.includes(code)) return code;
+  for (const [raw] of body.matchAll(domain)) {
+    const host = raw.toLowerCase();
+    if (!domains.has(raw) && !mentioned.has(host) && !hosts.some((h) => h === host || host.endsWith('.' + h))) return host;
+  }
+  for (const [, code] of body.matchAll(promo)) if (!codes.has(code) && !q.includes(code)) return code;
   return /https?:\/\/[^\s]+|https?:|[\w.-]+@[\w.-]+|\+?\d(?:[ ()-]*\d){9,}|加\s*(?:微信|QQ)|加群|进群|微信号|QQ\s*(?:群|\d{5,})/i.exec(
     body.replace(/\d{4}-\d\d-\d\d/g, ' '),
   )?.[0];
@@ -670,6 +680,14 @@ export function checkAnswer({
         }
         if (changed.some((c) => coverage[c].includes(k))) continue;
         if (
+          k === 'type' &&
+          a.verdict === 'update' &&
+          entry?.terms.type === 'standing' &&
+          a.fields.endKind === 'unknown' &&
+          (changed.includes('deadline') || changed.includes('available'))
+        )
+          continue;
+        if (
           k === 'steps' &&
           a.verdict === 'update' &&
           a.fields.valueText &&
@@ -729,8 +747,8 @@ export function checkAnswer({
       )
         f.creditValidity = null;
     }
-    const body = [f.title, f.valueText, f.creditValidity, ...(f.steps ?? [])].join('\n').normalize('NFKC');
-    const offending = unsafe(body, quotes.join('\n'), pages, entry);
+    const body = [f.title, f.valueText, f.creditValidity, ...(f.steps ?? [])].join('\n');
+    const offending = unsafe(body, quotes.join('\n'), pages, entry, prior);
     if (offending) errors.push('public_text:' + offending);
     errors.push(...missing(body));
     // A change may span several verified excerpts. Numbers on unrelated parts of the page do not count.
@@ -775,4 +793,48 @@ export function checkAnswer({
     if (fresh && !f.claimEnd && f.endKind === 'date') f.endKind = 'unknown';
   }
   return [...new Set(errors)];
+}
+
+type ScoredFields = Partial<{ [K in keyof DutyTerms]: DutyTerms[K] | null }> & {
+  evidence?: unknown;
+  membershipRequirement?: MembershipRequirement | null;
+};
+
+function requirementCodes(values: string[]) {
+  const codes = values.map((v) => v.split(':')[0]).filter((v) => v !== 'none' && v !== 'unknown');
+  return [...new Set(codes)].sort().join(',');
+}
+
+/** Only corrections to facts actually proposed by the editor affect the score. */
+export function dutyFactsChanged(verdict: string, proposed: ScoredFields, approved: ScoredFields): boolean {
+  for (const key of ['type', 'claimMethod'] as const)
+    if (proposed[key] != null && proposed[key] !== approved[key]) return true;
+  if (
+    proposed.audience != null &&
+    proposed.audience !== 'unclear' &&
+    approved.audience !== 'unclear' &&
+    proposed.audience !== approved.audience
+  )
+    return true;
+  if (proposed.requirements && requirementCodes(proposed.requirements) !== requirementCodes(approved.requirements ?? []))
+    return true;
+  if (
+    proposed.membershipRequirement &&
+    (!approved.membershipRequirement ||
+      JSON.stringify(normalizeMembership(proposed.membershipRequirement).anyOf) !==
+        JSON.stringify(normalizeMembership(approved.membershipRequirement).anyOf))
+  )
+    return true;
+  if (proposed.claimEnd != null && (verdict === 'ended' ? !approved.claimEnd : proposed.claimEnd !== approved.claimEnd))
+    return true;
+  const models = normalizeModelNames(approved.models ?? []);
+  if (normalizeModelNames(proposed.models ?? []).some((m) => !models.includes(m))) return true;
+  const headline = (f: ScoredFields) => benefitFacts([f.title, f.valueText].join('\n'), models).numbers;
+  const before = headline(proposed);
+  if (!before.size || ![...headline(approved)].some((n) => !before.has(n))) return false;
+  const retained = benefitFacts(
+    [approved.title, approved.valueText, approved.creditValidity, ...(approved.steps ?? [])].join('\n'),
+    models,
+  ).numbers;
+  return [...before].some((n) => !retained.has(n));
 }

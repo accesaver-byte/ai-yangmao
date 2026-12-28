@@ -1,3 +1,4 @@
+import { zonedTime } from '../../shared/lifecycle';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { Env } from '../index';
@@ -23,13 +24,29 @@ duty.use('*', async (c, next) => {
   }
 });
 duty.post('/runs', async (c) => {
-  const { runId: id } = z.object({ runId }).parse(await c.req.json());
+  const { runId: id, ifMissed } = z.object({ runId, ifMissed: z.boolean().optional() }).parse(await c.req.json());
+  const now = new Date();
+  let midnight: string | null = null;
+  if (ifMissed) {
+    const zone = 'America/New_York';
+    const day = now.toLocaleDateString('sv-SE', { timeZone: zone });
+    if (now < zonedTime(day, '08:00', zone)) return c.json({ error: 'not_needed' }, 409);
+    midnight = zonedTime(day, '00:00', zone).toISOString();
+  }
+  // Check the daily limit and the lock in the same write, even if another run just finished.
+  const needed = 'select count(*) < 3 and coalesce(max(ok),0)=0 as needed from duty_runs where started_at>=?';
   const result = await c.env.DB.prepare(
-    'insert or ignore into duty_runs(id,started_at) select ?,? where not exists(select 1 from duty_runs where finished_at is null and started_at>?)',
+    `insert or ignore into duty_runs(id,started_at) select ?,?
+     where not exists(select 1 from duty_runs where finished_at is null and started_at>?)
+     and (? is null or (${needed}))`,
   )
-    .bind(id, new Date().toISOString(), new Date(Date.now() - 5400000).toISOString())
+    .bind(id, now.toISOString(), new Date(+now - 5400000).toISOString(), midnight, midnight)
     .run();
-  if (!result.meta.changes) return c.json({ error: 'busy' }, 409);
+  if (!result.meta.changes) {
+    if (midnight && !(await c.env.DB.prepare(needed).bind(midnight).first<number>('needed')))
+      return c.json({ error: 'not_needed' }, 409);
+    return c.json({ error: 'busy' }, 409);
+  }
   await refreshOutcomes(c.env.DB);
   const stage = await dutyStage(c.env.DB);
   await c.env.DB.prepare('update duty_runs set stats_json=? where id=?').bind(JSON.stringify({ stage }), id).run();

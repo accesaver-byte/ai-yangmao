@@ -638,3 +638,13 @@ it.each(['2026-01-05', null])('uses the prior ended date %s or the review day wh
   expect(answer.fields?.claimEnd).toBe(previous ?? '2026-12-27');
   expect(answer.reason.includes(reviewNote)).toBe(!previous);
 });
+
+it('allows only verbatim approved links, domains and codes in edits', () => {
+  const steps = ['前往 https://forms.example/apply，查看 info.example，兑换码 BONUS'];
+  const verify = (step: string) => check({
+    verdict: 'update', aspects: { ...aspects, claim: changed }, fields: { steps: [step] },
+  }, {}, [{ ...entry, terms: { ...terms, steps } }]);
+  expect(verify(steps[0])).toEqual([]);
+  for (const extra of ['https://forms.example/apply-more', 'other.example', '兑换码 NEWCODE', '加微信'])
+    expect(verify(steps[0] + ' ' + extra)).toContainEqual(expect.stringMatching(/^public_text:/));
+});

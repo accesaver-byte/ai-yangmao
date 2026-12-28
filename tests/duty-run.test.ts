@@ -93,7 +93,7 @@ function fixture(items: DutyItem[]) {
       snippets: ['new passage'],
     })),
   );
-  const run = (options = opts) => runDuty({ api: api as any, read, judge, now: () => time, log }, options);
+  const run = (options: Parameters<typeof runDuty>[1] = opts) => runDuty({ api: api as any, read, judge, now: () => time, log }, options);
   return {
     run,
     judge,
@@ -785,4 +785,14 @@ it('serializes draft creation for two concurrent single-card batches and refresh
   expect((await f.run()).stats).toMatchObject({ waiting: 1, done: 4, parked: 0 });
   expect(drafts).toBe(1);
   expect(firstViews).toEqual([false, false, false, false, true]);
+});
+
+it('silently skips a 409 only when opening a catch-up run', async () => {
+  const f = fixture([]);
+  f.api.mockRejectedValueOnce(new DutyHttpError(409));
+  expect((await f.run({ ...opts, ifMissed: true })).ok).toBe(true);
+  expect(f.api).toHaveBeenCalledExactlyOnceWith('/runs', { runId: expect.any(String), ifMissed: true });
+  expect(f.log).not.toHaveBeenCalled();
+  f.api.mockRejectedValueOnce(new DutyHttpError(409));
+  await expect(f.run()).rejects.toMatchObject({ status: 409 });
 });

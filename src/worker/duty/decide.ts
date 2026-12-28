@@ -237,7 +237,7 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
       r.state = 'waiting';
       delete d.step;
     } else if (r.state === 'parked') {
-      if (item.kind === 'offer' && a.verdict === 'park' && a.snippets.length) {
+      if (item.kind === 'offer' && (a.verdict === 'park' || d.problems.includes('delist')) && a.snippets.length) {
         if (!(await rememberPassages(db, w, a.officialUrl!, a.snippets))) throw new IdentityError(409, 'evidence changed');
       }
       if (a.verdict === 'new' && item.kind === 'lead' && item.platformId && a.officialUrl)
@@ -311,8 +311,11 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     edit = ['update', 'ended'].includes(a.verdict),
     fresh = a.verdict === 'new',
     same = a.verdict === 'same';
-  if (i.kind === 'offer' && a.verdict !== 'park' && (!(edit || same) || a.entryId !== w.offerId)) return refuse('entry_unknown');
-  if (i.kind !== 'offer' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform') return refuse('vendor_guess_wrong');
+  const delist = i.kind === 'offer' && a.verdict === 'reject' && a.rejectCategory === 'paid_bundle';
+  if (i.kind === 'offer' && a.verdict !== 'park' && (!(edit || same || delist) || a.entryId !== w.offerId))
+    return refuse('entry_unknown');
+  if (i.kind !== 'offer' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform')
+    return refuse('vendor_guess_wrong');
   const original = i.platformId;
   // Presence signals a reassessment. The hint itself cannot choose a card's destination.
   const reassigned = i.kind === 'card' && (input.vendorId !== undefined || !original);
@@ -339,7 +342,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     target = entries.find((e) => e.id === a.entryId);
   if (target?.cloudReset && !same && a.verdict !== 'park' && !(a.verdict === 'reject' && a.rejectCategory === 'duplicate'))
     return refuse('reset');
-  const approved = i.kind === 'offer' && (same || watchPark) ? entries.find((e) => e.id === w.offerId) : undefined;
+  const approved = i.kind === 'offer' && (same || watchPark || delist) ? entries.find((e) => e.id === w.offerId) : undefined;
   const d: Detail = { answer: a, source: w, target, problems: [] };
   let state: State = 'done',
     due: string | null = null,
@@ -420,6 +423,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     const evidence = official;
     a.snippets = a.snippets.filter((s) => evidence && pageContains(evidence.text, s));
     if (evidence) a.officialUrl = evidence.url;
+    if (delist) {
+      state = 'parked';
+      d.problems = ['delist'];
+    }
     if (admission && evidence) {
       state = 'parked';
       d.problems = ['new_vendor'];
@@ -450,8 +457,23 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
           evidenceUrls: [evidence.url],
         };
       }
+      const old = edit && target ? await drizzle(db).select().from(offers).where(eq(offers.id, target.id)).get() : null;
       const base = edit ? target?.terms : moved ? null : i.terms;
       if (fresh || ['type', 'endKind', 'claimEnd'].some((k) => Object.hasOwn(changes, k))) {
+        if (
+          a.verdict === 'update' &&
+          changes.endKind === 'unknown' &&
+          base?.type === 'standing' &&
+          (!changes.type || changes.type === 'standing') &&
+          !changes.claimEnd
+        ) {
+          const member =
+            a.membership ||
+            (old?.membershipRequirement
+              ? old.membershipRequirement.status !== 'not_required'
+              : (a.fields?.requirements ?? base.requirements).some((r) => r.startsWith('member:')));
+          changes.type = member ? 'perk' : 'free';
+        }
         const type = changes.type ?? base?.type;
         const permanent = type === 'standing' || type === 'apply';
         const end = Object.hasOwn(changes, 'claimEnd') ? changes.claimEnd : base?.claimEnd;
@@ -476,14 +498,36 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       } catch {
         return refuse('membership');
       }
-      const excerpts = {
-        benefit: a.aspects.amount.quote || a.aspects.models.quote || benefitExcerpt(a.snippets),
-        eligibility: a.aspects.audience.quote ?? undefined,
-        claim: a.aspects.claim.quote ?? undefined,
-        validity: a.aspects.deadline.quote ?? a.aspects.available.quote ?? undefined,
+      const keep = (key: 'benefit' | 'eligibility' | 'claim' | 'validity') => {
+        const quote = old?.evidence.excerpts[key];
+        return quote && !quote.startsWith('管理员提供的主要权益：') && pageContains(evidence.text, quote)
+          ? quote
+          : undefined;
       };
-      d.fields.evidence = { url: evidence.url, tier: evidence.tier, capturedAt: now, excerpts };
-      const old = edit && target ? await drizzle(db).select().from(offers).where(eq(offers.id, target.id)).get() : null;
+      const changedQuote = (key: keyof DutyAnswer['aspects']) =>
+        a.aspects[key].state === 'changed' ? a.aspects[key].quote : null;
+      const excerpts = edit
+        ? {
+            benefit:
+              changedQuote('amount') || keep('benefit') || benefitExcerpt(a.snippets) || changedQuote('models') || undefined,
+            eligibility: changedQuote('audience') || keep('eligibility'),
+            claim: changedQuote('claim') || keep('claim'),
+            validity: changedQuote('deadline') || changedQuote('available') || keep('validity'),
+          }
+        : {
+            benefit: a.aspects.amount.quote || a.aspects.models.quote || benefitExcerpt(a.snippets),
+            eligibility: a.aspects.audience.quote ?? undefined,
+            claim: a.aspects.claim.quote ?? undefined,
+            validity: a.aspects.deadline.quote ?? a.aspects.available.quote ?? undefined,
+          };
+      const originalPage =
+        old &&
+        checked.find(
+          (p) =>
+            p.official && p.url === old.evidence.url && Object.values(excerpts).every((q) => !q || pageContains(p.text, q)),
+        );
+      const source = originalPage || evidence;
+      d.fields.evidence = { url: source.url, tier: source.tier, capturedAt: now, excerpts };
       if (a.verdict === 'ended' && old && !old.claimStart && !a.fields?.claimStart) {
         const discovered = new Date(old.discoveredAt).toLocaleDateString('sv-SE', { timeZone: old.sourceTz });
         const last = String(changes.claimEnd ?? old.claimEnd);
@@ -535,6 +579,12 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         }
         return refuse(...issues.values());
       }
+      for (const key of Object.keys(d.fields)) {
+        const value = Reflect.get(parsed.data, key);
+        if (old && key !== 'evidence' && stableJson(Reflect.get(old, key) ?? null) === stableJson(value ?? null))
+          delete d.fields[key];
+        else d.fields[key] = value;
+      }
       if (fresh) {
         const blocks = blocking(checkOffer(parsed.data));
         if (blocks.length) return refuse(...blocks.map((b) => 'block:' + b.field));
@@ -557,48 +607,51 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       } else {
         if (!target || target.status === 'pending') return refuse('entry_unknown');
         if (!old || old.updatedAt !== (i.kind === 'offer' ? i.revision : old.updatedAt)) return dropped;
-        if (
-          !Object.keys(d.fields).some(
-            (k) => k !== 'evidence' && stableJson(Reflect.get(old, k) ?? null) !== stableJson(d.fields![k]),
+        if (!Object.keys(d.fields).some((key) => key !== 'evidence')) {
+          if (i.kind !== 'offer') return refuse('nothing_changed');
+          a.verdict = 'same';
+          a.reason = '整理后没有变化。';
+          delete d.fields;
+        } else {
+          d.baseline = old.updatedAt;
+          d.previous = Object.fromEntries(Object.keys(d.fields).map((k) => [k, Reflect.get(old, k) ?? null]));
+          const open = await db
+            .prepare(
+              `select t.id,t.revision,d.detail_json from review_tasks t join benefit_entities e on e.id=t.entity_id left join duty_decisions d on d.task_id=t.id and d.task_revision=t.revision and d.state in ('asked','waiting') where e.canonical_offer_id=? and t.state in ('manual','open','checking') and t.kind in ('terms_change','evidence_reopen') limit 1`,
+            )
+            .bind(target.id)
+            .first<{ id: string; revision: number; detail_json: string | null }>();
+          const restricted = await db
+            .prepare(
+              `select 1 from benefit_entities e join benefit_versions v on v.id=e.current_approved_version_id where e.canonical_offer_id=? and
+          (json_array_length(facts_json,'$.benefitPools')>0 or json_extract(facts_json,'$.eligibility.state')!='unknown' or json_extract(facts_json,'$.claimWindow.state')!='unknown' or json_extract(facts_json,'$.claimChannels.state')!='unknown')`,
+            )
+            .bind(target.id)
+            .first();
+          const refused = await db
+            .prepare(
+              `select json_extract(d.detail_json,'$.fields') fields from duty_decisions d left join review_tasks t on t.id=d.task_id left join review_decisions r on r.id=t.decision_id where d.offer_id=? and d.verdict in ('update','ended') and (d.state='undone' or r.action='reject')`,
+            )
+            .bind(target.id)
+            .all<{ fields: string }>();
+          const comparable = ({ evidence, ...rest }: Record<string, unknown>) => stableJson(rest);
+          state = 'asked';
+          if (restricted) {
+            state = 'parked';
+            d.problems = ['facts'];
+          } else if (
+            refused.results.some((row) => row.fields && comparable(JSON.parse(row.fields)) === comparable(d.fields!))
           )
-        )
-          return refuse('nothing_changed');
-        d.baseline = old.updatedAt;
-        d.previous = Object.fromEntries(Object.keys(d.fields).map((k) => [k, Reflect.get(old, k) ?? null]));
-        const open = await db
-          .prepare(
-            `select t.id,t.revision,d.detail_json from review_tasks t join benefit_entities e on e.id=t.entity_id left join duty_decisions d on d.task_id=t.id and d.task_revision=t.revision and d.state in ('asked','waiting') where e.canonical_offer_id=? and t.state in ('manual','open','checking') and t.kind in ('terms_change','evidence_reopen') limit 1`,
-          )
-          .bind(target.id)
-          .first<{ id: string; revision: number; detail_json: string | null }>();
-        const restricted = await db
-          .prepare(
-            `select 1 from benefit_entities e join benefit_versions v on v.id=e.current_approved_version_id where e.canonical_offer_id=? and
-        (json_array_length(facts_json,'$.benefitPools')>0 or json_extract(facts_json,'$.eligibility.state')!='unknown' or json_extract(facts_json,'$.claimWindow.state')!='unknown' or json_extract(facts_json,'$.claimChannels.state')!='unknown')`,
-          )
-          .bind(target.id)
-          .first();
-        const refused = await db
-          .prepare(
-            `select json_extract(d.detail_json,'$.fields') fields from duty_decisions d left join review_tasks t on t.id=d.task_id left join review_decisions r on r.id=t.decision_id where d.offer_id=? and d.verdict in ('update','ended') and (d.state='undone' or r.action='reject')`,
-          )
-          .bind(target.id)
-          .all<{ fields: string }>();
-        const comparable = ({ evidence, ...rest }: Record<string, unknown>) => stableJson(rest);
-        state = 'asked';
-        if (restricted) {
-          state = 'parked';
-          d.problems = ['facts'];
-        } else if (refused.results.some((row) => row.fields && comparable(JSON.parse(row.fields)) === comparable(d.fields!)))
-          state = 'parked';
-        else if (open) {
-          const priorFields = JSON.parse(open.detail_json ?? '{}').fields;
+            state = 'parked';
+          else if (open) {
+            const priorFields = JSON.parse(open.detail_json ?? '{}').fields;
 
-          if (!priorFields || comparable(priorFields) !== comparable(d.fields)) state = 'parked';
-          else {
-            d.reuse = true;
-            task = open.id;
-            rev = open.revision;
+            if (!priorFields || comparable(priorFields) !== comparable(d.fields)) state = 'parked';
+            else {
+              d.reuse = true;
+              task = open.id;
+              rev = open.revision;
+            }
           }
         }
       }
@@ -608,7 +661,8 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     state = 'waiting';
     due = new Date(Date.now() + 72000000).toISOString();
   }
-  const lane = state === 'parked' ? null : d.transfer ? 'close' : fresh ? 'new' : edit ? 'update' : 'close';
+  const lane =
+    state === 'parked' ? null : d.transfer ? 'close' : fresh ? 'new' : edit && a.verdict !== 'same' ? 'update' : 'close';
   const id = crypto.randomUUID(),
     offerId = fresh ? (w.offerId ?? null) : (target?.id ?? w.offerId ?? null);
   const line = d.transfer?.title ?? (target ? '[' + target.code + '] ' + target.terms.title : i.title);

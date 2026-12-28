@@ -24,6 +24,7 @@ type Decision = {
   detail_json: string;
 };
 function decisionLine(row: Decision, d: Detail) {
+  if (d.problems?.includes('delist')) return row.line_zh + '｜建议下架';
   if (row.verdict === 'ended') return row.line_zh + '｜已结束';
   if (row.verdict !== 'update') return row.line_zh;
   const labels = { amount: '额度', models: '模型', audience: '对象', claim: '领取', deadline: '截止', available: '状态' };
@@ -66,7 +67,11 @@ export async function listDuty(db: D1Database, days: number) {
       line: decisionLine(r, d),
       verdict: r.verdict,
       state: r.state,
-      reason: [a?.reason, ...(a?.explained ?? []).map((x) => x.fact + '：' + x.why), ...(d.problems ?? [])]
+      reason: [
+        a?.reason,
+        ...(a?.explained ?? []).map((x) => x.fact + '：' + x.why),
+        ...(d.problems ?? []).filter((p) => p !== 'delist'),
+      ]
         .filter(Boolean)
         .join(' · '),
       quotes: [
@@ -338,6 +343,18 @@ export async function dutyDigest(db: D1Database, now: Date) {
     updating: list('waiting'),
     asked: list('asked'),
     newVendors,
+    delist: current.flatMap((x) => {
+      if (x.state !== 'parked' || x.verdict !== 'reject' || !x.offer_id) return [];
+      const detail: Detail = JSON.parse(x.detail_json);
+      if (!detail.problems?.includes('delist')) return [];
+      return [
+        {
+          title: x.line_zh,
+          reason: Array.from(detail.answer.reason).slice(0, 60).join(''),
+          url: 'https://ai-yangmao.com/#admin-offer-' + encodeURIComponent(x.offer_id),
+        },
+      ];
+    }),
     same: current.filter((x) => x.state === 'done' && x.verdict === 'same' && !x.ref.startsWith('offer:')).length,
     rejected: current.filter((x) => x.state === 'done' && x.verdict === 'reject').length,
     parked: current.filter((x) => x.state === 'parked').length,

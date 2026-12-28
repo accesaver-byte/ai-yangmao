@@ -33,6 +33,7 @@ async function main() {
   const { values } = parseArgs({
     args,
     options: {
+      'if-missed': { type: 'boolean' },
       'max-calls': { type: 'string', default: '60' },
       minutes: { type: 'string', default: '75' },
       backfill: { type: 'string', default: '40' },
@@ -51,7 +52,7 @@ async function main() {
     if (remaining <= 0) throw new Error('time_limit');
     return fetchPage(url, { ...options, timeoutMs: Math.min(30000, remaining), tries: 1 });
   });
-  const result = await runDuty({ api: client(), read, judge: codexJudge(), now: Date.now, log: console.log }, opts);
+  const result = await runDuty({ api: client(), read, judge: codexJudge(), now: Date.now, log: console.log }, { ...opts, ifMissed: values['if-missed'] });
   if (!result.ok) process.exitCode = 1;
 }
 main().catch((error) => {

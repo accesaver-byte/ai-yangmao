@@ -45,14 +45,17 @@ it('membership edits and publication checks apply to ordinary admin routes',asyn
  const edit=await f.call('admin/offers/vendor-signup/edit',{expectedReviewVersion:card.reviewVersion,fields:{membershipRequirement:r()},approve:false},true);expect(edit.status).toBe(200);
  const after=(await f.call('admin/offers/vendor-signup',undefined,true)).body.offer;expect(after.membershipRequirement.status).toBe('confirmed');expect(after.requirements).toEqual(['member:Vendor Pro']);expect(after.reviewState).toBe('pending');
 });
-it('approval refuses a previously confirmed draft after the catalog revision changes',async()=>{
+it('approval revalidates a previously confirmed draft without rewriting its catalog revision',async()=>{
  catalog();await f.call('ingest/offers',[displayOffer()],false,{IDENTITY_MODE:'off'});
  const original=(await f.call('admin/offers/vendor-signup',undefined,true)).body.offer;
  await f.call('admin/offers/vendor-signup/edit',{expectedReviewVersion:original.reviewVersion,fields:{membershipRequirement:r()},approve:false},true);
  const saved=(await f.call('admin/offers/vendor-signup',undefined,true)).body.offer;
  f.sqlite.exec('UPDATE membership_catalog SET revision=2');
- const result=await f.call('admin/offers/vendor-signup/approve',{expectedReviewVersion:saved.reviewVersion},true);expect(result.status).toBe(400);expect(result.body.error).toContain('目录');
- expect(f.sqlite.prepare('SELECT review_state FROM offers').get()?.review_state).toBe('pending');
+ const result=await f.call('admin/offers/vendor-signup/approve',{expectedReviewVersion:saved.reviewVersion},true);expect(result.status).toBe(200);
+ expect(f.sqlite.prepare("SELECT review_state,json_extract(membership_requirement,'$.catalogRevision') rev FROM offers").get()).toEqual({review_state:'approved',rev:1});
+ expect(await membershipPublicationError(f.db,{requirements:['member:Other'],membershipRequirement:r()})).toContain('文案');
+ f.sqlite.exec("UPDATE membership_catalog SET data_json=json_set(data_json,'$.plans[0].status','pending')");
+ expect(await membershipPublicationError(f.db,{requirements:['member:Vendor Pro'],membershipRequirement:r()})).toContain('未经核实');
 });
 it('a concurrent catalog change between validation and ordinary editing prevents the write',async()=>{
  catalog();await f.call('ingest/offers',[displayOffer()],false,{IDENTITY_MODE:'off'});const original=(await f.call('admin/offers/vendor-signup',undefined,true)).body.offer;
