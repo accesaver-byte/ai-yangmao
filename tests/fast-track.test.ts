@@ -484,3 +484,23 @@ it('an API caller clearing selection-only choices requeues completion and still 
  expect(result.body.state).toBe('published');
  const saved=JSON.parse(f.sqlite.prepare('SELECT membership_requirement FROM offers').get().membership_requirement);expect(saved).toMatchObject({status:'confirmed',anyOf:modeled.anyOf});
 });
+
+it.each(['apply','standing'] as const)('keeps a deadline when semantic review changes free to %s',type=>{
+ const owner={claimEnd:'2027-03-31',endKind:'date'};
+ const initial=mergeFastTrackFields(extracted,owner,'科研资助');
+ const quote='提交项目材料后审核发放科研额度';
+ const {fields}=makeSemanticReview(initial,{type:{value:type,quote},modalities:[{value:'text',quote}],audience:{value:'all',quote:''}},
+  {platformId:'moonshot',url:'https://kimi.com/',benefit:quote,sourceText:quote},'fixture');
+ expect(mergeFastTrackFields(fields,owner,quote)).toMatchObject({type,claimEnd:owner.claimEnd,endKind:'standing'});
+ expect(mergeFastTrackFields({...extracted,type},{claimEnd:owner.claimEnd},quote)).toMatchObject({claimEnd:owner.claimEnd,endKind:'standing'});
+});
+
+it.each([true,false])('only identical consecutive paid field errors stop the queue early (same=%s)',async same=>{
+ const created=await call('admin/fast-track',{platformId:'vendor',url:'https://vendor.example/rewards',benefit:'注册即送 10 美元额度'});
+ const path='fast-track/'+created.body.jobId;
+ for(const [i,paidFieldIssues] of [['type','claimMethod'],['claimMethod',same?'type':'endKind']].entries()){
+  await ingest(path+'/claim',{});
+  const r=await ingest(path+'/result',{error:'字段校验不通过',fields:extracted,model:'deepseek',paidFieldIssues});
+  expect(r.body.state).toBe(i===1&&same?'needs_owner':'queued');
+ }
+});

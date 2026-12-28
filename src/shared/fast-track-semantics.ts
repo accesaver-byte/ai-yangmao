@@ -23,7 +23,7 @@ export function semanticSource(c:SemanticContext){return [`管理员提供的主
 export function semanticFields(fields:ListingFields){return Object.fromEntries(SEMANTIC_KEYS.map(k=>[k,fields[k]??null]));}
 export function withNetworkPolicy(fields:ListingFields,c:SemanticContext):ListingFields {
  if(!Array.isArray(fields.requirements))return fields;
- return {...fields,requirements:applyNetworkRequirements({platformId:c.platformId,title:String(fields.title??''),requirements:fields.requirements as string[],evidence:{url:c.url}}).requirements};
+ return {...fields,requirements:applyNetworkRequirements({platformId:c.platformId,title:String(fields.title??''),requirements:fields.requirements as string[],evidence:{url:c.url},sourceText:c.sourceText}).requirements};
 }
 const generation:Record<string,RegExp>={
  image:/(?:generat\w*.{0,45}(?:image|picture|photo)|(?:image|picture).{0,35}generat|生图|生成.{0,10}(?:图像|图片)|(?:图像|图片)生成|\bflux\b|seedream|nano banana|gpt.image|\bimagen\b)/i,

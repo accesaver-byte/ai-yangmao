@@ -5,7 +5,7 @@
 const domestic = new Set(`aliyun baichuan baidu coze deepseek doubao-work huawei-xiaoyi huaweicloud jimeng liblibtv lingxi meituan moark modelscope ppio qiniu qwenwork scnet sensenova stepfun tencent tencent-hy tokenrhythm unisound volc xiaomi-mimo zhipu`.split(' '));
 const international = new Set(`adobe-firefly anthropic atlas-cloud aws azure bolt browser-use cerebras cline cloudflare cohere copilot cursor deepinfra devin dl-new dreamina elevenlabs fireworks fpt free-ai freebuff freemilk gamma gcloud genspark github gmi google greenpt groq hf higgsfield hume ideogram ifm-mbzuai inception kilo kiro krea leonardo lg-exaone lovable lovart luma magnific manus meshy meta midjourney mistral moonmath munito n8n niteshift nous novita nvidia oiioii openai opencode opendesign openrouter openscale otter perplexity pika pixverse plugsky poe pollo regolo river-ai runway seaart standard-compute suno tapnow thinking-machines together tripo vercel windsurf worldlabs xai zed`.split(' '));
 const mixed = new Set(['qoder','workbuddy','hailuo','kling','minimax','moonshot','trae','vidu','siliconflow','feishu']);
-export interface NetworkCandidate { platformId?: string; title: string; requirements: string[]; evidence?: { url?: string }; }
+export interface NetworkCandidate { platformId?: string; title: string; requirements: string[]; sourceText?: string; evidence?: { url?: string; excerpts?: Record<string,string|undefined> }; }
 export function networkEdition(candidate: NetworkCandidate, url?: string): 'domestic'|'international'|'unknown' {
  const id=candidate.platformId;
  if(!id)return 'unknown';
@@ -27,9 +27,17 @@ export function networkEdition(candidate: NetworkCandidate, url?: string): 'dome
  if(id==='feishu')return is('larksuite.com')||is('larkoffice.com')?'international':is('feishu.cn')?'domestic':'unknown';
  return is('siliconflow.cn')?'domestic':is('siliconflow.com')?'international':'unknown';
 }
-export function applyNetworkRequirements<T extends NetworkCandidate>(candidate:T,url?:string):T {
+export function applyNetworkRequirements<T extends NetworkCandidate>(candidate:T,url?:string,sourceText?:string):T {
  const edition=networkEdition(candidate,url);
- if(edition==='domestic'||(edition==='unknown'&&!mixed.has(candidate.platformId??'')))return candidate;
+ if(edition==='domestic'){
+  if(!candidate.requirements.some(r=>r==='phone'||r==='card'))return candidate;
+  const text=sourceText||candidate.sourceText||Object.values(candidate.evidence?.excerpts??{}).join('\n');
+  const phone=/(?:海外|境外|国外|非中国大陆|国际)\s*(?:手机|电话)号|(?:foreign|overseas|international)\s+(?:mobile|phone)\s+number/i.test(text);
+  const card=/(?:海外|境外|国外|外币|国际)\s*(?:信用|银行|支付)?卡|\b(?:visa|master\s*card)\b|(?:foreign|overseas|international)\s+(?:credit |debit )?card/i.test(text);
+  const requirements=candidate.requirements.filter(r=>r==='phone'?phone:r==='card'?card:r!=='none');
+  return {...candidate,requirements:requirements.length?requirements:['unknown']};
+ }
+ if(edition==='unknown'&&!mixed.has(candidate.platformId??''))return candidate;
  const requirements=candidate.requirements.filter(r=>r!=='none');
  if(edition==='international')requirements.push('net');
  else if(candidate.requirements.includes('none'))requirements.push('unknown');

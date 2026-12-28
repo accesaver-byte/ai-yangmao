@@ -223,3 +223,11 @@ it('sends the UTC minute and the New York date and requires pagesToRead in the m
   const schema = answerJsonSchema() as any;
   expect(schema.properties.answers.items.required).toContain('pagesToRead');
 });
+
+it.each(['pipeline/learned-rules.md','scripts/duty/prompt.md'])('keeps the four December 28 intake decisions in %s',path=>{
+ const rules=readFileSync(path,'utf8');
+ expect(rules).toMatch(/看广告.*数额官方未写明/);
+ expect(rules).toMatch(/国家.*城市.*年龄/);
+ expect(rules).toMatch(/住宿.*购物.*额外付费/);
+ expect(rules).toMatch(/积分.*AI 调用.*AI 会员/);
+});

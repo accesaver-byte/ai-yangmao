@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {fastTrackCatalogBlock,type CatalogBlock} from '../shared/fast-track-membership';
-import {semanticReviewSchema,semanticReviewIssues,type SemanticReview} from '../shared/fast-track-semantics';
+import {withNetworkPolicy,semanticReviewSchema,semanticReviewIssues,type SemanticReview} from '../shared/fast-track-semantics';
 import type { Env } from './index';
 import { collectedOfferIn } from '../shared/ingest';
 import { sourceFetchSchema } from '../shared/identity/fetch-evidence';
@@ -352,6 +352,7 @@ async function attemptPublish(env: Env, job: JobRow, requireReview=false): Promi
   if (terminal) return terminal;
   let fields = mergeFastTrackFields(stored.fields ?? {}, JSON.parse(job.owner_fields_json), job.benefit, platform?.name);
   const context={platformId:job.platform_id,url:job.url,benefit:job.benefit,note:job.note,sourceText:stored.sourceText??''};
+  fields=withNetworkPolicy(fields,context);
   const catalog=await readMembershipCatalog(db);
   const catalogBlock=fastTrackCatalogBlock(fields,catalog,job.benefit);
   if(catalogBlock)return pauseForCatalog(db,job,catalogBlock);
@@ -389,7 +390,7 @@ export async function advanceFastTrack(env: Env, id: string) {
   return attemptPublish(env, job);
 }
 
-const resultInput = z.object({ catalogBlock:z.unknown().optional(), semanticReview:semanticReviewSchema.optional(), fields: z.record(z.string(), z.unknown()).optional(), sourceText: z.string().max(260_000).optional(), error: z.string().max(500).optional(), model: z.string().max(120).optional() });
+const resultInput = z.object({ paidFieldIssues:z.array(z.string()).min(1).optional(), catalogBlock:z.unknown().optional(), semanticReview:semanticReviewSchema.optional(), fields: z.record(z.string(), z.unknown()).optional(), sourceText: z.string().max(260_000).optional(), error: z.string().max(500).optional(), model: z.string().max(120).optional() });
 
 /** The pipeline agent reports extracted fields (or a model failure) for a claimed job. */
 export async function submitFastTrackResult(env: Env, id: string, raw: unknown) {
@@ -404,8 +405,9 @@ export async function submitFastTrackResult(env: Env, id: string, raw: unknown) 
   }
   if (body.error || !body.fields) {
     if(body.fields)await db.prepare('UPDATE fast_track_jobs SET fields_json=? WHERE id=?').bind(JSON.stringify({fields:body.fields,sourceText:body.sourceText??'',model:body.model,semanticReview:body.semanticReview}),id).run();
+    if(body.paidFieldIssues) return repairFastTrack(db,job,body.paidFieldIssues,body.error??'付费模型字段校验失败',true);
     const exhausted = job.attempts >= FAST_TRACK_MAX_ATTEMPTS;
-    await db.prepare('UPDATE fast_track_jobs SET state=?, error=?, lease_until=NULL, updated_at=? WHERE id=?').bind(exhausted ? 'needs_owner' : 'queued', body.error ?? '模型没有返回字段', now, id).run();
+    await db.prepare('UPDATE fast_track_jobs SET state=?, missing_json=NULL, error=?, lease_until=NULL, updated_at=? WHERE id=?').bind(exhausted ? 'needs_owner' : 'queued', body.error ?? '模型没有返回字段', now, id).run();
     return { state: exhausted ? 'needs_owner' : 'queued' };
   }
   const updated = { ...job, fields_json: JSON.stringify({ fields: body.fields, sourceText: body.sourceText ?? '', model: body.model, semanticReview:body.semanticReview }) };
@@ -441,8 +443,12 @@ export async function retryFastTrack(env: Env, id: string) {
 
 export const fastTrackHeld = (fastTrackedAt: string | null | undefined, now: Date) => !!fastTrackedAt && now.getTime() - Date.parse(fastTrackedAt) < FAST_TRACK_PUSH_HOLD_MS;
 
-async function repairFastTrack(db: D1Database, job: JobRow, missing: string[], error: string): Promise<PublishState> {
-  const state = job.attempts < FAST_TRACK_MAX_ATTEMPTS ? 'queued' : 'needs_owner';
+async function repairFastTrack(db: D1Database, job: JobRow, missing: string[], error: string, paid=false): Promise<PublishState> {
+  // Compare the full validation set, never the truncated owner-facing error or provider failures.
+  const signature=(issues:string[])=>JSON.stringify([...new Set(issues)].sort());
+  const repeated=job.attempts>1 && missing.length>0 && (paid || JSON.parse(job.fields_json??'{}').model==='deepseek')
+    && signature(missing)===signature(JSON.parse(job.missing_json??'[]'));
+  const state = !repeated && job.attempts < FAST_TRACK_MAX_ATTEMPTS ? 'queued' : 'needs_owner';
   await db.prepare('UPDATE fast_track_jobs SET state=?,missing_json=?,error=?,lease_until=NULL,updated_at=? WHERE id=?')
     .bind(state, JSON.stringify(missing), error.slice(0, 500), new Date().toISOString(), job.id).run();
   return {state, missing, error};
