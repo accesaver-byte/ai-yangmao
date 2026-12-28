@@ -49,7 +49,7 @@ INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) V
   ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
 INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('baidu', '百度千帆', 'cloud', 'https://cloud.baidu.com', '["@Baidu_Inc"]', '[]', NULL)
   ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
-INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('huaweicloud', '华为云', 'cloud', 'https://www.huaweicloud.com', '["@HuaweiCloud1"]', '[]', NULL)
+INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('huaweicloud', 'HUAWEI 华为', 'cloud', 'https://www.huaweicloud.com', '["@HuaweiCloud1"]', '[]', NULL)
   ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
 INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('aws', 'AWS', 'cloud', 'https://aws.amazon.com', '[]', '[]', NULL)
   ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
@@ -274,8 +274,6 @@ INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) V
 INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('munito', 'Munito AI', 'infra', 'https://munito.ai', '["@munitoai"]', '[]', NULL)
   ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
 INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('lg-exaone', 'LG AI Research（EXAONE）', 'lab', 'https://docs.exaone.ai', '[]', '[]', NULL)
-  ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
-INSERT INTO platforms (id, name, type, site, x_handles, staff_handles, wechat) VALUES ('huawei-xiaoyi', '华为小艺', 'tool', 'https://consumer.huawei.com', '[]', '[]', NULL)
   ON CONFLICT(id) DO UPDATE SET name=excluded.name, type=excluded.type, site=excluded.site, x_handles=excluded.x_handles, staff_handles=excluded.staff_handles, wechat=COALESCE(excluded.wechat, platforms.wechat), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');
 INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('aihot-resets', NULL, 'aihot', 'https://aihot.news/api/v1/codex-resets', 'lead', '{}', 1)
   ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
@@ -849,7 +847,7 @@ INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES (
   ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
 INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('lg-exaone-add-my6uu5j1', 'lg-exaone', 'web_list', 'https://docs.exaone.ai/en/docs/models', 'docs', '{}', 1)
   ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
-INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('huawei-xiaoyi-add-my6uu65w', 'huawei-xiaoyi', 'web_list', 'https://consumer.huawei.com/cn/support/content/zh-cn16124803/', 'docs', '{}', 1)
+INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('huawei-xiaoyi-add-my6uu65w', 'huaweicloud', 'web_list', 'https://consumer.huawei.com/cn/support/content/zh-cn16124803/', 'docs', '{}', 1)
   ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);
 INSERT INTO sources (id, platform_id, kind, url, tier, config, enabled) VALUES ('google-ft-my6umipi', 'google', 'web_list', 'https://www.verizon.com/bring-your-own-device/', 'site', '{}', 1)
   ON CONFLICT(id) DO UPDATE SET platform_id=excluded.platform_id, kind=excluded.kind, url=excluded.url, tier=excluded.tier, config=json_patch(sources.config, excluded.config);

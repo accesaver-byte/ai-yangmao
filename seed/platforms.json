@@ -219,7 +219,7 @@
   },
   {
    "id": "huaweicloud",
-   "name": "华为云",
+   "name": "HUAWEI 华为",
    "type": "cloud",
    "site": "https://www.huaweicloud.com",
    "x": [
@@ -951,8 +951,7 @@
     {"id": "river-ai", "name": "River AI", "type": "tool", "site": "https://river.ai", "x": ["@river_ai_inc"]},
     {"id": "ifm-mbzuai", "name": "IFM（MBZUAI 基础模型研究院）", "type": "lab", "site": "https://ifm.ai", "x": ["@IFM_AI"]},
     {"id": "munito", "name": "Munito AI", "type": "infra", "site": "https://munito.ai", "x": ["@munitoai"]},
-    {"id": "lg-exaone", "name": "LG AI Research（EXAONE）", "type": "lab", "site": "https://docs.exaone.ai", "x": []},
-    {"id": "huawei-xiaoyi", "name": "华为小艺", "type": "tool", "site": "https://consumer.huawei.com", "x": []}
+    {"id": "lg-exaone", "name": "LG AI Research（EXAONE）", "type": "lab", "site": "https://docs.exaone.ai", "x": []}
   ],
  "sources": [
   {
@@ -2851,7 +2850,7 @@
     {"id": "munito-add-my6uu48x", "platform": "munito", "kind": "web_list", "url": "https://docs.munito.ai/changelog", "tier": "docs"},
     {"id": "lg-exaone-add-my6uu4vt", "platform": "lg-exaone", "kind": "web_list", "url": "https://docs.exaone.ai/en/docs/changelog", "tier": "docs"},
     {"id": "lg-exaone-add-my6uu5j1", "platform": "lg-exaone", "kind": "web_list", "url": "https://docs.exaone.ai/en/docs/models", "tier": "docs"},
-    {"id": "huawei-xiaoyi-add-my6uu65w", "platform": "huawei-xiaoyi", "kind": "web_list", "url": "https://consumer.huawei.com/cn/support/content/zh-cn16124803/", "tier": "docs"},
+    {"id": "huawei-xiaoyi-add-my6uu65w", "platform": "huaweicloud", "kind": "web_list", "url": "https://consumer.huawei.com/cn/support/content/zh-cn16124803/", "tier": "docs"},
     {"id": "google-ft-my6umipi", "platform": "google", "kind": "web_list", "url": "https://www.verizon.com/bring-your-own-device/", "tier": "site"},
     {"id": "google-add-my6uq3ii", "platform": "google", "kind": "web_list", "url": "https://www.oneplus.com/global/15", "tier": "official", "enabled": false}
   ]
