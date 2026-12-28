@@ -651,3 +651,138 @@ it.each([
   expect((await f.run()).stats).toMatchObject({ calls: 1, parked: 1 });
   expect(f.requests).not.toContain('read ' + address);
 });
+
+it('refreshes missing named entries beyond the shortlist and strips unseen differences', async () => {
+  const f = fixture([item('card', 'one')]);
+  const base = f.api.getMockImplementation()!;
+  let reads = 0;
+  f.api.mockImplementation(async (path, body) => {
+    const r: any = await base(path, body);
+    if (path === '/vendors/vendor')
+      r.entries = Array.from({ length: ++reads === 1 ? 5 : 6 }, (_, i) => ({
+        id: 'draft:' + i,
+        status: 'pending',
+        url: 'https://example.org/other',
+        terms: { title: '另一产品', valueText: '赠额', models: [] },
+      }));
+    return r;
+  });
+  f.judge.mockImplementation(async () => [
+    {
+      ...parked('card:one'),
+      verdict: 'new',
+      officialUrl: 'https://example.org/one',
+      snippets: ['new passage'],
+      fields: { title: '试用', type: 'trial', valueText: '免费体验' } as any,
+      differs: [{ entryId: 'draft:5', aspect: 'claim', why: '另一产品入口' }],
+    },
+  ]);
+  f.decide.mockReturnValueOnce({ state: 'refused', problems: ['similar_unexplained:draft:5'] });
+  await f.run();
+  expect(f.decisions[0].answer.differs).toEqual([]);
+  expect(f.judge.mock.calls[1][0].items[0].entries.map((e) => e.id)).toContain('draft:5');
+  expect(f.decisions[1].answer.differs).toHaveLength(1);
+});
+it.each([
+  [4, false, 4],
+  [3, false, 3],
+  [4, true, 3],
+] as const)(
+  'limits shortening to public text with budget %i and mixed problems %s',
+  async (maxCalls, mixed, calls) => {
+    const f = fixture([item('card', 'one')]);
+    f.judge.mockImplementation(async (b) => [
+      {
+        ...parked('card:one'),
+        verdict: 'new',
+        officialUrl: 'https://example.org/one',
+        snippets: ['new passage'],
+        fields: {
+          title: b.previousAnswer ? '擅自换标题' : '试用',
+          type: 'trial',
+          valueText: b.previousAnswer ? '免费体验' : '字'.repeat(208),
+        } as any,
+      },
+    ]);
+    f.decide.mockImplementation(({ answer }) =>
+      answer.verdict === 'park'
+        ? { state: 'parked', problems: [] }
+        : answer.fields.valueText.length > 200
+          ? {
+              state: 'refused',
+              problems: [
+                'invalid_fields:valueText 现有 208 字，上限 200 字，至少删 8 字',
+                ...(mixed ? ['block:other'] : []),
+              ],
+            }
+          : { state: 'waiting', problems: [] },
+    );
+    expect((await f.run({ ...opts, maxCalls })).stats).toMatchObject({
+      calls,
+      waiting: calls === 4 ? 1 : 0,
+      parked: calls === 4 ? 0 : 1,
+    });
+    if (calls === 4)
+      expect(f.decisions.at(-1).answer.fields).toMatchObject({ title: '试用', valueText: '免费体验' });
+  },
+);
+
+it('serializes draft creation for two concurrent single-card batches and refreshes the next wave', async () => {
+  const cards = Array.from({ length: 5 }, (_, i) => ({
+    ...item('card', String(i)),
+    sourceUrl: 'https://example.org/bonus',
+    ownDraftId: 'own-' + i,
+  }));
+  const f = fixture(cards);
+  const base = f.api.getMockImplementation()!;
+  let drafts = 0;
+  const firstViews: boolean[] = [];
+  f.api.mockImplementation(async (path, body) => {
+    if (path === '/decisions' && body.answer.verdict === 'new') {
+      if (drafts) return { state: 'refused', problems: ['similar_unexplained:pending'] };
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      drafts++;
+      return { state: 'waiting', problems: [] };
+    }
+    const r: any = await base(path, body);
+    if (path === '/vendors/vendor' && drafts)
+      r.entries = [
+        {
+          id: 'pending',
+          quotes: [],
+          status: 'pending',
+          url: cards[0].sourceUrl,
+          terms: { title: '试用', valueText: '免费体验', models: [], steps: [], requirements: [] },
+        },
+      ];
+    return r;
+  });
+  f.judge.mockImplementation(async ({ items, problems }) => {
+    const [{ item: i, entries }] = items;
+    if (!problems) firstViews.push(!!entries.length);
+    if (['card:2', 'card:3'].includes(i.ref))
+      return [
+        {
+          ...parked(i.ref),
+          verdict: 'reject',
+          rejectCategory: 'non_ai',
+          officialUrl: i.sourceUrl,
+          snippets: [],
+        },
+      ];
+    const a = parked(i.ref);
+    a.officialUrl = i.sourceUrl;
+    a.snippets = ['new passage'];
+    if (entries.length) {
+      a.verdict = 'same';
+      a.entryId = entries[0].id;
+    } else {
+      a.verdict = 'new';
+      a.fields = { title: '试用', type: 'trial', valueText: '免费体验' } as any;
+    }
+    return [a];
+  });
+  expect((await f.run()).stats).toMatchObject({ waiting: 1, done: 4, parked: 0 });
+  expect(drafts).toBe(1);
+  expect(firstViews).toEqual([false, false, false, false, true]);
+});

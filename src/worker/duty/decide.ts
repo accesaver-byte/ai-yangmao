@@ -489,7 +489,8 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         : moved
           ? undefined
           : w.money;
-      const preview = () => offerIn.safeParse({ ...base, ...money, ...d.fields, id: 'duty-preview', platformId: v.platform.id });
+      const input = () => ({ ...base, ...money, ...d.fields, id: 'duty-preview', platformId: v.platform.id });
+      const preview = () => offerIn.safeParse(input());
       let parsed = preview();
       const moneyFields = ['valuation', 'usdEstimate', 'usdMax'];
       const badMoney = parsed.success
@@ -514,7 +515,16 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         const issues = new Map<string, string>();
         for (const issue of parsed.error.issues) {
           const key = String(issue.path[0] ?? 'fields');
-          if (!issues.has(key)) issues.set(key, 'invalid_fields:' + key + ' ' + issue.message);
+          let message = issue.message;
+          if (issue.code === 'too_big') {
+            const value = issue.path.reduce<unknown>((v, k) => (v as Record<PropertyKey, unknown>)?.[k], input());
+            if (typeof value === 'string' || Array.isArray(value)) {
+              const unit = typeof value === 'string' ? '字' : '条';
+              const max = Number(issue.maximum);
+              message = `现有 ${value.length} ${unit}，上限 ${max} ${unit}，至少删 ${value.length - max} ${unit}`;
+            }
+          }
+          if (!issues.has(key)) issues.set(key, 'invalid_fields:' + key + ' ' + message);
         }
         return refuse(...issues.values());
       }

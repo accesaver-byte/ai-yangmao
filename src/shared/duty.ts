@@ -560,6 +560,14 @@ function endedDate(answer: DutyAnswer, old: DutyTerms | undefined, quotes: strin
     return { date: old.claimEnd, source: 'approved' };
   return { date: today, source: 'review' };
 }
+// Moving a verbatim restriction to the last step must preserve every existing instruction.
+export function appendedRestriction(before: string[], after: string[] | null, description: string | null) {
+  const last = after?.at(-1)?.trim();
+  return (
+    !!last && !!description?.includes(last) && after?.length === before.length + 1 && before.every((step, i) => after[i] === step)
+  );
+}
+
 /** Sanitize answer in place so the program and Worker persist only the evidence and edits that survived. */
 export function checkAnswer({
   item,
@@ -655,7 +663,19 @@ export function checkAnswer({
   if (edit) {
     if (a.fields) {
       a.fields = { ...a.fields };
-      for (const k of fields.keyof().options) if (!changed.some((c) => coverage[c].includes(k))) a.fields[k] = null;
+      for (const k of fields.keyof().options) {
+        if (changed.some((c) => coverage[c].includes(k))) continue;
+        if (
+          k === 'steps' &&
+          a.verdict === 'update' &&
+          a.fields.valueText &&
+          entry &&
+          changed.some((c) => coverage[c].includes('valueText')) &&
+          appendedRestriction(entry.terms.steps, a.fields.steps, entry.terms.valueText)
+        )
+          continue;
+        a.fields[k] = null;
+      }
     }
     if (!changed.includes('audience')) a.membership = null;
   }
