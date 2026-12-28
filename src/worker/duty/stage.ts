@@ -30,7 +30,7 @@ export async function refreshOutcomes(db: D1Database, now = new Date()) {
  when r.action='approve' then 'done'
  when r.action='reject' or t.state='cancelled' then 'dropped'
  else d.state end next_state,
- case when d.state='undone' or r.action='reject' or (r.action='approve' and (o.withdrawn_at is not null or o.review_state!='approved' or t.revision!=d.task_revision+1)) then 'wrong'
+ case when d.state='undone' or (r.action='reject' and not (r.actor='policy:duty-v1' and r.reason_code='expired')) or (r.action='approve' and (o.withdrawn_at is not null or o.review_state!='approved' or t.revision!=d.task_revision+1)) then 'wrong'
  when r.action='approve' and (r.actor!='policy:duty-v1' or r.created_at<=?1) then 'right'
  when d.state='done' and d.verdict in ('same','reject') and d.created_at<=?1 then 'right'
  else d.outcome end result,r.id decision

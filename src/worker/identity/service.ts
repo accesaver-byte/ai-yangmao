@@ -31,6 +31,19 @@ type EntityRow={routing_generation?:number;id:string;platform_id:string;canonica
 type TaskRow={id:string;task_key:string;kind:string;entity_id:string|null;version_id:string|null;base_version_id:string|null;state:string;revision:number;material_revision:number;decision_id:string|null;lease_context_json?:string|null;suggestion_json?:string|null};
 type ResolutionControl={task:TaskRow;actor:string;action:'same'|'new';reason?:string;facts?:CanonicalTermsV1;entityId?:string;ownerOverride?:boolean};
 const decisionInput=z.strictObject({requestId:z.string().min(1).max(200),expectedRevision:z.number().int().nonnegative(),action:z.enum(['approve','reject']),actor:z.string().min(1),role:z.enum(['admin','reviewer']),reasonCode:reviewDecisionSchema.shape.reasonCode.optional(),reason:z.string().max(2000).optional(),scope:decisionScopeSchema.optional(),reopenPolicy:reopenPolicySchema.optional()});
+// Internal-only option, never taken from the HTTP decision payload.
+type DutyTransfer={id:string;platformId:string;url:string;title:string;note:string};
+function stageDutyTransfer(builder:MutationBuilder,task:TaskRow,decisionId:string,t:DutyTransfer){
+ builder.require("EXISTS(SELECT 1 FROM duty_decisions WHERE id=? AND ref=? AND revision=? AND state='dropped' AND verdict='reject')",[t.id,'card:'+task.id,String(task.revision)]);
+ builder.require("EXISTS(SELECT 1 FROM platforms WHERE id=? AND status='approved')",[t.platformId]);
+ // A URL already in use for an unrelated or finished lead does not prove delivery to this issuer.
+ const match="EXISTS(SELECT 1 FROM leads WHERE url=? AND origin='telegram' AND status='new' AND CASE WHEN json_valid(raw) THEN json_extract(raw,'$.platformId')=? ELSE 0 END)";
+ builder.require('NOT EXISTS(SELECT 1 FROM leads WHERE url=?) OR '+match,[t.url,t.url,t.platformId]);
+ builder.insert('leads',{origin:'telegram',url:t.url,title:t.title,raw:JSON.stringify({note:t.note,platformId:t.platformId})},'nothing');
+ builder.assert(match,[t.url,t.platformId]);
+ builder.update('duty_decisions',{state:'done',decision_id:decisionId},'id=?',[t.id]);
+ builder.assert("EXISTS(SELECT 1 FROM duty_decisions WHERE id=? AND state='done' AND decision_id=?)",[t.id,decisionId]);
+}
 export type TaskDecisionInput=z.infer<typeof decisionInput>;
 const columns:Record<string,string>={platformId:'platform_id',title:'title',type:'type',modalities:'modalities',models:'models',tags:'tags',claimMethod:'claim_method',requirements:'requirements',membershipRequirement:'membership_requirement',audience:'audience',valueText:'value_text',usdEstimate:'usd_estimate',usdMax:'usd_max',valuation:'valuation',claimStart:'claim_start',claimEnd:'claim_end',endKind:'end_kind',creditValidity:'credit_validity',sourceTz:'source_tz',publishedAt:'published_at',steps:'steps',evidence:'evidence',sourceId:'source_id',firstChannel:'first_channel'};
 function offerValues(value:OfferIn):Record<string,Binding> {
@@ -311,7 +324,7 @@ export class IdentityService {
   return this.resolveCandidate(input.candidateId,'human:'+input.requestId,undefined,{task,actor:input.actor,action:input.action,facts:input.facts,entityId:input.entityId,reason:input.reason,ownerOverride:input.ownerOverride});
  }
 
- private async rejectClaimTask(task:TaskRow,input:TaskDecisionInput,command:string,hash:string,guard?:Predicate):Promise<{decisionId:string;publicationRevision:number}> {
+ private async rejectClaimTask(task:TaskRow,input:TaskDecisionInput,command:string,hash:string,guard?:Predicate,transfer?:DutyTransfer):Promise<{decisionId:string;publicationRevision:number}> {
   if(input.scope&&input.scope.kind!=='claim'&&input.scope.kind!=='observation_only')throw new IdentityError(403,'unresolved claims require a narrow refusal scope');
   const rows=await this.db.prepare('SELECT c.* FROM task_candidates tc JOIN intake_candidates c ON c.id=tc.candidate_id WHERE tc.task_id=? AND c.task_id=tc.task_id ORDER BY c.id LIMIT 11').bind(task.id).all<CandidateRow>();
   if(!rows.results.length||rows.results.length>10)throw new IdentityError(409,'claim group requires an explicit bounded selection');
@@ -331,6 +344,7 @@ export class IdentityService {
   const expected:ExpectedRevision[]=[{kind:'task',id:task.id,revision:task.revision}];
   const keys=new Set(rows.results.map(c=>canonicalTermsSchema.parse(JSON.parse(c.facts_json))).flatMap(f=>f.issuerProductId.state==='known'&&f.mechanism.state==='known'?[f.issuerProductId.value+':'+f.mechanism.value]:[]));
   for(const key of keys){const revision=(await this.db.prepare('SELECT revision FROM identity_blocks WHERE block_key=?').bind(key).first<{revision:number}>())?.revision??0;expected.push({kind:'block',id:key,revision});builder.insert('identity_blocks',{block_key:key,revision},'nothing');builder.update('identity_blocks',{revision:revision+1},'block_key=?',[key]);}
+  if(transfer)stageDutyTransfer(builder,task,firstDecision,transfer);
   builder.update('review_tasks',{state:'resolved',revision:task.revision+1,decision_id:firstDecision,lease_token:null,lease_until:null},'id=?',[task.id]);
   return this.commit(builder,expected,{decisionId:firstDecision,publicationRevision:0});
  }
@@ -619,8 +633,9 @@ export class IdentityService {
   return this.commit(builder,expected,receipt);
  }
 
- async decideTask(taskId:string,raw:TaskDecisionInput,publicationGuard?:Predicate):Promise<{decisionId:string;publicationRevision:number}> {
-  const input=decisionInput.parse(raw),hash=await sha256(stableJson({taskId,...input})),command='decide:'+input.requestId;
+ async decideTask(taskId:string,raw:TaskDecisionInput,publicationGuard?:Predicate,transfer?:DutyTransfer):Promise<{decisionId:string;publicationRevision:number}> {
+  const input=decisionInput.parse(raw),hash=await sha256(stableJson({taskId,...input,...(transfer?{transfer}:{})})),command='decide:'+input.requestId;
+  if(transfer&&(input.action!=='reject'||input.reasonCode!=='wrong_platform'||input.actor!=='policy:duty-v1'||input.requestId!==transfer.id+':close'))throw new IdentityError(400,'invalid duty transfer');
   const previous=await readIdentityReceipt<{decisionId:string;publicationRevision:number}>(this.db,command,hash);if(previous){if(previous.status==='conflict')throw new IdentityError(409,'request payload conflict');return previous.value!;}
   if(input.role!=='admin'&&input.scope?.kind==='scoped_mechanism')throw new IdentityError(403,'scope expansion requires administrator');
   const task=await this.db.prepare('SELECT * FROM review_tasks WHERE id=?').bind(taskId).first<TaskRow>();
@@ -630,7 +645,7 @@ export class IdentityService {
    if(origins.results.length>10)throw new IdentityError(409,'official lead origin set requires bounded review');
    for(const origin of origins.results)await assertOfficialLeadRejection(this.db,{url:origin.url,text:origin.raw??origin.title??'',reason:input.reason,reasonCode:input.reasonCode});
   }
-  if(input.action==='reject'&&!task.entity_id)return this.rejectClaimTask(task,input,command,hash,publicationGuard);
+  if(input.action==='reject'&&!task.entity_id)return this.rejectClaimTask(task,input,command,hash,publicationGuard,transfer);
   if(!['initial','terms_change','evidence_reopen'].includes(task.kind))throw new IdentityError(400,'identity conflict requires explicit identity resolution');
   if(!task.entity_id||!task.version_id)throw new IdentityError(400,'identity must be resolved before a publication decision');
   const entity=await this.entity(task.entity_id);if(!entity)throw new IdentityError(409,'task entity missing');
@@ -707,6 +722,7 @@ export class IdentityService {
   builder.insert('review_decisions',{id:decisionId,entity_id:entity.id,version_id:task.version_id,action:input.action,reason_code:input.reasonCode??'other',reason_text:input.reason??'',scope_json:JSON.stringify(input.scope??{kind:'exact_version',entityId:entity.id,versionId:task.version_id}),reopen_policy_json:JSON.stringify(storedPolicy),basis_json:JSON.stringify({candidateIds:basisRows.results.map(c=>c.id),observationIds:basisRows.results.map(c=>c.observation_id)}),rules_version:RULES_VERSION,evidence_refs_json:'[]',actor:input.actor,base_version_id:task.base_version_id,target_version_id:task.version_id,idempotency_key:command,supersedes_id:priorRefusal.results[0]?.id??null});
   builder.update('benefit_versions',{state:input.action==='approve'?'approved':'rejected'},'id=? AND entity_id=?',[task.version_id,entity.id]);
   builder.update('benefit_entities',{business_revision:entity.business_revision+1,publication_revision:publicationRevision,...(input.action==='approve'?{current_approved_version_id:task.version_id}:{})},'id=?',[entity.id]);builder.assertOwnership('benefit_entities',entity.id);
+  if(transfer)stageDutyTransfer(builder,task,decisionId,transfer);
   builder.update('review_tasks',{state:'resolved',decision_id:decisionId,revision:task.revision+1,lease_token:null,lease_until:null},'id=?',[task.id]);
   if(original){
    if(accepted)builder.update('offers',{...offerValues(accepted),review_state:'approved',...(restoring?{withdrawn_at:null,withdrawn_reason:null}:{}),updated_at:new Date().toISOString(),last_verified_at:new Date().toISOString(),verify_result:'审核员确认官方证据'},'id=?',[original.id]);

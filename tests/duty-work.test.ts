@@ -66,3 +66,47 @@ it.each(['ended', 'rejected'])('includes %s in comparisons', async (status) => {
   if (status === 'ended') f.sqlite.exec("update offers set end_kind='date',claim_end='2020-01-01'");
   expect((await f.call('vendors/vendor')).body.entries[0].status).toBe(status);
 });
+
+it.each(['identity', 'initial'])('a rerun leaves an undone %s listing pending for the owner', async (kind) => {
+  const { request, submit, admin } = await import('./duty-fixture');
+  await f.call('runs', { runId: 'first' });
+  await f.seed('from-card', kind);
+  const original = (await f.call('work?kind=card')).body.items[0];
+  const r = await request(f, 'card', { verdict: 'new', fields: original.terms });
+  expect(await submit(f, { ...r, runId: 'first' })).toMatchObject({ state: 'waiting' });
+  const d = f.sqlite.prepare('select * from duty_decisions').get() as any;
+  expect('card:' + d.task_id === original.ref).toBe(kind === 'initial');
+  f.sqlite.exec('update duty_runs set finished_at=started_at,ok=1');
+  expect((await f.call('runs', { runId: 'second' })).status).toBe(200);
+  expect((await f.call('settle', { runId: 'second' })).body).toEqual({ published: 0, dropped: 0, more: false });
+  expect((await f.call('work?kind=card')).body.items).toEqual([]);
+  expect(f.sqlite.prepare("select count(*) n,max(due_at) due from duty_decisions where state='waiting'").get()).toEqual({
+    n: 1,
+    due: d.due_at,
+  });
+  expect((await f.call('admin/screening/spot-check/duty/' + d.id + '/undo', {}, admin)).body).toEqual({ more: false });
+  expect((await f.call('work?kind=card')).body.items).toEqual([]);
+  expect(f.sqlite.prepare('select review_state from offers where id=?').get(d.offer_id)).toEqual({ review_state: 'pending' });
+  expect(f.sqlite.prepare('select state from review_tasks where id=?').get(d.task_id)).toEqual({ state: 'manual' });
+});
+it.each(['waiting', 'asked'])(
+  'suppresses %s by task id even after revision changes and releases inactive holds',
+  async (state) => {
+    await f.call('runs', { runId: 'first' });
+    f.sqlite.exec(
+      "insert into review_tasks(id,task_key,kind,revision,state) values('derived','derived','evidence_reopen',9,'manual')",
+    );
+    f.sqlite
+      .prepare(
+        "insert into duty_decisions(id,run_id,ref,revision,verdict,task_id,task_revision,line_zh,detail_json,state,created_at) values('hold','first','offer:old','1','update','derived',1,'x','{}',?,?)",
+      )
+      .run(state, new Date().toISOString());
+    f.sqlite.exec('update duty_runs set finished_at=started_at,ok=1');
+    await f.call('runs', { runId: 'second' });
+    expect((await f.call('work?kind=card')).body.items).toEqual([]);
+    for (const next of ['dropped', 'undone', 'parked']) {
+      f.sqlite.prepare("update duty_decisions set state=? where id='hold'").run(next);
+      expect((await f.call('work?kind=card')).body.items.map((x: any) => x.ref)).toEqual(['card:derived']);
+    }
+  },
+);

@@ -52,6 +52,7 @@ export type Batch = {
   search: boolean;
   problems?: Record<string, string[]>;
   today?: string;
+  now?: string;
   reserveRetry?: () => boolean;
   remainingMs?: () => number;
 };
@@ -75,7 +76,14 @@ function outage(diagnostic: string): Outage | undefined {
     return 'login';
   if (/unknown (?:feature|flag|option)|unexpected argument|unrecognized option/i.test(text)) return 'version';
 }
-export class JudgeBreach extends Error {}
+export class JudgeBreach extends Error {
+  readonly tool: string;
+  constructor(name: unknown = 'unknown') {
+    const tool = (typeof name === 'string' ? name.replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 60) : '') || 'unknown';
+    super(tool);
+    this.tool = tool;
+  }
+}
 export function parked(ref: string): DutyAnswer {
   return dutyAnswer.parse({
     ref,
@@ -135,7 +143,7 @@ async function invoke(
     );
     let reason: Outage | undefined,
       diagnostics = '';
-    let breach = false,
+    let breach: JudgeBreach | undefined,
       failed = false;
     // The npm executable can wrap the native CLI. Stop both on a timeout or breach.
     function stop() {
@@ -150,8 +158,9 @@ async function invoke(
       failed = true;
       stop();
     }, timeoutMs);
-    const failClosed = () => {
-      breach = true;
+    const failClosed = (tool: unknown) => {
+      if (breach) return;
+      breach = new JudgeBreach(tool);
       stop();
     };
     const lines = createInterface({ input: child.stdout });
@@ -166,13 +175,19 @@ async function invoke(
         // operations emit their own items, including when nested in this wrapper.
         if (item.type === 'tool_call' && ['exec', 'wait'].includes(item.tool)) return;
         if (
+          item.type === 'mcp_tool_call' &&
+          item.server === 'codex' &&
+          ['list_mcp_resources', 'list_mcp_resource_templates'].includes(item.tool)
+        )
+          return;
+        if (
           ['command_execution', 'file_change', 'file_read', 'apply_patch', 'view_image'].includes(item.type) ||
           (['tool_call', 'mcp_tool_call'].includes(item.type) &&
             !['web_search', 'web', 'search_query', 'open', 'find', 'click'].includes(item.tool ?? item.name))
         )
-          failClosed();
+          failClosed(item.tool ?? item.name ?? item.type);
       } catch {
-        failClosed();
+        failClosed('invalid_event');
       }
     });
     child.stderr.on('data', (chunk) => {
@@ -188,7 +203,7 @@ async function invoke(
         child.once('close', resolve);
         child.stdin.end(JSON.stringify(input));
       });
-      if (breach) throw new JudgeBreach();
+      if (breach) throw breach;
       if (code !== 0 || failed) throw reason ? new JudgeUnavailable(reason) : new JudgeFailed();
     } finally {
       clearTimeout(timer);
@@ -209,6 +224,7 @@ export function codexJudge(opts: Options = {}): Judge {
       (e) => !drafts.has(e.id),
     );
     const input = {
+      now: batch.now ?? new Date().toISOString().slice(0, 16) + 'Z',
       today: batch.today ?? new Date().toLocaleDateString('sv-SE', { timeZone: 'America/New_York' }),
       vendor: batch.vendor ? { ...batch.vendor, entries: undefined } : null,
       entries,
