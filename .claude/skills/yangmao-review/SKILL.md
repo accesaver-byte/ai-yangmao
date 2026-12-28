@@ -94,7 +94,7 @@ npx tsx $S suggest <短码> approve|history|reject|judge [--code 代码] --reaso
 
 **厂商旗下产品与第三方平台分清**：先核实公司归属，再核实权益实际发放产品。Qoder和Qwen/Qwen Code同属阿里体系，不能把Qoder当独立第三方厂商；Qoder与Qwen Code又是不同产品，不互套额度。平台名称标明已核实的厂商，platformId仍按发放产品及领取机制记录；同集团不等于余额通用。同一活动的厂商/旗下产品双公告去重，区域产品分开核验当前条款；第三方平台调用Qwen模型不因此成为阿里产品。
 
-**拆条和归属**：同一活动多模型或多档加赠合一条；同一平台独立的领取渠道或活动要分开写（如硅基流动实名礼和推荐官两条；OpenCode Go 只列限时不限量且不扣套餐额度的 Beam Contributor 和 Iceman Contributor Free），各自列模型。平台不在白名单或重复登记的（如 LiblibAI 与 LibTV 是同一平台），先在 `seed/platforms.json` 处理白名单。官方只在公众号发公告的平台，在 `seed/platforms.json` 给平台写 `wechat`（公众号名），线上同步改 platforms.wechat，否则公众号文章过不了证据检查。
+**拆条和归属**：同一活动多模型或多档加赠合一条，例如 OpenCode Go 标 Limited time、∞ 的模型。同一平台独立的领取渠道或活动要分开写（如硅基流动实名礼和推荐官两条），各自列模型。平台不在白名单或重复登记的（如 LiblibAI 与 LibTV 是同一平台），先在 `seed/platforms.json` 处理白名单。官方只在公众号发公告的平台，在 `seed/platforms.json` 给平台写 `wechat`（公众号名），线上同步改 platforms.wechat，否则公众号文章过不了证据检查。
 
 **摘录自检**：每段摘录都要是证据页上连续的一句原文（复核会把标签换成空格后比对）。不要用分号拼表格行，不要摘脚本渲染的价格卡片，跨加粗或链接就换一句；写完用 curl 或 Jina 抓证据页确认这句原样存在。
 

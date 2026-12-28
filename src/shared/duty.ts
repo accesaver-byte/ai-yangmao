@@ -558,8 +558,19 @@ const stopped =
   /结束|下线|停止|终止|(?<!随时)取消|关闭|失效|过期|领完|抢光|售罄|名额已满|不再(?:提供|接受|支持|发放)|\b(?:ended|over(?!\s+(?:[$\d]|the\b|a\b|one\b))|expired|closed(?![-\s]+beta)|discontinued|retired|sunset|shut down|no longer (?:available|offered|accepting|supported)|not accepting|sold out|fully claimed|is (?:now )?full)\b/i;
 const uncertainEnd =
   /(?:将|未|永不|不会|没有|并非|尚不).{0,8}(?:结束|下线|停止|终止|取消|关闭|失效|过期|领完|抢光|售罄)|结束(?:时间|日期).{0,12}(?:待定|未定|另行|公告|未确认|将)|\b(?:will|never|not|hasn['’]t|isn['’]t)\s+(?:yet\s+|be\s+)?(?:end(?:ed)?|over|expir(?:e[ds]?|ing)|closed?|discontinued|retired|sunset|shut down|sold out|fully claimed|full)\b/i;
-const paidUse =
+const modelCharge =
   /收费|付费|按量计费|扣积分|(?:需要?|必须|要).{0,8}(?:订阅|积分)|\b(?:paid|(?:uses?|costs?)\s+(?:\d+\s+)?credits?|(?:requires?|needs?)\s+(?:an?\s+)?(?:active\s+)?(?:[\w.-]+\s+){0,3}(?:subscription|credits?|payment))\b/i;
+
+// Conditions on a user's balance or account do not end the public offer.
+const conditional =
+  /如果|一旦|直到|未使用|剩余|计费周期|耗尽|用完|(?:结束|失效|过期|关闭|停止|取消|下线)[后时]|[后时]\s*(?:[,，]|自动|将|即|会|失效|过期|关闭|结束|停止)|(?:天|日|小时|周|个月|年|发放|领取|开通|订阅|购买|取消|到期|用尽)后|\b(?:if|once|when|after|until|unless|your|unused|remaining|billing (?:cycle|period|month)|rolls? over)\b/i;
+const paywall =
+  /已(?:改为|转为|转)?收费|不再免费|仅限付费会员|(?:必须|须|需要?)(?:付费|订阅)才能|\b(?:now paid|no longer free|requires? (?:a paid plan|(?:an? )?subscription|payment)|you(?:['’]ll)? need an active (?:[\w.-]+ ){0,3}subscription)\b/i;
+function requiresPayment(sentence: string) {
+  return paywall.test(sentence) &&
+    !/免费|不必|不需|无需|\b(?:free|not|never|doesn['’]t)\b/i.test(sentence.replace(/不再免费|no longer free/gi, ''));
+}
+const sentences = (quote: string) => quote.split(/[。；;!?\n]|\.\s/);
 
 function calendarDay(d: DateFact, start: string | null | undefined, approved: string | null) {
   if (d.year) return z.iso.date().safeParse(d.key).success ? d.key : null;
@@ -594,6 +605,7 @@ function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage
   const deadlines = dates.filter((d) => linkedDeadline(quote, d));
   if (
     personalPeriod.test(quote) ||
+    /延长|延期|\bextended\b/i.test(quote) ||
     /(?:尚未|并未|永不)(?:结束|停止|关闭|过期|下线)|\b(?:not|never)\s+(?:yet\s+)?(?:ended|expired|closed)\b/i.test(quote)
   )
     return null;
@@ -602,7 +614,15 @@ function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage
     return date && date < today ? { source: 'explicit', date } : null;
   }
   if (uncertainEnd.test(quote)) return null;
-  if (stopped.test(quote)) return dates.length ? null : { source: 'explicit' };
+  if (stopped.test(quote)) {
+    if (!sentences(quote).some((s) => stopped.test(s) && !conditional.test(s))) return null;
+    // An earlier activation date can coexist with "Ended" without being the cutoff.
+    const allPast = dates.every((d) => {
+      const date = calendarDay(d, day, old.claimEnd);
+      return date && date < today;
+    });
+    return allPast ? { source: 'explicit' } : null;
+  }
   if (
     item.durationEnd &&
     item.durationQuote &&
@@ -619,7 +639,7 @@ function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage
     /每(?:人|个?账[户号]|家企业|个?用户)|新用户注册|\b(?:each|every|per)\s+(?:user|account|company|business|organization|startup)\b/i.test(
       quote,
     );
-  if (datedEvent || (once && !perRecipient && !['new', 'trial', 'standing', 'apply', 'topup'].includes(old.type))) {
+  if (!['new', 'trial', 'standing', 'apply', 'topup'].includes(old.type) && (datedEvent || (once && !perRecipient))) {
     const date = dates.length === 1 && dates[0].year ? dates[0].key : day;
     return date &&
       z.iso.date().safeParse(date).success &&
@@ -639,7 +659,10 @@ function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage
 
   // An absent name only proves removal on a complete list. A partial change belongs in update.
   const names = old.models.map(foldText).filter(Boolean);
-  if (!names.length) return /已停用/.test(quote) || paidUse.test(quote) ? { source: 'explicit' } : null;
+  if (!names.length) {
+    const ended = quote.split(/[。!?\n]|\.\s/).some((s) => !conditional.test(s) && (/已停用/.test(s) || requiresPayment(s)));
+    return ended ? { source: 'explicit' } : null;
+  }
   const body = pages.map((p) => foldText(p.text));
   const present = names.filter((name) => body.some((text) => text.includes(name)));
   if (pages.some((p) => p.truncated) && present.length !== names.length) return null;
@@ -654,11 +677,9 @@ function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage
   } else {
     const removed = /停用|下架|移除|不再免费|\b(?:removed|disabled|no longer free)\b/i;
     if (
-      !quote
-        .split(/[。；;!?\n]|\.\s/)
-        .some(
+      !sentences(quote).some(
           (sentence) =>
-            (removed.test(sentence) || paidUse.test(sentence)) &&
+            (removed.test(sentence) || modelCharge.test(sentence)) &&
             !/不收费|无需付费|仍免费|\b(?:still free|not paid|not removed)\b/i.test(sentence) &&
             !/免费|\bfree\b/i.test(sentence.replace(/不再免费|从免费(?:模型)?(?:名单|列表)|no longer free|removed from (?:the )?free/gi, '')) &&
             present.every((name) => foldText(sentence).includes(name)),
@@ -675,13 +696,7 @@ function endedDate(
   today: string,
   proofType?: { source: string; date?: string },
 ) {
-  // For existing offers only a linked deadline, a dated event or a verified duration can supply a new date.
-  if (proofType) {
-    if (proofType.date) return { date: proofType.date, source: proofType.source };
-    if (old?.claimEnd && old.claimEnd < today && z.iso.date().safeParse(old.claimEnd).success)
-      return { date: old.claimEnd, source: 'approved' };
-    return { date: today, source: 'review' };
-  }
+  if (proofType?.date) return { date: proofType.date, source: proofType.source };
   const proof = quotes.join('\n'),
     known = benefitFacts(proof, []).dates;
   const date = answer.fields?.claimEnd;
@@ -762,7 +777,8 @@ export function checkAnswer({
     if (quote) {
       const proofPages = edit || fresh || item.kind === 'offer' ? official : pages;
       // Short, verbatim ending notices can be shorter than the normal six-character anchor.
-      const shortNotice = ending && k === 'available' && item.kind === 'offer' && (stopped.test(quote) || paidUse.test(quote));
+      const shortNotice = ending && k === 'available' && item.kind === 'offer' &&
+        (stopped.test(quote) || paywall.test(quote) || /已停用/.test(quote));
       if (!proofPages.some((p) => pageContains(p.text, quote) || (shortNotice && p.text.includes(quote)))) {
         a.aspects = { ...a.aspects, [k]: { ...a.aspects[k], quote: null } };
         if (required) errors.push('quote_not_on_page:' + k);

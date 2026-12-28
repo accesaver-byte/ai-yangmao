@@ -57,7 +57,10 @@ it.each([
 
 it('keeps the limited unlimited-model exception consistent in both prompts', () => {
   const duty = readFileSync('scripts/duty/prompt.md', 'utf8');
-  expect(duty).toMatch(/OpenCode Go.*Limited time.*∞.*Beam Contributor.*Iceman Contributor Free/);
+  for (const rules of [duty, readFileSync('.claude/skills/yangmao-review/SKILL.md', 'utf8')]) {
+    expect(rules).toMatch(/OpenCode Go.*Limited time.*∞.*模型/);
+    expect(rules).not.toMatch(/Beam Contributor|Iceman Contributor Free/);
+  }
   expect(duty).toMatch(/paid_bundle.*扣套餐额度.*次数或积分上限/);
   for (const prompt of [duty, readFileSync('pipeline/llm.ts', 'utf8')]) {
     expect(prompt).toMatch(/限时.*不限量.*不扣套餐额度.*合一条.*perk.*会员门槛.*期限/);
