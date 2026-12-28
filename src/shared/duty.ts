@@ -1,3 +1,4 @@
+import { platformMentioned } from './lead-scope';
 import { officialTier, type OfficialPlatform, type OfficialSource } from './official-review';
 import { z } from 'zod';
 import { REASON_CATEGORIES, type ReasonCategory } from './screening/types';
@@ -174,26 +175,66 @@ type VendorEvidence = { platform: OfficialPlatform; sources: OfficialSource[] };
 export function dutyOfficialTier(value: string, vendor: VendorEvidence, entry?: DutyEntry) {
   const tier = officialTier(value, vendor.platform, vendor.sources);
   if (!tier) return null;
-  const url = new URL(value),
-    host = url.hostname
-      .toLowerCase()
-      .replace(/^www\./, '')
-      .replace(/\.$/, '');
-  let path: string;
-  try {
-    path = decodeURIComponent(url.pathname).replace(/\/+/g, '/').toLowerCase();
-  } catch {
-    return null;
-  }
-  const community =
-    /^(bbs|forums?|community|discuss)\./.test(host) ||
-    (host === 'cloud.tencent.com' && /^\/developer\/(article|column|ask)(\/|$)/.test(path)) ||
-    (host === 'developer.aliyun.com' && /^\/(article|ask)(\/|$)/.test(path)) ||
-    (host === 'developer.volcengine.com' && /^\/articles(\/|$)/.test(path));
+  const url = new URL(value);
+  const community = communityPage(url);
   if (!community) return tier;
   const exact = (address: string | null) => !!address && URL.canParse(address) && new URL(address).href === url.href;
   if (entry && ['live', 'ended'].includes(entry.status) && exact(entry.url)) return tier;
   return vendor.sources.some((s) => ['site', 'docs', 'official', 'staff'].includes(s.tier) && exact(s.url)) ? tier : null;
+}
+function communityPage(url: URL) {
+  const host = url.hostname
+    .toLowerCase()
+    .replace(/^www\./, '')
+    .replace(/\.$/, '');
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname).replace(/\/+/g, '/').toLowerCase();
+  } catch {
+    return true;
+  }
+  return (
+    /^(bbs|forums?|community|discuss)\./.test(host) ||
+    (host === 'cloud.tencent.com' && /^\/developer\/(article|column|ask)(\/|$)/.test(path)) ||
+    (host === 'developer.aliyun.com' && /^\/(article|ask)(\/|$)/.test(path)) ||
+    (host === 'developer.volcengine.com' && /^\/articles(\/|$)/.test(path))
+  );
+}
+export type DutyPlatform = OfficialPlatform & { sources: OfficialSource[] };
+/** A model-supplied URL can select only a vendor whose registered evidence covers that address. */
+export function leadVendor(item: DutyItem, address: string, current: string | null, platforms: DutyPlatform[]): string | null {
+  if (!URL.canParse(address)) return null;
+  const url = new URL(address),
+    text = item.title + ' ' + item.text;
+  const matches = platforms.filter((p) => dutyOfficialTier(address, { platform: p, sources: p.sources ?? [] }));
+  if (matches.some((p) => p.id === current)) return current;
+  const named = matches.filter((p) => platformMentioned(text, p));
+  const choices = named.length ? named : matches;
+  function specificity(p: DutyPlatform) {
+    let score = 0;
+    for (const link of [p.site, ...(p.sources ?? []).filter((s) => s.tier !== 'lead').map((s) => s.url)]) {
+      if (!link || !URL.canParse(link)) continue;
+      const base = new URL(link),
+        host = base.hostname.replace(/^www\./, '');
+      if (url.hostname !== host && !url.hostname.endsWith('.' + host)) continue;
+      const prefix = base.pathname.replace(/\/$/, '');
+      score = Math.max(
+        score,
+        host.length + (url.pathname === prefix || url.pathname.startsWith(prefix + '/') ? prefix.length : 0),
+      );
+    }
+    return score;
+  }
+  return (
+    choices.map((p) => ({ id: p.id, score: specificity(p) })).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0]
+      ?.id ?? null
+  );
+}
+// Evidence for an admission suggestion only. It never grants a publication tier.
+export function admissionPage(original: string, final: string) {
+  return [original, final].every(
+    (value) => URL.canParse(value) && /^https?:$/.test(new URL(value).protocol) && !communityPage(new URL(value)),
+  );
 }
 function rank(item: DutyItem, e: DutyEntry) {
   const platformId = item.platformId ?? '';
@@ -338,6 +379,20 @@ function benefitFacts(text: string, models: string[]) {
     );
   return { dates, numbers: amounts(units(body)) };
 }
+const wordValues = new Map(
+  'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'
+    .split(' ')
+    .map((word, i) => [word, i + 1] as const),
+);
+wordValues.set('thirty', 30).set('fifty', 50).set('hundred', 100);
+function evidenceFacts(text: string, models: string[]) {
+  const facts = benefitFacts(text, models);
+  for (const match of text.toLowerCase().matchAll(/\b[a-z]+\b/g)) {
+    const n = wordValues.get(match[0]);
+    if (n) facts.numbers.add(String(n));
+  }
+  return facts;
+}
 function newFacts(item: DutyItem, entry: DutyEntry) {
   const old = entry.terms,
     models = [...old.models, ...(item.terms?.models ?? [])];
@@ -443,6 +498,7 @@ export function checkAnswer({
   vendor?: VendorEvidence | null;
 }): string[] {
   if (a.verdict === 'park') return [];
+  if (item.kind === 'lead' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform') return ['vendor_guess_wrong'];
   entries = entries.filter((e) => e.id !== item.ownDraftId);
   const ending = a.verdict === 'ended';
   const duplicate = a.verdict === 'reject' && a.rejectCategory === 'duplicate';
@@ -548,7 +604,7 @@ export function checkAnswer({
     const supported = (m: string) =>
       !!foldText(m) && (folded.includes(foldText(m)) || [...modelSet([m])].some((k) => previous.has(k)));
     const models = [...(item.terms?.models ?? []), ...(old?.models ?? []), ...(f.models ?? [])].filter(supported);
-    const known = benefitFacts(proof, models);
+    const known = evidenceFacts(proof, models);
     function missing(body: string, source = proof, evidence = known) {
       const result: string[] = [],
         facts = benefitFacts(body, models);
@@ -575,7 +631,7 @@ export function checkAnswer({
         const aspect = a.aspects[key];
         if (aspect.state !== 'changed' || !aspect.quote) continue;
         const source = aspect.quote + '\n' + prior,
-          confirmed = benefitFacts(source, models);
+          confirmed = evidenceFacts(source, models);
         errors.push(...missing(aspect.now ?? '', source, confirmed));
         const introduced = benefitFacts([f.title, f.valueText, f.creditValidity].join('\n'), models);
         if (key === 'amount')

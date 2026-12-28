@@ -20,6 +20,10 @@ export function formatNotice(kind:Kind,r:any){
    lines.push(key==='waiting'?`🆕 明早上架 ${list.length} 条，不同意就点开拒绝`:key==='updating'?`✏️ 明早自动更新 ${list.length} 条，不同意就点开拒绝`:`✏️ 等你确认 ${list.length} 条`);
    for(const item of list.slice(0,10))lines.push(`• ${clean(item.title)}  ${item.url}`);
   }
+  if(duty.newVendors?.length){
+   lines.push(`🏭 新厂商 ${duty.newVendors.length} 条，想收就把链接粘到「快速上架」`);
+   for(const item of duty.newVendors.slice(0,8))lines.push(`• ${clean(item.title)}  ${item.url}`);
+  }
   if(duty.ran||duty.same||duty.rejected||duty.parked)lines.push(`已并入老条目 ${duty.same} · 不收 ${duty.rejected} · 搁置 ${duty.parked}`);
   if(duty.left)lines.push(`留到明天 ${duty.left} 条`);
   if(duty.unreadable)lines.push(`${duty.unreadable} 个官方页面连续三天读不到`);

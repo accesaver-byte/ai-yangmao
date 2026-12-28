@@ -459,3 +459,47 @@ it('keeps the own draft out of the shortlist and new listing check', () => {
     'similar_unexplained:' + entry.id,
   );
 });
+it('uses English number words only on the evidence side, without partial matches', () => {
+  expect(listing('up to five Standard seats', '最多 5 个席位')).toEqual([]);
+  expect(listing('up to five Standard seats', '最多 15 个席位')).toContain('value_not_quoted:15');
+  expect(listing('up to fifteen seats', '最多 5 个席位')).toContain('value_not_quoted:5');
+  for (const [word, n] of [
+    ['one', 1],
+    ['eight', 8],
+    ['twelve', 12],
+    ['twenty', 20],
+    ['thirty', 30],
+    ['fifty', 50],
+    ['hundred', 100],
+  ])
+    expect(listing('up to ' + word + ' seats', n + ' 个席位')).toEqual([]);
+});
+it('breaks shared official address ties by current vendor, mentioned vendor, then longest prefix', async () => {
+  const { leadVendor } = await import('../src/shared/duty');
+  const platform = (id: string, site: string) => ({ id, name: id, site, xHandles: [], staffHandles: [], sources: [] });
+  const choices = [
+    platform('shortvendor', 'https://example.com'),
+    platform('longvendor', 'https://docs.example.com/help'),
+    platform('other', 'https://other.example'),
+  ];
+  const address = 'https://docs.example.com/help/books';
+  expect(leadVendor({ ...item, title: 'longvendor' } as any, address, 'shortvendor', choices)).toBe('shortvendor');
+  expect(leadVendor({ ...item, title: 'shortvendor' } as any, address, 'other', choices)).toBe('shortvendor');
+  expect(leadVendor(item as any, address, null, choices)).toBe('longvendor');
+  expect(leadVendor(item as any, 'https://forum.example.com/community', null, choices)).toBeNull();
+});
+it('accepts a spelled-out seat count in the changed amount quote', () => {
+  const quote = 'Your plan now covers up to five Standard seats.';
+  const a = {
+    ...same,
+    verdict: 'update',
+    fields: { valueText: '最多 5 个席位' },
+    aspects: { ...aspects, amount: { ...changed, quote, now: '5 个席位' } },
+    snippets: [quote],
+  };
+  const validate = () =>
+    checkAnswer({ item, answer: a, entries: [entry], pages: [{ url, text: quote, official: true }], today: '2026-12-27' } as any);
+  expect(validate()).toEqual([]);
+  a.fields.valueText = '最多 15 个席位';
+  expect(validate()).toContain('value_not_quoted:15');
+});

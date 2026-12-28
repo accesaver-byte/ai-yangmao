@@ -38,3 +38,9 @@ it('separates scheduled updates from new listings',()=>{
  expect(text).toContain('✏️ 明早自动更新 1 条，不同意就点开拒绝\n• Kiro｜额度 20 美元  https://example.test/3');
  expect(text).not.toContain('明早上架');
 });
+it('shows up to eight new vendor links after owner confirmations',()=>{
+ const duty={ran:true,seen:10,checked:1,same:0,rejected:0,parked:9,asked:[{title:'老活动',url:'https://old.example'}],newVendors:Array.from({length:9},(_,i)=>({title:'厂商'+i,url:'https://example.org/'+i}))};
+ const text=formatNotice('digest',{duty,items:{new:[],ending:[],changed:[],ended:[]}});
+ expect(text).toContain('🏭 新厂商 9 条，想收就把链接粘到「快速上架」\n• 厂商0  https://example.org/0');
+ expect(text.indexOf('等你确认')).toBeLessThan(text.indexOf('🏭'));expect(text).toContain('厂商7');expect(text).not.toContain('厂商8');
+});

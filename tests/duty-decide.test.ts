@@ -87,7 +87,7 @@ it.each(['reject', 'same'])('card %s', async (verdict) => {
 });
 it('parks unknown vendors before asking for evidence', async () => {
   f.sqlite.exec(`update leads set resolution='{"status":"manual"}',title='unlisted' where id=1`);
-  expect(await submit(f, await request(f, 'lead', { verdict: 'new' }))).toMatchObject({ state: 'parked' });
+  expect(await submit(f, await request(f, 'lead', { verdict: 'new', officialUrl: null }))).toMatchObject({ state: 'parked' });
   expect(row("select json_extract(detail_json,'$.answer.reason') reason from duty_decisions")).toEqual({
     reason: '需要先登记厂商',
   });
@@ -528,4 +528,57 @@ it('permits only the exact previously approved community evidence for the watche
   const input = { entryId: old.canonicalOfferId, verdict: 'same' };
   expect((await submit(f, await request(f, 'offer', input, address + '-other'))).state).toBe('refused');
   expect((await submit(f, await request(f, 'offer', input, address))).state).toBe('done');
+});
+it('never accepts a wrong-platform closure on a lead', async () => {
+  f.sqlite.exec(`update leads set title='书生端砚免费 token',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(f, 'lead', { verdict: 'reject', rejectCategory: 'wrong_platform' });
+  expect(await submit(f, r)).toEqual({ state: 'refused', problems: ['vendor_guess_wrong'] });
+  expect(row('select status from leads where id=1')).toEqual({ status: 'reviewing' });
+});
+it('checks evidence and numbers before surfacing a new vendor', async () => {
+  f.sqlite.exec(`update leads set title='Perch AI 免费',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: 'Perch AI 体验', valueText: '900 次', type: 'trial' } },
+    'https://www.perchai.app/pricing',
+  );
+  expect((await submit(f, r)).problems).toContain('value_not_quoted:900');
+  r.answer.fields.valueText = '免费体验';
+  r.answer.snippets = ['unverified text'];
+  expect((await submit(f, r)).problems).toContain('snippets_missing');
+  r.answer.snippets = [quote];
+  expect(await submit(f, r)).toEqual({ state: 'parked', problems: ['new_vendor'] });
+  expect(row("select count(*) n from leads where origin='telegram'")).toEqual({ n: 0 });
+});
+it('same uses the named entry vendor even if the lead did not name it', async () => {
+  const old = await f.seed('live', 'live');
+  f.sqlite.exec(`update leads set title='免费 API 额度',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(f, 'lead', { verdict: 'same', entryId: old.canonicalOfferId }, 'https://other.example/terms');
+  expect(await submit(f, r)).toMatchObject({ state: 'done' });
+  expect(row('select offer_id from leads where id=1')).toEqual({ offer_id: old.canonicalOfferId });
+});
+it('does not promote community posts to unregistered vendor suggestions', async () => {
+  f.sqlite.exec(`update leads set title='Vendor 发布',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: '用户帖子', type: 'free', valueText: '免费试用' } },
+    'https://forum.vendor.example/post',
+  );
+  expect((await submit(f, r)).problems).toContain('official_page_missing:forum.vendor.example');
+  expect(row('select count(*) n from duty_decisions')).toEqual({ n: 0 });
+});
+it('the server selects the official issuer over a misleading lead title', async () => {
+  f.sqlite
+    .exec(`insert into platforms(id,name,type,status,site) values('opencode','OpenCode','lab','approved','https://opencode.ai');
+ update leads set title='Vendor 免费',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: 'OpenCode 免费', type: 'free', valueText: '免费使用 API' } },
+    'https://opencode.ai/docs/console/models/',
+  );
+  expect(await submit(f, { ...r, vendorId: 'vendor' })).toEqual({ state: 'parked', problems: [] });
+  expect(row("select json_extract(raw,'$.platformId') pid from leads where origin='telegram'")).toEqual({ pid: 'opencode' });
 });

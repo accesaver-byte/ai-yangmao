@@ -510,3 +510,106 @@ it('reads a newly suggested WorkBuddy page and rejudges once before any submissi
     f.sqlite.close();
   }
 });
+
+function leadRehearsal(f: ReturnType<typeof fixture>, title: string, judge: Judge) {
+  const { api } = localRoutes(f);
+  f.sqlite.exec(
+    `insert into platforms(id,name,type,status,site) values('deepseek','DeepSeek','lab','approved','https://deepseek.com');`,
+  );
+  f.sqlite.prepare('update leads set title=?,resolution=? where id=1').run(title, JSON.stringify({ status: 'manual' }));
+  const read = pageReader(async (url) => ({
+    text: 'LG AI Research offers K-EXAONE 2.5 API for free. OpenCode free access. ' + ' General conditions.'.repeat(16),
+    originalUrl: url,
+    finalUrl: url,
+    fetchedUrl: url,
+    sourceVerified: true,
+    via: 'direct',
+  }));
+  return runDuty({ api, read, judge, now: Date.now, log: () => {} }, { minutes: 75, maxCalls: 4, backfill: 0 });
+}
+it('rescues LG from a guessed DeepSeek rejection and keeps a complete new-vendor proposal', async () => {
+  const f = fixture();
+  try {
+    const asked: unknown[] = [];
+    const result = await leadRehearsal(f, 'LG AI 研究院免费开放 K-EXAONE 2.5 模型 API，对比 DeepSeek', async (b) => {
+      const { item, entries } = b.items[0],
+        a = parked(item.ref);
+      asked.push(b.vendor?.platform.id ?? null);
+      if (asked.length === 1) return [{ ...a, verdict: 'reject', rejectCategory: 'wrong_platform' }];
+      expect(b.problems?.[item.ref]).toEqual(['vendor_guess_wrong']);
+      expect(entries).toEqual([]);
+      expect(b.vendor).toBeNull();
+      return [
+        dutyAnswer.parse({
+          ...a,
+          verdict: 'new',
+          officialUrl: 'https://exaone.example/api',
+          reason: '官方免费开放',
+          snippets: ['LG AI Research offers K-EXAONE 2.5 API for free.'],
+          fields: {
+            title: 'LG EXAONE API 免费',
+            type: 'free',
+            valueText: '免费使用 K-EXAONE 2.5 API',
+            models: ['K-EXAONE 2.5'],
+          },
+        }),
+      ];
+    });
+    expect(asked).toEqual(['deepseek', null]);
+    expect(result.stats).toMatchObject({ parked: 1, done: 0 });
+    const detail = JSON.parse(
+      String(f.sqlite.prepare("select detail_json from duty_decisions where ref='lead:1'").get()?.detail_json),
+    );
+    expect(detail.problems).toEqual(['new_vendor']);
+    expect(detail.answer.fields.title).toBe('LG EXAONE API 免费');
+    expect(detail.answer.reason).toBe('新厂商，等你决定收不收。官方免费开放');
+    expect(f.sqlite.prepare('select status from leads where id=1').get()).toEqual({ status: 'reviewing' });
+    expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 0 });
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});
+it('switches an ambiguous OpenCode/DeepSeek lead to its official vendor and shortlist', async () => {
+  const f = fixture();
+  try {
+    const old = await f.seed('live', 'live');
+    f.sqlite.exec("update platforms set name='OpenCode',site='https://opencode.ai' where id='vendor'");
+    const asked: unknown[] = [];
+    await leadRehearsal(f, 'Opencode 的 DeepSeek 限免了', async (b) => {
+      const { item, entries } = b.items[0];
+      const a = parked(item.ref);
+      asked.push(b.vendor?.platform.id ?? null);
+      a.officialUrl = 'https://opencode.ai/docs/console/models/';
+      if (asked.length === 1) return [{ ...a, verdict: 'new' }];
+      expect(b.problems?.[item.ref]).toEqual(['vendor_is:vendor']);
+      expect(entries.map((e) => e.id)).toContain(old.canonicalOfferId);
+      return [{ ...a, verdict: 'same', entryId: old.canonicalOfferId }];
+    });
+    expect(asked).toEqual([null, 'vendor']);
+    expect(f.sqlite.prepare('select status,offer_id from leads where id=1').get()).toEqual({
+      status: 'linked',
+      offer_id: old.canonicalOfferId,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});
+it('switches only once if the model alternates official vendors', async () => {
+  const f = fixture();
+  try {
+    const asked: string[] = [];
+    const result = await leadRehearsal(f, 'Vendor 免费体验', async (b) => {
+      const a = parked(b.items[0].item.ref);
+      asked.push(b.vendor?.platform.id ?? '');
+      a.officialUrl = asked.length === 1 ? 'https://deepseek.com/free' : 'https://vendor.example/free';
+      return [a];
+    });
+    expect(asked).toEqual(['vendor', 'deepseek']);
+    expect(result.stats).toMatchObject({ parked: 1, done: 0 });
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});

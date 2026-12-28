@@ -135,3 +135,24 @@ it('omits unchanged page checks from spot checks', async () => {
   await submit(f, await request(f, 'offer', { entryId: old.canonicalOfferId, verdict: 'same' }));
   expect((await f.call(path, undefined, admin)).body.decisions).toEqual([]);
 });
+it('announces a new vendor URL only on its first run', async () => {
+  const { dutyDigest } = await import('../src/worker/duty/owner');
+  f.sqlite.exec(`update leads set title='Perch AI 免费',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: 'Perch AI Starter', valueText: '免费体验', type: 'trial' } },
+    'https://www.perchai.app/pricing',
+  );
+  expect((await submit(f, r)).problems).toEqual(['new_vendor']);
+  expect((await dutyDigest(f.db, new Date()))?.newVendors).toEqual([
+    { title: 'Perch AI Starter', url: 'https://www.perchai.app/pricing' },
+  ]);
+  f.sqlite.exec(
+    "update duty_runs set finished_at=started_at,started_at='2026-01-01';update duty_decisions set created_at='2026-01-01'",
+  );
+  await f.call('runs', { runId: 'later' });
+  r.runId = 'later';
+  expect((await submit(f, r)).problems).toEqual(['new_vendor']);
+  expect((await dutyDigest(f.db, new Date()))?.newVendors).toEqual([]);
+});

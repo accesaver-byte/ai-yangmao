@@ -7,7 +7,16 @@ import { z } from 'zod';
 import { drizzle } from 'drizzle-orm/d1';
 import { eq } from 'drizzle-orm';
 import { leads, offers } from '../../db/schema';
-import { checkAnswer, dutyAnswer, dutyOfficialTier, page, type DutyAnswer, type DutyEntry } from '../../shared/duty';
+import {
+  leadVendor,
+  admissionPage,
+  checkAnswer,
+  dutyAnswer,
+  dutyOfficialTier,
+  page,
+  type DutyAnswer,
+  type DutyEntry,
+} from '../../shared/duty';
 import { sourceFetchSchema } from '../../shared/identity/fetch-evidence';
 import { pageContains } from '../../shared/identity/perk-anchors';
 import { stableJson } from '../../shared/identity/normalize';
@@ -28,6 +37,7 @@ import { vendor, vendors, work, rememberPassages, type Work } from './work';
 
 export const submission = z.object({
   runId: z.string().min(1).max(100),
+  vendorId: z.string().nullable().optional(),
   item: z.object({ ref: z.string().regex(/^(card|offer|lead):.+/), revision: z.string() }),
   answer: dutyAnswer,
   pages: z.array(z.object({ sourceText: z.string().max(250000), sourceFetch: sourceFetchSchema })).max(10),
@@ -40,6 +50,7 @@ const refuse = (...problems: string[]): Result => ({ state: 'refused', problems 
 const dropped: Result = { state: 'dropped', problems: [] };
 export type Detail = {
   baseline?: string;
+  newVendorKey?: string;
   answer: DutyAnswer;
   source: Work;
   target?: DutyEntry;
@@ -281,12 +292,20 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     fresh = a.verdict === 'new',
     same = a.verdict === 'same';
   if (i.kind === 'offer' && a.verdict !== 'park' && (!(edit || same) || a.entryId !== w.offerId)) return refuse('entry_unknown');
+  if (i.kind === 'lead' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform') return refuse('vendor_guess_wrong');
   if (i.kind === 'lead' && a.verdict !== 'park') {
-    const matches = (await vendors(db)).filter((p) => platformMentioned(i.title + ' ' + i.text, p));
-    if (matches.length === 1) i.platformId = matches[0].id;
-    else if (a.entryId) {
-      const pid = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
-      if (matches.some((m) => m.id === pid)) i.platformId = pid;
+    if (same && a.entryId) {
+      i.platformId = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
+    } else {
+      const catalog = await vendors(db);
+      const mentioned = catalog.filter((p) => platformMentioned(i.title + ' ' + i.text, p));
+      const guess = mentioned.length === 1 ? mentioned[0].id : null;
+      if (a.officialUrl)
+        i.platformId = leadVendor(i, a.officialUrl, input.vendorId === undefined ? guess : input.vendorId, catalog);
+      else if (a.entryId) {
+        const pid = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
+        i.platformId = mentioned.some((p) => p.id === pid) ? pid : guess;
+      } else i.platformId = guess;
     }
   }
   const watchPark = i.kind === 'offer' && a.verdict === 'park';
@@ -300,7 +319,8 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     task: string | null = null,
     rev: number | null = null;
   const now = new Date().toISOString();
-  if (fresh && !v) {
+  const admission = fresh && i.kind === 'lead' && !v && !!a.officialUrl;
+  if (fresh && !v && !admission) {
     state = 'parked';
     a.reason = '需要先登记厂商';
     i.platformId = null;
@@ -332,7 +352,13 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         v &&
         dutyOfficialTier(p.originalUrl, v, approved) &&
         dutyOfficialTier(p.finalUrl, v, approved);
-      checked.push({ url: p.originalUrl, text, official: !!tier, tier });
+      const candidate =
+        admission &&
+        proof.direct &&
+        !!text.trim() &&
+        page(p.originalUrl) === page(a.officialUrl) &&
+        admissionPage(p.originalUrl, p.finalUrl);
+      checked.push({ url: p.originalUrl, text, official: !!tier || candidate, tier });
     }
     // Keep the plain-language restriction when the draft has no mappable catalog selection.
     const own = membershipSchema.safeParse(w.membership);
@@ -364,6 +390,12 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     const evidence = checked.find((p) => p.official && page(p.url) === page(a.officialUrl));
     a.snippets = a.snippets.filter((s) => evidence && pageContains(evidence.text, s));
     if (evidence) a.officialUrl = evidence.url;
+    if (admission && evidence) {
+      state = 'parked';
+      d.problems = ['new_vendor'];
+      d.newVendorKey = page(evidence.url)!;
+      a.reason = '新厂商，等你决定收不收。' + a.reason;
+    }
     if ((edit || fresh) && evidence && v) {
       if (a.fields?.tags?.includes('reset')) return refuse('reset');
       const changes: Record<string, unknown> = Object.fromEntries(

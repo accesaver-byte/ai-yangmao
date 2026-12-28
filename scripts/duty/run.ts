@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
   checkAnswer,
+  leadVendor,
+  admissionPage,
+  type DutyPlatform,
   dutyOfficialTier,
   type DutyEntry,
   page as pageKey,
@@ -58,6 +61,8 @@ const problemNames: Record<string, string> = {
   official_page_missing: '未找到官方页面',
   official_page_unreadable: '已登记的官方页面读不到',
   page_added: '已补读官方页面',
+  vendor_guess_wrong: '按标题推测的厂商有误',
+  vendor_is: '官方页面指向其他厂商',
   snippets_missing: '缺少可核实的原文',
   category_missing: '缺少有效的拒绝类别',
   public_text: '公开文案含不允许的链接或联系方式',
@@ -243,7 +248,17 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       if (checks.length) await api('/pages', { checks });
     }
   }
-  async function review(group: Work[]) {
+  let platforms: DutyPlatform[] = [];
+  const added = new Set<string>(),
+    cleared = new Set<string>(),
+    switched = new Set<string>();
+  async function review(
+    group: Work[],
+    attempt = 0,
+    issues?: Record<string, string[]>,
+    sources = new Map<string, Source[]>(),
+  ): Promise<void> {
+    if (expired() || stats.calls >= opts.maxCalls) return;
     const id = group[0].vendorId;
     if (id && !vendors.has(id))
       vendors.set(
@@ -256,8 +271,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     const vendor = id ? await vendors.get(id)! : null;
     const ownDrafts = new Set(group.map((w) => w.item.ownDraftId));
     const entries = (vendor?.entries ?? []).filter((e) => !ownDrafts.has(e.id));
-    const sources = new Map<string, Source[]>();
-    const added = new Set<string>();
+
     const approved = (item: DutyItem, answer?: DutyAnswer) =>
       item.kind === 'offer'
         ? entries.find((e) => 'offer:' + e.id === item.ref)
@@ -273,7 +287,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     if (expired()) return;
     const items = await Promise.all(
       group.map(async ({ item, candidates }) => {
-        sources.set(item.ref, []);
+        if (!sources.has(item.ref)) sources.set(item.ref, []);
         await add(item, item.sourceUrl);
         const pages = await Promise.all(
           sources.get(item.ref)!.map((p) => evidence(p, vendor, approved(item))),
@@ -295,7 +309,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       const anchors = [...(item.snippets ?? []), ...item.quotes];
       return item.kind === 'offer' && !anchors.some((q) => official.some((p) => pageContains(p.text, q)));
     }
-    let batch: Batch = {
+    const batch: Batch = {
+      problems: issues,
       items,
       vendor,
       today,
@@ -305,12 +320,39 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     batch.reserveRetry = reserve;
     async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false): Promise<string[]> {
       const pages = sources.get(item.ref)!;
+      if (item.kind === 'lead' && answer.verdict === 'reject' && answer.rejectCategory === 'wrong_platform')
+        return ['vendor_guess_wrong'];
       if (answer.verdict === 'park' && item.kind === 'offer' && !answer.officialUrl)
         answer = { ...answer, officialUrl: item.sourceUrl };
       const notShown = !pages.some((p) => pageKey(p.url) === pageKey(answer.officialUrl));
       await add(item, answer.officialUrl);
       if (expired()) return [];
-      const views = await Promise.all(pages.map((p) => evidence(p, vendor, approved(item, answer))));
+      let admission = false;
+      if (item.kind === 'lead' && answer.officialUrl) {
+        const selected =
+          leadVendor(item, answer.officialUrl, id, platforms) ??
+          (vendor && dutyOfficialTier(answer.officialUrl, vendor) ? id : null);
+        if (selected && selected !== id) return ['vendor_is:' + selected];
+        admission = !selected && answer.verdict === 'new';
+      }
+      const views = await Promise.all(
+        pages.map(async (p) => {
+          if (admission && pageKey(p.url) === pageKey(answer.officialUrl)) {
+            const proof = await verifyFetchProvenance(
+              p.sourceFetch,
+              p.url,
+              p.sourceFetch.finalUrl,
+              p.sourceText,
+            );
+            return {
+              url: p.url,
+              text: p.sourceText,
+              official: proof.direct && admissionPage(p.url, p.sourceFetch.finalUrl),
+            };
+          }
+          return evidence(p, vendor, approved(item, answer));
+        }),
+      );
       const official = views.find((p) => p.official && pageKey(p.url) === pageKey(answer.officialUrl));
       if (
         canRetry &&
@@ -330,7 +372,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       const problems = checkAnswer({
         item,
         answer,
-        entries,
+        entries: admission ? [] : entries,
         pages: views,
         today:
           answer.verdict === 'ended'
@@ -338,8 +380,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
                 timeZone: entries.find((e) => e.id === answer.entryId)?.terms.sourceTz || 'UTC',
               })
             : today,
-        site: vendor?.platform.site,
-        vendor,
+        site: admission ? answer.officialUrl : vendor?.platform.site,
+        vendor: admission ? null : vendor,
       });
       if (problems.length) {
         stats.refused++;
@@ -349,6 +391,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       const body = {
         runId,
         item: { ref, revision },
+        ...(item.kind === 'lead' ? { vendorId: id } : {}),
         answer,
         pages: pages.map(({ sourceText, sourceFetch }) => ({ sourceText, sourceFetch })),
       };
@@ -366,38 +409,37 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }
       return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
     }
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (!reserve()) return;
-      const answers = await judge(batch);
-      const problems: Record<string, string[]> = {};
-      for (const { item } of batch.items) {
-        if (expired()) return;
-        const answer = answers.find((a) => a.ref === item.ref) ?? parked(item.ref);
-        const errors = await submit(item, answer, attempt < 2);
-        if (!errors.length) continue;
-        if (attempt === 2) {
-          log(JSON.stringify({ ref: item.ref, refused: errors }));
-          await submit(item, {
-            ...parked(item.ref),
-            reason: '核对未通过：' + errors.map(problemText).join('；'),
-          });
-        } else problems[item.ref] = errors;
+    if (!reserve()) return;
+    const answers = await judge(batch);
+    // Corrections can split a mixed batch. Carry the fetched pages forward but rebuild each vendor's shortlist.
+    const retries = new Map<string | null, { rows: Work[]; problems: Record<string, string[]> }>();
+    for (const row of group) {
+      if (expired()) return;
+      const { item } = row,
+        ref = item.ref;
+      const answer = answers.find((a) => a.ref === ref) ?? parked(ref);
+      const errors = await submit(item, answer, attempt < 2);
+      if (!errors.length) continue;
+      const wrong = errors[0] === 'vendor_guess_wrong',
+        switchTo = errors[0].startsWith('vendor_is:') ? errors[0].slice(10) : null;
+      if (attempt === 2 || (wrong && cleared.has(ref)) || (switchTo && switched.has(ref))) {
+        log(JSON.stringify({ ref, refused: errors }));
+        await submit(item, { ...parked(ref), reason: '核对未通过：' + errors.map(problemText).join('；') });
+        continue;
       }
-      if (!Object.keys(problems).length) return;
-      const retryItems = items.filter((i) => problems[i.item.ref]);
-      for (const i of retryItems) {
-        const pages = await Promise.all(
-          sources.get(i.item.ref)!.map((p) => evidence(p, vendor, approved(i.item))),
-        );
-        i.pages = pages.map((p) => ({ ...p, text: pageForModel(p.text, i.item.snippets ?? i.item.quotes) }));
-      }
-      batch = {
-        ...batch,
-        items: retryItems,
-        problems,
-        search: retryItems.some(needsSearch),
-      };
+      if (wrong) cleared.add(ref);
+      if (switchTo) switched.add(ref);
+      const next = wrong ? null : (switchTo ?? id);
+      if (!retries.has(next)) retries.set(next, { rows: [], problems: {} });
+      const retry = retries.get(next)!;
+      retry.rows.push(
+        wrong || switchTo
+          ? { ...row, item: { ...item, platformId: next }, vendorId: next, candidates: undefined }
+          : row,
+      );
+      retry.problems[ref] = errors;
     }
+    for (const retry of retries.values()) await review(retry.rows, attempt + 1, retry.problems, sources);
   }
   await api('/runs', { runId });
   try {
@@ -407,9 +449,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     await watch();
     const cards = await workQueue(api, 'card'),
       leads = await workQueue(api, 'lead');
-    const platforms = leads.some((i) => !i.platformId)
-      ? (await api<{ platforms: Candidate[] }>('/vendors')).platforms
-      : [];
+    platforms = leads.length ? (await api<{ platforms: DutyPlatform[] }>('/vendors')).platforms : [];
     stats.seen = cards.length + leads.length;
     for (const item of cards) enqueue(item, 1);
     for (const item of leads)
@@ -418,7 +458,9 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         3,
         item.platformId
           ? undefined
-          : platforms.filter((p) => platformMentioned(item.title + ' ' + item.text, p)),
+          : platforms
+              .filter((p) => platformMentioned(item.title + ' ' + item.text, p))
+              .map(({ id, name, aliases }) => ({ id, name, aliases })),
       );
     stats.left += work.length;
     const queue = batches(work);

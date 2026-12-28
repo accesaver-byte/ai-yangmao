@@ -287,6 +287,24 @@ export async function dutyDigest(db: D1Database, now: Date) {
         };
       });
   const current = rows.results.filter((x) => x.run_id === r.id && ny(new Date(r.started_at)) === today);
+  // Deduplicate by the normalized evidence address over all runs, including those before this week's window.
+  const newVendors: { title: string; url: string }[] = [];
+  if (current.some((x) => x.state === 'parked' && x.verdict === 'new' && x.ref.startsWith('lead:'))) {
+    const first = await db
+      .prepare(
+        `select id from duty_decisions where run_id=? and rowid in (
+      select min(rowid) from duty_decisions where verdict='new' and json_extract(detail_json,'$.newVendorKey') is not null
+      group by json_extract(detail_json,'$.newVendorKey'))`,
+      )
+      .bind(r.id)
+      .all<{ id: string }>();
+    const ids = new Set(first.results.map((x) => x.id));
+    for (const row of current) {
+      if (!ids.has(row.id) || row.state !== 'parked') continue;
+      const { answer }: Detail = JSON.parse(row.detail_json);
+      if (answer.officialUrl && answer.fields?.title) newVendors.push({ title: answer.fields.title, url: answer.officialUrl });
+    }
+  }
   const weekStart = new Date(Date.parse(today) - 7 * 86400000).toISOString().slice(0, 10);
   const inWeek = (s: string | null) => !!s && ny(new Date(s)) >= weekStart && ny(new Date(s)) < today;
   const week =
@@ -307,6 +325,7 @@ export async function dutyDigest(db: D1Database, now: Date) {
     waiting: list('waiting', true),
     updating: list('waiting'),
     asked: list('asked'),
+    newVendors,
     same: current.filter((x) => x.state === 'done' && x.verdict === 'same' && !x.ref.startsWith('offer:')).length,
     rejected: current.filter((x) => x.state === 'done' && x.verdict === 'reject').length,
     parked: current.filter((x) => x.state === 'parked').length,

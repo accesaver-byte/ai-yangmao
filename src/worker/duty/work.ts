@@ -37,10 +37,30 @@ function terms(o: Display): DutyTerms {
 }
 const quotes = (o: Display) => Object.values(o.evidence?.excerpts ?? {}).filter(Boolean);
 export async function vendors(db: D1Database) {
-  return drizzle(db)
-    .select({ id: platforms.id, name: platforms.name, aliases: platforms.aliases })
+  const d = drizzle(db);
+  const directory = await d
+    .select({
+      id: platforms.id,
+      name: platforms.name,
+      aliases: platforms.aliases,
+      site: platforms.site,
+      xHandles: platforms.xHandles,
+      staffHandles: platforms.staffHandles,
+      wechat: platforms.wechat,
+    })
     .from(platforms)
     .where(eq(platforms.status, 'approved'));
+  const addresses = await d
+    .select({ id: sources.platformId, url: sources.url, tier: sources.tier })
+    .from(sources)
+    .where(sql`tier in ('site','docs','official','staff')`);
+  const byVendor = new Map<string, { url: string; tier: string }[]>();
+  for (const { id, url, tier } of addresses)
+    if (id) {
+      if (!byVendor.has(id)) byVendor.set(id, []);
+      byVendor.get(id)!.push({ url, tier });
+    }
+  return directory.map((p) => ({ ...p, sources: byVendor.get(p.id) ?? [] }));
 }
 export async function vendor(db: D1Database, id: string) {
   const d = drizzle(db);

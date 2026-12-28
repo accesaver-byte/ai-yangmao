@@ -49,6 +49,8 @@
 |---|---|
 | value_not_quoted:X、date_not_quoted:X | 官方页面没有 X。从公开字段里删掉它，截止日就填 null |
 | public_text:X | X 是官方页面没提到的网址、联系方式或兑换码。删掉 |
+| vendor_guess_wrong | 线索的厂商是按标题猜的，猜错了。忽略它，找出实际发放方，officialUrl 填实际发放方的官方页面，再判断该不该收 |
+| vendor_is:X | 按你给的官方页面，发放方是已登记的 X。现在 vendor 和 entries 已换成 X 的，先找老条目，再重新判断 |
 | page_added:X | 程序已经读到 X，正文在 pages 里。按它重新判断 |
 | official_page_unreadable:X | X 是登记过的官方页面，但程序读不到正文。换这家厂商另一个能读到的官方页面，例如帮助中心、文档、博客。确实没有才选 `park` |
 | official_page_missing:X | X 不在这家厂商登记的官方地址里（见 vendor 的 site、sources、官方账号）。换成登记过的官方页面，确实没有才选 `park` |
@@ -115,7 +117,7 @@
 | account_pool | 号池、共享账号、共享密钥 |
 | personal_giveaway | 个人送码、拼车、抽奖 |
 | expired | 从未上架就已结束；或截止日早于本月 1 日；或官方文章发布超过一年，写的是限时、新人或试用福利，又没有截止日 |
-| wrong_platform | 发放方根本不是这家厂商 |
+| wrong_platform | 发放方根本不是这家厂商。只用于 `card:`，不用于 `lead:` |
 | other | 比赛和评选的奖品；产品本来就有的免费版，只写“有限”“慷慨”，没有数量 |
 
 拿不到官方依据时选 `park`，不要用拒绝代替。官方账号的上线帖没写额度，先看所链接的官方页面是否写明免费模型或功能。
