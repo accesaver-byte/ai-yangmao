@@ -66,13 +66,13 @@ async function fetchTextWithUrl(url: string, opts: { accept?: string; timeoutMs?
   return { text: await res.text(), finalUrl: res.url || url };
 }
 
+import { decodeHTML } from 'entities';
 export function htmlToText(html: string): string {
-  return html
+  return decodeHTML(html
     .replace(/<(script|style|noscript|svg|nav|footer)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<\/(p|div|li|tr|h[1-6]|section|article|br)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, ' ')).replace(/\u00a0/g, ' ')
     .replace(/[ \t\r\f\v]+/g, ' ')
     .replace(/\n\s*\n+/g, '\n')
     .trim();

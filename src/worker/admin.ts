@@ -155,9 +155,20 @@ admin.post('/fast-track/:id/reconcile', async c => {
 admin.post('/fast-track/:id/retry', async c => {
   try { return c.json(await retryFastTrack(c.env, c.req.param('id'))); } catch (error) { return fastTrackError(c, error); }
 });
+import { peerConfig } from '../shared/scout';
 admin.post('/sources', async c => {
+  const input = await c.req.json().catch(() => null);
+  if (input?.kind === 'peer') {
+    if (c.get('role') !== 'admin') return c.json({ error: '仅管理员可登记外部清单' }, 403);
+    const parsed = z.object({ url: z.url({ protocol: /^https$/ }), config: peerConfig }).safeParse(input);
+    if (!parsed.success) return c.json({ error: '外部清单配置不正确' }, 400);
+    const id = crypto.randomUUID();
+    const result = await c.env.DB.prepare("insert into sources(id,kind,url,tier,config) select ?,'peer',?,'lead',? where not exists(select 1 from sources where url=?)")
+      .bind(id, parsed.data.url, JSON.stringify(parsed.data.config), parsed.data.url).run();
+    return result.meta.changes ? c.json({ id }, 201) : c.json({ error:'信源已存在' },409);
+  }
   const body = z.object({ platformId: z.string().min(1), url: z.url().refine(u => /^https:\/\//.test(u), '只收 https 链接'),
-    kind: z.enum(['web_list', 'rss', 'json']), tier: z.enum(['site', 'docs', 'official', 'staff']) }).safeParse(await c.req.json().catch(() => null));
+    kind: z.enum(['web_list', 'rss', 'json']), tier: z.enum(['site', 'docs', 'official', 'staff']) }).safeParse(input);
   if (!body.success) return c.json({ error: '信源资料不正确', issues: body.error.issues }, 400);
   const d = db(c.env);
   const [platform] = await d.select({ id: s.platforms.id }).from(s.platforms).where(eq(s.platforms.id, body.data.platformId));
@@ -604,6 +615,11 @@ admin.post('/leads/:id/:action{dismiss|reviewing|retry}', async c => {
   if(!['new','reviewing'].includes(l.status)||body.expectedVersion!==leadReviewVersion(l))return c.json({error:'线索版本已变化或缺少版本，请刷新后处理'},409);
   if(l.resolution?.identityTaskIds?.length)return c.json({error:'请使用身份任务或拒绝决定的显式重开接口'},409);
   const resolution:LeadResolution={status:action==='dismiss'?'closed':'retry',jobId:crypto.randomUUID(),attempts:0,inconclusive:0,checkedAt:new Date().toISOString(),nextAttemptAt:action==='dismiss'?null:new Date().toISOString(),reason:String(body.reason??(action==='dismiss'?'管理员忽略线索':ADMIN_RETRY_REASON)).slice(0,1000),queries:[],candidates:[]};
+  if (action !== 'dismiss' && (l.origin === 'peer' || l.origin === 'promo')) {
+    resolution.status = 'manual';
+    resolution.nextAttemptAt = null;
+    resolution.reason = '交回值班编辑核对';
+  }
   if(action==='dismiss'){
     const ownerLabel=ownerRejectInput(body as {reasonCategory?:unknown;reasonCode?:unknown});
     if(!ownerLabel)return c.json({error:'请选择拒绝类别'},400);

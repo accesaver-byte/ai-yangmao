@@ -26,7 +26,7 @@ export function formatNotice(kind:Kind,r:any){
   }
   if(duty.newVendors?.length){
    lines.push(`🏭 新厂商 ${duty.newVendors.length} 条，想收就把链接粘到「快速上架」`);
-   for(const item of duty.newVendors.slice(0,8))lines.push(`• ${clean(item.title)}  ${item.url}`);
+   for(const item of duty.newVendors.slice(0,8))lines.push(`• ${clean(item.title)}  ${item.reason?clean(item.reason)+'  ':''}${item.url}`);
   }
   if(duty.ran||duty.same||duty.rejected||duty.parked)lines.push(`已并入老条目 ${duty.same} · 不收 ${duty.rejected} · 搁置 ${duty.parked}`);
   if(duty.left)lines.push(`留到明天 ${duty.left} 条`);

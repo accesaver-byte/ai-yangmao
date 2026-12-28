@@ -31,7 +31,7 @@ export type RuleSuggestion = { pattern: string; category: ReasonCategory; scopeK
 /** Positive titles: anything that turned out to be a real perk. A rule matching one of them is refused. */
 async function positiveTitles(db: D1Database): Promise<string[]> {
   const offers = await db.prepare("SELECT title FROM offers WHERE review_state='approved' ORDER BY rowid DESC LIMIT 4000").all<{ title: string }>();
-  const leads = await db.prepare("SELECT title FROM leads WHERE status='linked' AND title IS NOT NULL ORDER BY id DESC LIMIT 4000").all<{ title: string }>();
+  const leads = await db.prepare("SELECT title FROM leads WHERE origin not in ('peer','promo') AND status='linked' AND title IS NOT NULL ORDER BY id DESC LIMIT 4000").all<{ title: string }>();
   return [...offers.results, ...leads.results].map(r => r.title);
 }
 
@@ -136,7 +136,7 @@ export async function closeLeadByRule(db: D1Database, lead: LeadRow, rule: Scree
 
 /** Sweep the open backlog with an approved rule; bounded per request (identity mode caps queries), call again while `more`. */
 export async function applyRuleToOpenLeads(db: D1Database, rule: ScreeningRule, limit = 30): Promise<{ closed: number; more: boolean }> {
-  const open = await db.prepare(`SELECT id, url, status, raw, title, resolution, offer_id, origin FROM leads WHERE status IN ('new','reviewing') AND title IS NOT NULL ORDER BY id DESC LIMIT 2000`).all<LeadRow & { origin: string }>();
+  const open = await db.prepare(`SELECT id, url, status, raw, title, resolution, offer_id, origin FROM leads WHERE origin not in ('peer','promo') AND status IN ('new','reviewing') AND title IS NOT NULL ORDER BY id DESC LIMIT 2000`).all<LeadRow & { origin: string }>();
   const matching = open.results.filter(lead => {
     const resolution = JSON.parse(lead.resolution || '{}') as { identityTaskIds?: string[]; spotCheck?: { verdict?: string } };
     return !resolution.identityTaskIds?.length && resolution.spotCheck?.verdict !== 'wrong' && matchTitleRule({ title: lead.title ?? '', origin: lead.origin, platformId: null, sourceId: null }, [rule]);

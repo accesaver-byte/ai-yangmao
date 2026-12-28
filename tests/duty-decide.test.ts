@@ -72,11 +72,15 @@ it.each(['park', 'reject', 'same', 'new'])('lead %s', async (verdict) => {
   });
   if (input.answer.fields)
     for (const k of ['id', 'platformId', 'evidence', 'usdEstimate', 'usdMax']) delete input.answer.fields[k];
-  expect(await submit(f, input)).toMatchObject({ state: ['new', 'park'].includes(verdict) ? 'parked' : 'done' });
+  expect(await submit(f, input)).toMatchObject({ state: verdict==='new'?'waiting':verdict==='park'?'parked':'done' });
   expect(row('select status from leads where id=1')).toEqual({
-    status: verdict === 'same' ? 'linked' : verdict === 'reject' ? 'rejected' : 'reviewing',
+    status: verdict === 'same' || verdict==='new' ? 'linked' : verdict === 'reject' ? 'rejected' : 'reviewing',
   });
-  if (verdict === 'new') expect(row("select url from leads where origin='telegram'")).toEqual({ url });
+  if (verdict === 'new') {
+    expect(await submit(f,input)).toMatchObject({state:'waiting'});
+    expect(row('select count(*) n from offers')).toEqual({n:1});
+    expect(row('select count(*) n from leads')).toEqual({n:1});
+  }
 });
 it.each(['reject', 'same'])('card %s', async (verdict) => {
   const old = await f.seed('old', 'live');
@@ -589,8 +593,8 @@ it('the server selects the official issuer over a misleading lead title', async 
     { verdict: 'new', fields: { title: 'OpenCode 免费', type: 'free', valueText: '免费使用 API' } },
     'https://opencode.ai/docs/console/models/',
   );
-  expect(await submit(f, { ...r, vendorId: 'vendor' })).toEqual({ state: 'parked', problems: [] });
-  expect(row("select json_extract(raw,'$.platformId') pid from leads where origin='telegram'")).toEqual({ pid: 'opencode' });
+  expect(await submit(f, { ...r, vendorId: 'vendor' })).toEqual({ state: 'waiting', problems: [] });
+  expect(row("select platform_id pid from offers")).toEqual({ pid: 'opencode' });
 });
 
 it.each([

@@ -164,7 +164,7 @@ app.get('/api/meta', async c => c.json(await readCollectionStatus(c.env.DB)));
 /** 覆盖范围页：监控了哪些渠道、健康状况。不含任何密钥或内部地址以外的信息。 */
 app.get('/api/coverage', async c => {
   const d = db(c.env);
-  const srcs = await d.select({ kind: s.sources.kind, enabled: s.sources.enabled, failStreak: s.sources.failStreak, lastOkAt: s.sources.lastOkAt, createdAt: s.sources.createdAt, platformId: s.sources.platformId, url: s.sources.url, config: s.sources.config }).from(s.sources);
+  const srcs = await d.select({ kind: s.sources.kind, enabled: s.sources.enabled, failStreak: s.sources.failStreak, lastOkAt: s.sources.lastOkAt, createdAt: s.sources.createdAt, platformId: s.sources.platformId, url: s.sources.url, config: s.sources.config }).from(s.sources).where(sql`kind <> 'peer'`);
   const [{ n: platforms }] = await d.select({ n: sql<number>`count(*)` }).from(s.platforms).where(eq(s.platforms.status, 'approved'));
   const collection = await readCollectionStatus(c.env.DB);
   const byKind: Record<string, { total: number; enabled: number; failing: number }> = {};
@@ -357,10 +357,13 @@ ingest.post('/offers', async c => {
   if (!body.success) return c.json({ error: '数据格式不正确', issues: body.error.issues }, 400);
   if(c.env.IDENTITY_MODE==='enforce'&&body.data.length>1)return c.json({error:'enforce intake accepts one item per request to stay within the D1 query budget'},400);
   const d = db(c.env);
+  const leadIds = body.data.flatMap(o => o.leadId ? [o.leadId] : []);
+  if (leadIds.length && await c.env.DB.prepare("select 1 from leads where id in (select value from json_each(?)) and origin in ('peer','promo')")
+    .bind(JSON.stringify(leadIds)).first()) return c.json({error:'仅供值班编辑处理'},409);
   const pids = [...new Set(body.data.map(o => o.platformId))];
   const plats = pids.length ? await d.select().from(s.platforms).where(inArray(s.platforms.id, pids)) : [];
   const sids = [...new Set(body.data.map(o => o.sourceId).filter((x): x is string => !!x))];
-  const srcs = sids.length ? await d.select().from(s.sources).where(inArray(s.sources.id, sids)) : [];
+  const srcs = sids.length ? await d.select().from(s.sources).where(and(inArray(s.sources.id, sids),sql`kind <> 'peer'`)) : [];
   const results: Record<string,unknown>[] = [];
   const legacyProducts=pids.filter(id=>!identitySelected(c.env,id));
   const mergedProducts=new Set(legacyProducts.length?(await c.env.DB.prepare('SELECT value platformId FROM json_each(?) product WHERE EXISTS(SELECT 1 FROM benefit_entities e WHERE e.platform_id=product.value AND e.routing_generation>0)').bind(JSON.stringify(legacyProducts)).all<{platformId:string}>()).results.map(r=>r.platformId):[]);
@@ -602,7 +605,7 @@ ingest.post('/offers', async c => {
 /** 管线取待抓的信源，附带上次的内容哈希，用于判断有没有变化。 */
 ingest.get('/sources', async c => {
   const d = db(c.env);
-  const rows = await d.select().from(s.sources).where(eq(s.sources.enabled, true));
+  const rows = await d.select().from(s.sources).where(and(eq(s.sources.enabled, true),sql`kind <> 'peer'`));
   const last = await c.env.DB.prepare(
     'SELECT source_id, hash, text FROM snapshots WHERE id IN (SELECT MAX(id) FROM snapshots GROUP BY source_id)',
   ).all<{ source_id: string; hash: string; text: string | null }>();
@@ -636,16 +639,16 @@ ingest.post('/snapshots', async c => {
   }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: '数据格式不正确', issues: body.error.issues }, 400);
   const b = body.data, d = db(c.env), nowIso = new Date().toISOString();
-  const [src] = await d.select().from(s.sources).where(eq(s.sources.id, b.sourceId));
+  const [src] = await d.select().from(s.sources).where(and(eq(s.sources.id, b.sourceId),sql`kind <> 'peer'`));
   if (!src) return c.json({ error: '没有这个信源' }, 404);
   if (!b.ok) {
-    await d.update(s.sources).set({ failStreak: src.failStreak + 1, lastError: b.error ?? '抓取失败' }).where(eq(s.sources.id, b.sourceId));
+    await d.update(s.sources).set({ failStreak: src.failStreak + 1, lastError: b.error ?? '抓取失败' }).where(and(eq(s.sources.id, b.sourceId),sql`kind <> 'peer'`));
     return c.json({ failStreak: src.failStreak + 1 });
   }
   // deferCount：内容有变化但这一轮没能抽取（免费模型都不可用）的连续次数，用来决定是否动用付费兜底
   const cfg = { ...(src.config ?? {}) } as Record<string, unknown>;
   cfg.deferCount = b.deferred ? Number(cfg.deferCount ?? 0) + 1 : b.hash ? 0 : Number(cfg.deferCount ?? 0);
-  await d.update(s.sources).set({ failStreak: 0, lastError: null, lastOkAt: nowIso, config: cfg }).where(eq(s.sources.id, b.sourceId));
+  await d.update(s.sources).set({ failStreak: 0, lastError: null, lastOkAt: nowIso, config: cfg }).where(and(eq(s.sources.id, b.sourceId),sql`kind <> 'peer'`));
   if (!b.hash) return c.json({ changed: false, deferCount: cfg.deferCount });
   const [prev] = await d.select({ hash: s.snapshots.hash }).from(s.snapshots).where(eq(s.snapshots.sourceId, b.sourceId)).orderBy(desc(s.snapshots.id)).limit(1);
   if (prev?.hash === b.hash) return c.json({ changed: false });
@@ -657,13 +660,13 @@ ingest.post('/snapshots', async c => {
 ingest.get('/leads', async c => {
   const requested = Number(c.req.query('limit') ?? 50);
   const limit = Number.isFinite(requested) ? Math.max(1, Math.min(100, Math.floor(requested))) : 50;
-  const rows = await db(c.env).select().from(s.leads).where(eq(s.leads.status, 'new'));
+  const rows = await db(c.env).select().from(s.leads).where(and(eq(s.leads.status, 'new'),sql`origin not in ('peer','promo')`));
   return c.json({ leads: selectLeads(rows, limit), backlog: rows.length });
 });
 ingest.post('/leads/:id/status', async c => {
   const b = z.object({ status: z.enum(['linked', 'rejected', 'reviewing']), offerId: z.string().optional(), note: z.string().max(500).optional() }).safeParse(await c.req.json().catch(() => null));
   if (!b.success) return c.json({ error: '数据格式不正确' }, 400);
-  const [lead] = await db(c.env).select().from(s.leads).where(eq(s.leads.id, Number(c.req.param('id'))));
+  const [lead] = await db(c.env).select().from(s.leads).where(and(eq(s.leads.id, Number(c.req.param('id'))),sql`origin not in ('peer','promo')`));
   if (!lead) return c.json({ error: '没有这条线索' }, 404);
   const identity=await aggregateIdentityLead(c.env.DB,lead.id,b.data.status==='reviewing');
   if(identity)return c.json({ok:true,identityHandled:true,...identity});

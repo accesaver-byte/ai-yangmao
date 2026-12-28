@@ -1,9 +1,13 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { fetchPage } from '../pipeline/lib';
 import { dutyApi, DutyHttpError } from './duty/api';
 import { codexJudge, selftest, JudgeBreach, JudgeUnavailable } from './duty/judge';
 import { pageReader } from './duty/pages';
+import { scout } from './duty/scout';
 import { runDuty, workQueue } from './duty/run';
 
 function client() {
@@ -14,6 +18,15 @@ function client() {
   const token = value('DUTY_TOKEN');
   if (!token || token.length < 32) throw new Error('token');
   return dutyApi(process.env.API_BASE ?? value('API_BASE') ?? 'https://ai-yangmao.com', token);
+}
+// A synchronous parser or a misconfigured list regex must not hold the review lock.
+async function runScout() {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ['--import', 'tsx', fileURLToPath(import.meta.url), 'scout'],
+    { timeout: 180000, killSignal: 'SIGKILL' },
+  );
+  console.log(stdout.trim());
 }
 async function main() {
   const [command, ...args] = process.argv.slice(2);
@@ -29,12 +42,17 @@ async function main() {
     console.log(JSON.stringify(counts));
     return;
   }
+  if (command === 'scout') {
+    const { values } = parseArgs({ args, options: { dry: { type: 'boolean' } } });
+    await scout(client(), !!values.dry, console.log);
+    return;
+  }
   if (command !== 'run') throw new Error('args');
   const { values } = parseArgs({
     args,
     options: {
       'if-missed': { type: 'boolean' },
-      'max-calls': { type: 'string', default: '60' },
+      'max-calls': { type: 'string', default: '90' },
       minutes: { type: 'string', default: '75' },
       backfill: { type: 'string', default: '40' },
     },
@@ -52,7 +70,10 @@ async function main() {
     if (remaining <= 0) throw new Error('time_limit');
     return fetchPage(url, { ...options, timeoutMs: Math.min(30000, remaining), tries: 1 });
   });
-  const result = await runDuty({ api: client(), read, judge: codexJudge(), now: Date.now, log: console.log }, { ...opts, ifMissed: values['if-missed'] });
+  const result = await runDuty(
+    { api: client(), scout: runScout, read, judge: codexJudge(), now: Date.now, log: console.log },
+    { ...opts, ifMissed: values['if-missed'] },
+  );
   if (!result.ok) process.exitCode = 1;
 }
 main().catch((error) => {

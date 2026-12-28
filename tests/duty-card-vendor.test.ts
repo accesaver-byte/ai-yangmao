@@ -99,7 +99,7 @@ it('Verizon clears Google, rereads the page and surfaces a new issuer', async ()
   expect(d.newVendorKey).toBe(verizon);
   expect(d.problems).toEqual(['new_vendor']);
   expect(d.answer.fields.valueText).toContain('6 个月');
-  expect((await dutyDigest(f.db, new Date()))?.newVendors).toEqual([{ title: sent[0].answer.fields.title, url: verizon }]);
+  expect((await dutyDigest(f.db, new Date()))?.newVendors).toEqual([{ title: sent[0].answer.fields.title, reason:sent[0].answer.reason, url: verizon }]);
   expect(row('select count(*) n from review_decisions').n).toBe(0);
 });
 it('Kimi for Science resolves a blank card and transfers once', async () => {

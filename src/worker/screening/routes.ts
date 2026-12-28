@@ -44,6 +44,8 @@ const verdictBody = z.object({
 screeningIngestRoutes.post('/verdicts', async c => {
   const body = verdictBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: 'invalid verdict' }, 400);
+  if (body.data.subject.kind === 'lead' && await c.env.DB.prepare("SELECT 1 FROM leads WHERE id=? AND origin in ('peer','promo')").bind(Number(body.data.subject.leadId ?? body.data.itemId.slice(5))).first())
+    return c.json({ error: 'duty only' }, 409);
   const verdict = body.data.verdict;
   const model = body.data.routed ? 'routed:' + body.data.model : body.data.model;
   const retryOf = body.data.retryOf;
@@ -96,7 +98,7 @@ function anchorsConflict(a: string, b: string): boolean { const x = amounts(a), 
 const RECURRING = /每月|每日|每周|monthly|daily|weekly|重置|reset/i;
 async function applyGate0(db: D1Database, leadId: number, verdict: { verdict: string; matchId: string | null; reasonCategory: string | null; explanation: string }): Promise<'closed' | 'linked' | null> {
   if (!Number.isInteger(leadId) || !verdict.matchId) return null;
-  const lead = await db.prepare(`SELECT id, title, resolution FROM leads WHERE id=? AND status IN ('new','reviewing')`).bind(leadId).first<{ id: number; title: string | null; resolution: string | null }>();
+  const lead = await db.prepare(`SELECT id, title, resolution FROM leads WHERE id=? AND origin not in ('peer','promo') AND status IN ('new','reviewing')`).bind(leadId).first<{ id: number; title: string | null; resolution: string | null }>();
   if (!lead || (lead.resolution && (JSON.parse(lead.resolution) as { identityTaskIds?: string[] }).identityTaskIds?.length) || RECURRING.test(lead.title ?? '')) return null;
   const now = new Date().toISOString();
   if (verdict.verdict === 'duplicate_rejected' && verdict.matchId.startsWith('lead:')) {
@@ -144,7 +146,7 @@ async function fromOfficialAccount(db: D1Database, url: string): Promise<boolean
 }
 export async function applyModelLead(db: D1Database, leadId: number, verdict: { verdict: string; matchId: string | null; confidence: number; explanation: string }, model: string, dryRun = false): Promise<'closed' | 'linked' | null> {
   if (!Number.isInteger(leadId) || verdict.confidence < 0.9) return null;
-  const lead = await db.prepare(`SELECT id, title, url, resolution FROM leads WHERE id=? AND status IN ('new','reviewing')`).bind(leadId).first<{ id: number; title: string | null; url: string; resolution: string | null }>();
+  const lead = await db.prepare(`SELECT id, title, url, resolution FROM leads WHERE id=? AND origin not in ('peer','promo') AND status IN ('new','reviewing')`).bind(leadId).first<{ id: number; title: string | null; url: string; resolution: string | null }>();
   if (!lead || (lead.resolution && (JSON.parse(lead.resolution) as { identityTaskIds?: string[] }).identityTaskIds?.length)) return null;
   const title = lead.title ?? '';
   if (!title || LEAD_RECURRING.test(title) || LEAD_LAUNCH_WORDS.test(title) || await fromOfficialAccount(db, lead.url)) return null;
@@ -183,7 +185,7 @@ screeningIngestRoutes.get('/queue', async c => {
     LEFT JOIN task_candidates tc ON i.subject_kind='task' AND tc.task_id=i.subject_id
     LEFT JOIN intake_candidates c ON c.id=tc.candidate_id
     LEFT JOIN source_observations o ON o.id=c.observation_id
-    WHERE i.state='awaiting_screen' AND (i.latest_decision_id IS NULL OR (${retryableScreening}))`).all<QueueRow>();
+    WHERE coalesce(l.origin,'') not in ('peer','promo') AND i.state='awaiting_screen' AND (i.latest_decision_id IS NULL OR (${retryableScreening}))`).all<QueueRow>();
   const chosen = new Map<string, QueueRow>();
   for (const row of rows.results) {
     const prev = chosen.get(row.id);

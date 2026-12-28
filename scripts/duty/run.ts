@@ -34,6 +34,7 @@ import { DutyHttpError, type dutyApi } from './api';
 type Api = ReturnType<typeof dutyApi>;
 type Dependencies = {
   api: Api;
+  scout?: () => Promise<void>;
   read: (url: string) => Promise<ReadPage>;
   judge: Judge;
   now: () => number;
@@ -277,7 +278,7 @@ function missingFacts(old: DutyEntry['terms'], fields: DutyAnswer['fields'], pag
   }
   return [...new Set(missing)];
 }
-export async function runDuty({ api, read, judge, now, log }: Dependencies, opts: Options): Promise<Result> {
+export async function runDuty({ api, scout, read, judge, now, log }: Dependencies, opts: Options): Promise<Result> {
   const stats: DutyStats = {
     seen: 0,
     checked: 0,
@@ -719,7 +720,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         for (let round = 1; ; round++) {
           response = await api<Decision>('/decisions', body);
           if (!response.more) break;
-          if (round === 3) throw new IncompleteDecision();
+          if (round === (item.kind === 'lead' ? 5 : 3)) throw new IncompleteDecision();
           if (expired()) return [];
         }
         if (['waiting', 'asked', 'done'].includes(response.state)) {
@@ -816,6 +817,11 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     throw error;
   }
   try {
+    try {
+      await scout?.();
+    } catch {
+      log('scout_failed');
+    }
     while (!expired() && (await api<{ more: boolean }>('/settle', { runId })).more) {
       /* settle two at a time */
     }

@@ -111,7 +111,7 @@ export async function vendor(db: D1Database, id: string) {
         .prepare('select profile_json from platform_profiles where platform_id=?')
         .bind(id)
         .first<string>('profile_json')) ?? '',
-    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(eq(sources.platformId, id)),
+    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(and(eq(sources.platformId, id), sql`kind <> 'peer'`)),
   };
 }
 export type Work = {
@@ -231,10 +231,10 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
           revision: leadReviewVersion(l),
           platformId: null,
           title: l.title ?? '',
-          text: l.raw ?? '',
-          sourceUrl: l.url,
+          text: [l.raw, l.resolution?.reason === '可能有更新' ? '可能有更新' : ''].filter(Boolean).join(' '),
+          sourceUrl: l.origin === 'peer' || l.origin === 'promo' ? JSON.parse(l.raw!).url : l.url,
           terms: null,
-          deadline: null,
+          deadline: l.origin === 'peer' || l.origin === 'promo' ? JSON.parse(l.raw!).end : null,
           quotes: [],
           snippets: null,
         },
@@ -305,7 +305,7 @@ export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string)
         -- is for settlement to check, never permission for a same-day run to edit again.
         select 'card:'||d.task_id,d.revision,d.state,d.created_at,1
           from duty_decisions d join review_tasks t on t.id=d.task_id
-         where d.state in ('waiting','asked') and t.state in ('open','manual','checking')
+         where (d.state in ('waiting','asked') or (d.state='undone' and d.verdict='new')) and t.state in ('open','manual','checking')
         union all
         -- Resolving an identity card can create a different initial task. The guard failed on that draft, at its post-edit revision.
         select 'card:'||task_id,cast(max(task_revision) as text),state,max(created_at),count(*) from duty_decisions

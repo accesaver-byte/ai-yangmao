@@ -818,3 +818,12 @@ it('sorts first checks before page batches and gives unchanged 30-day reviews th
     ['offer:a-same', true],
   ]);
 });
+it('keeps reviewing after scout fails before the first work read',async()=>{
+  const f=fixture([item('card','review')]);
+  const scout=vi.fn(async()=>{expect(f.requests).toEqual(['/runs']); throw Error('offline')});
+  const result=await runDuty({api:f.api as any,scout,read:pageReader(async()=>{throw Error('offline')}),judge:f.judge,now:Date.now,log:f.log},opts);
+  expect(scout).toHaveBeenCalledOnce();
+  expect(result.stats.seen).toBe(1);
+  expect(f.judge).toHaveBeenCalled();
+  expect(f.log).toHaveBeenCalledWith('scout_failed');
+});
