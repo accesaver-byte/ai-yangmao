@@ -2,7 +2,7 @@
  * This does not assert new official eligibility or alter identityFacts/evidence.
  * Register the actual product edition here when admitting a new platform.
  */
-const domestic = new Set(`aliyun baichuan baidu coze deepseek doubao-work huawei-xiaoyi huaweicloud jimeng liblibtv lingxi meituan moark modelscope ppio qiniu qwenwork scnet sensenova stepfun tencent tencent-hy tokenrhythm unisound volc xiaomi-mimo zhipu`.split(' '));
+const domestic = new Set(`aliyun baichuan baidu coze deepseek doubao-work huaweicloud jimeng liblibtv lingxi meituan moark modelscope ppio qiniu qwenwork scnet sensenova stepfun tencent tencent-hy tokenrhythm unisound volc xiaomi-mimo zhipu`.split(' '));
 const international = new Set(`adobe-firefly anthropic atlas-cloud aws azure bolt browser-use cerebras cline cloudflare cohere copilot cursor deepinfra devin dl-new dreamina elevenlabs fireworks fpt free-ai freebuff freemilk gamma gcloud genspark github gmi google greenpt groq hf higgsfield hume ideogram ifm-mbzuai inception kilo kiro krea leonardo lg-exaone lovable lovart luma magnific manus meshy meta midjourney mistral moonmath munito n8n niteshift nous novita nvidia oiioii openai opencode opendesign openrouter openscale otter perplexity pika pixverse plugsky poe pollo regolo river-ai runway seaart standard-compute suno tapnow thinking-machines together tripo vercel windsurf worldlabs xai zed`.split(' '));
 const mixed = new Set(['qoder','workbuddy','hailuo','kling','minimax','moonshot','trae','vidu','siliconflow','feishu']);
 export interface NetworkCandidate { platformId?: string; title: string; requirements: string[]; sourceText?: string; evidence?: { url?: string; excerpts?: Record<string,string|undefined> }; }
