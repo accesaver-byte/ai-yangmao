@@ -166,15 +166,28 @@ it('blocks a new OpenAI reset even when the original card had no tags', async ()
   );
   expect((await submit(f, r)).problems).toContain('reset');
 });
-it('leaves parked resets in the owner digest for both leads and cards', async () => {
+it.each([
+  ['官方三期规则仅确认任务赠送额度和邀请重置奖励，缺少官方依据', [], false],
+  ['每日 UTC 00:00 重置，缺少官方依据', [], false],
+  ['需要人工核对', ['other', 'reset'], true],
+  ['reset：本次 OpenAI 用量重置尚未收录', [], true],
+  ['核对未通过：重置由云端处理；请核对', [], true],
+] as const)('checks parked leads, cards and backlog for %s', async (reason, problems, visible) => {
   const card = await candidate('openai', []);
   f.sqlite.exec(`update leads set title='OpenAI reset',resolution='{"status":"manual"}' where id=1`);
   for (const kind of ['lead', 'card']) {
-    const reason = kind === 'lead' ? '核对未通过：重置由云端处理' : 'reset：本次 OpenAI 用量重置尚未收录';
     const input = await request(f, kind, { verdict: 'park', reason });
     expect((await submit(f, input)).state).toBe('parked');
   }
-  const alerts = (await f.call('admin/notify?kind=digest', undefined, admin)).body.reviewAlerts;
-  expect(alerts.some((x: any) => x.key.startsWith('lead:1:'))).toBe(true);
-  expect(alerts.some((x: any) => x.taskId === card.taskId)).toBe(true);
+  f.sqlite
+    .prepare("update duty_decisions set detail_json=json_set(detail_json,'$.problems',json(?))")
+    .run(JSON.stringify(problems));
+  f.sqlite
+    .prepare('update review_tasks set created_at=? where id=?')
+    .run(new Date(Date.now() - 72 * 3600000).toISOString(), card.taskId);
+  const { reviewAlerts: alerts, leadBacklog } = (await f.call('admin/notify?kind=digest', undefined, admin)).body;
+  expect(leadBacklog).toBe(visible ? 1 : 0);
+  expect(alerts.some((x: any) => x.key.startsWith('lead:1:'))).toBe(visible);
+  expect(alerts.some((x: any) => x.taskId === card.taskId)).toBe(visible);
+  expect(alerts.some((x: any) => x.key.startsWith('backlog:identity:'))).toBe(visible);
 });

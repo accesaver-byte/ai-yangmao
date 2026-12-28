@@ -1,7 +1,7 @@
 import {dutyDigest} from './duty/owner';
 import {resetPreview,claimReset} from './reset-notices';
 import {noticeAlarms} from './notice-alarms';
-import {aiHotResetProfileForSource} from '../shared/aihot-reset';
+import {aiHotResetProfileForSource,CLOUD_RESET_REASON} from '../shared/aihot-reset';
 import { parseDiscordChannelLink, registerDiscordPublisher, unmappedDiscordOrigins } from './discord-publishers';
 import { learnWechatAccount } from './wechat-accounts';
 import type {MembershipRequirement} from '../shared/membership';
@@ -844,8 +844,8 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
       AND (state!='parked' OR created_at>? OR (SELECT count(*) FROM duty_decisions x WHERE x.ref=d.ref AND x.revision=d.revision AND x.state='parked')>=3)
       AND NOT (state='parked' AND (ref LIKE 'lead:%' OR ref LIKE 'card:%') AND (
         EXISTS(SELECT 1 FROM json_each(d.detail_json,'$.problems') WHERE value='reset')
-        OR coalesce(json_extract(d.detail_json,'$.answer.reason'),'') LIKE '%重置%'
-        OR coalesce(json_extract(d.detail_json,'$.answer.reason'),'') LIKE 'reset%'))`).bind(new Date(+now-72*3600_000).toISOString()).all<{ref:string;task_id:string|null}>()).results:[];
+        OR instr(coalesce(json_extract(d.detail_json,'$.answer.reason'),''),?)>0
+        OR coalesce(json_extract(d.detail_json,'$.answer.reason'),'') LIKE 'reset%'))`).bind(new Date(+now-72*3600_000).toISOString(),CLOUD_RESET_REASON).all<{ref:string;task_id:string|null}>()).results:[];
     const hidden=new Set(covered.flatMap(x=>x.task_id?[x.ref,'card:'+x.task_id]:[x.ref]));
     const unresolved = (await d.select().from(s.leads).where(inArray(s.leads.status,['new','reviewing']))).filter(l=>!hidden.has('lead:'+l.id));
     leadBacklog = unresolved.length;
