@@ -80,18 +80,24 @@ it('keeps truncation as a failure and records safe provider completion diagnosti
  const log=vi.fn();const {extract}=await import('../pipeline/llm');await expect(extract('Vendor',url,text,log)).rejects.toThrow('截断');expect(fetcher).toHaveBeenCalledTimes(1);expect(log.mock.calls.flat().join(' ')).toContain('finish=MAX_TOKENS，chars=11，tokens=4096');
 });
 
-it('defers paid factor repair on cost exhaustion without another reservation this run',async()=>{
+it('keeps the paid extraction when factor repair runs out of budget and defers subsequent calls',async()=>{
  vi.stubEnv('GEMINI_API_KEY','');
  vi.stubEnv('DEEPSEEK_API_KEY','test');
  let reservations=0;
- vi.stubGlobal('fetch',async(input:string)=>{
+ const settlements:number[]=[];
+ vi.stubGlobal('fetch',async(input:string,init:RequestInit)=>{
   if(input.endsWith('/reserve'))return ++reservations===1?Response.json({id:1}):Response.json({quota:'cost_exhausted'},{status:429});
-  if(input.endsWith('/settle'))return Response.json({ok:true});
+  if(input.endsWith('/settle')){settlements.push(JSON.parse(String(init.body)).costCny);return Response.json({ok:true});}
   return Response.json({choices:[{message:{content:JSON.stringify({offers:[offer(facts('USD 12'))]})}}],usage:{total_tokens:100,prompt_tokens:90,completion_tokens:10}});
  });
  const {extract,modelAvailable,DeferError}=await import('../pipeline/llm');
  const {modelBudget}=await import('../pipeline/budget');
- for(let i=0;i<2;i++)await expect(extract('Vendor',url,text,undefined,{allowPaid:true,budget:modelBudget})).rejects.toBeInstanceOf(DeferError);
- expect(reservations).toBe(2);
+ const run=()=>extract('Vendor',url,text,undefined,{allowPaid:true,budget:modelBudget});
+ const result=await run();
+ expect(result).toMatchObject({provider:'deepseek',tokens:100,offers:[{key:'gift',excerpts:{benefit:text}}]});
+ expect(result.costCny).toBeGreaterThan(0);
+ expect(settlements).toEqual([result.costCny]);
  expect(modelAvailable(true)).toBe(false);
+ await expect(run()).rejects.toBeInstanceOf(DeferError);
+ expect(reservations).toBe(2);
 });

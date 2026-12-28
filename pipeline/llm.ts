@@ -480,7 +480,8 @@ export async function extract(platformName: string, url: string, text: string, l
               else{repairResult.tokens=reservation.tokens;repairResult.costCny=reservation.costCny;log(`  ${p.name} 因子自纠未返回可靠用量，保留预算预留`);}
             }
           }catch(error){
-            if(error instanceof BudgetLedgerError || paidCostRefused(p, error))throw error;
+            if(error instanceof BudgetLedgerError)throw error;
+            if(paidCostRefused(p, error))disablePaidProvider(p, log);
             const status=(error as {httpStatus?:number}).httpStatus;
             if(reservation&&status)await opts.budget!.settle(reservation,p.name,0,0);
             if(reservation&&!status&&!(error instanceof DeferError)){tokens+=reservation.tokens;costCny+=reservation.costCny;}
