@@ -144,3 +144,29 @@ it('does not include the card draft identifier or repeated draft in the model in
   expect(inputs[0]).not.toContain('draft-qn69');
   expect(inputs[0]).not.toContain('ownDraftId');
 });
+it('gives the CLI nullable controlled enums for all fixed display fields', async () => {
+  const { judge, run } = fake();
+  const spawn = run.getMockImplementation()!;
+  let schema: any;
+  run.mockImplementation((cmd, args, options) => {
+    schema = JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
+    return spawn(cmd, args, options);
+  });
+  await judge(batch);
+  const fields = schema.properties.answers.items.properties.fields.anyOf.find(
+    (x: any) => x.type === 'object',
+  ).properties;
+  for (const [name, value] of Object.entries({
+    type: 'apply',
+    modalities: 'text',
+    claimMethod: 'signup',
+    audience: 'unclear',
+    endKind: 'standing',
+    tags: 'daily',
+  })) {
+    const options = fields[name].anyOf;
+    expect(options.some((s: any) => s.type === 'null')).toBe(true);
+    const defined = options.find((s: any) => s.type !== 'null');
+    expect((defined.items ?? defined).enum).toContain(value);
+  }
+});

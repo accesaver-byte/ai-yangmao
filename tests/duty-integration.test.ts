@@ -460,3 +460,53 @@ it('tries search on a second unreadable day, never on the first day', async () =
     f.sqlite.close();
   }
 });
+
+it('reads a newly suggested WorkBuddy page and rejudges once before any submission', async () => {
+  const f = fixture();
+  try {
+    const { api, rounds } = localRoutes(f);
+    f.sqlite.exec("update platforms set site='https://www.workbuddy.cn' where id='vendor'");
+    const r = await f.seed('teacher', 'identity');
+    const address = 'https://www.workbuddy.cn/events/teacher-benefit/',
+      benefit = '教师认证后免费使用 WorkBuddy 智能助手';
+    const read = pageReader(async (url) => ({
+      text: (url === address ? benefit : '新闻报道') + ' Official information.'.repeat(15),
+      originalUrl: url,
+      finalUrl: url,
+      fetchedUrl: url,
+      via: 'direct',
+      sourceVerified: true,
+    }));
+    let calls = 0;
+    const judge: Judge = async (b) => {
+      const { item, pages } = b.items[0];
+      calls++;
+      const a = parked(item.ref);
+      a.officialUrl = address;
+      if (calls === 1) {
+        expect(pages.some((p) => p.url === address)).toBe(false);
+        return [a];
+      }
+      expect(b.problems?.[item.ref]).toEqual(['page_added:' + address]);
+      expect(pages.some((p) => p.official && p.text.includes(benefit))).toBe(true);
+      expect(rounds.size).toBe(0);
+      return [
+        dutyAnswer.parse({
+          ...a,
+          verdict: 'new',
+          snippets: [benefit],
+          fields: { title: '教师认证福利', type: 'gift', valueText: benefit },
+        }),
+      ];
+    };
+    const result = await runDuty(
+      { api, read, judge, now: Date.now, log: () => {} },
+      { minutes: 75, maxCalls: 2, backfill: 5 },
+    );
+    expect(result).toMatchObject({ ok: true, stats: { calls: 2, waiting: 1, parked: 0 } });
+    expect(rounds.get('card:' + r.taskId)).toBeGreaterThan(0);
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});

@@ -490,3 +490,42 @@ it('returns the own pending id alongside an initial card', async () => {
   const own = await f.seed('draft', 'initial');
   expect((await f.call('work?kind=card')).body.items[0].ownDraftId).toBe(own.canonicalOfferId);
 });
+it('reports a registered but unreadable Tripo URL to the program', async () => {
+  const r = await listing(f);
+  f.sqlite.exec("update platforms set site='https://tripo3d.ai' where id='vendor'");
+  r.answer.officialUrl = 'https://studio.tripo3d.ai/benefit';
+  r.pages = [];
+  expect((await submit(f, r)).problems).toContain('official_page_unreadable:' + r.answer.officialUrl);
+});
+it.each([
+  'bbs.vendor.example/a',
+  'forum.vendor.example/a',
+  'forums.vendor.example/a',
+  'community.vendor.example/a',
+  'discuss.vendor.example/a',
+  'cloud.tencent.com/developer/article/1',
+  'cloud.tencent.com/developer/column/1',
+  'cloud.tencent.com/developer/ask/1',
+  'developer.aliyun.com/article/1',
+  'developer.aliyun.com/ask/1',
+  'developer.volcengine.com/articles/1',
+])('blocks user content on %s unless the exact source is registered', async (path) => {
+  const address = 'https://' + path,
+    host = new URL(address).hostname;
+  f.sqlite.prepare('update platforms set site=? where id=?').run('https://' + host.split('.').slice(-2).join('.'), 'vendor');
+  const initial = await listing(f);
+  const r = await request(f, 'card', { verdict: 'new', fields: initial.answer.fields }, address);
+  expect((await submit(f, r)).problems).toContain('official_page_missing:' + host);
+  f.sqlite
+    .prepare("insert into sources(id,platform_id,kind,url,tier,enabled) values('verified','vendor','manual',?,'official',0)")
+    .run(address);
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+});
+it('permits only the exact previously approved community evidence for the watched entry', async () => {
+  const old = await f.seed('approved', 'live'),
+    address = 'https://community.vendor.example/verified';
+  f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?)").run(address);
+  const input = { entryId: old.canonicalOfferId, verdict: 'same' };
+  expect((await submit(f, await request(f, 'offer', input, address + '-other'))).state).toBe('refused');
+  expect((await submit(f, await request(f, 'offer', input, address))).state).toBe('done');
+});

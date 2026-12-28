@@ -7,14 +7,13 @@ import { z } from 'zod';
 import { drizzle } from 'drizzle-orm/d1';
 import { eq } from 'drizzle-orm';
 import { leads, offers } from '../../db/schema';
-import { checkAnswer, dutyAnswer, page, type DutyAnswer, type DutyEntry } from '../../shared/duty';
+import { checkAnswer, dutyAnswer, dutyOfficialTier, page, type DutyAnswer, type DutyEntry } from '../../shared/duty';
 import { sourceFetchSchema } from '../../shared/identity/fetch-evidence';
 import { pageContains } from '../../shared/identity/perk-anchors';
 import { stableJson } from '../../shared/identity/normalize';
 import { platformMentioned } from '../../shared/lead-scope';
 import { leadReviewVersion } from '../../shared/lead-review';
 import { reasonCodeForCategory } from '../../shared/screening/types';
-import { officialTier } from '../../shared/official-review';
 import { offerIn } from '../../shared/ingest';
 import { claimEndAt } from '../../shared/lifecycle';
 import { blocking, checkOffer } from '../../shared/spec';
@@ -294,6 +293,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
   const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId) : null;
   const entries = v?.entries.filter((e) => !(w.offerId === e.id && e.status === 'pending')) ?? [],
     target = entries.find((e) => e.id === a.entryId);
+  const approved = i.kind === 'offer' ? entries.find((e) => e.id === w.offerId) : edit || same ? target : undefined;
   const d: Detail = { answer: a, source: w, target, problems: [] };
   let state: State = 'done',
     due: string | null = null,
@@ -311,8 +311,8 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       for (const { sourceText: text, sourceFetch: p } of input.pages) {
         if (
           page(p.originalUrl) !== page(a.officialUrl ?? i.sourceUrl) ||
-          !officialTier(p.originalUrl, v.platform, v.sources) ||
-          !officialTier(p.finalUrl, v.platform, v.sources)
+          !dutyOfficialTier(p.originalUrl, v, approved) ||
+          !dutyOfficialTier(p.finalUrl, v, approved)
         )
           continue;
         const proof = await verifyFetchProvenance(p, p.originalUrl, p.finalUrl, text);
@@ -328,9 +328,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       if (!proof.valid) return refuse('invalid_hash');
       const tier =
         proof.direct &&
+        !!text.trim() &&
         v &&
-        officialTier(p.originalUrl, v.platform, v.sources) &&
-        officialTier(p.finalUrl, v.platform, v.sources);
+        dutyOfficialTier(p.originalUrl, v, approved) &&
+        dutyOfficialTier(p.finalUrl, v, approved);
       checked.push({ url: p.originalUrl, text, official: !!tier, tier });
     }
     // Keep the plain-language restriction when the draft has no mappable catalog selection.
@@ -356,6 +357,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       entries,
       pages: checked,
       site: v?.platform.site,
+      vendor: v,
       today: new Date(now).toLocaleDateString('sv-SE', { timeZone: target?.terms.sourceTz || 'UTC' }),
     });
     if (problems.length) return refuse(...problems);

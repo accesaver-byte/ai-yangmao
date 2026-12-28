@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
   checkAnswer,
+  dutyOfficialTier,
+  type DutyEntry,
   page as pageKey,
   shortlist,
   type DutyStats,
@@ -8,7 +10,6 @@ import {
   type DutyAnswer,
 } from '../../src/shared/duty';
 import { platformMentioned } from '../../src/shared/lead-scope';
-import { officialTier } from '../../src/shared/official-review';
 import { verifyFetchProvenance } from '../../src/worker/identity/fetch-provenance';
 import {
   JudgeBreach,
@@ -55,6 +56,8 @@ const problemNames: Record<string, string> = {
   incomplete: '缺少必填字段',
   similar_unexplained: '未说明与相似条目的区别',
   official_page_missing: '未找到官方页面',
+  official_page_unreadable: '已登记的官方页面读不到',
+  page_added: '已补读官方页面',
   snippets_missing: '缺少可核实的原文',
   category_missing: '缺少有效的拒绝类别',
   public_text: '公开文案含不允许的链接或联系方式',
@@ -149,12 +152,12 @@ function batches(work: Work[]) {
   }
   return result;
 }
-async function evidence(source: Source, vendor: VendorView | null) {
+async function evidence(source: Source, vendor: VendorView | null, approved?: DutyEntry) {
   const { sourceFetch: proof, sourceText: text, url } = source;
   const official =
     !!vendor &&
-    !!officialTier(url, vendor.platform, vendor.sources) &&
-    !!officialTier(proof.finalUrl, vendor.platform, vendor.sources) &&
+    !!dutyOfficialTier(url, vendor, approved) &&
+    !!dutyOfficialTier(proof.finalUrl, vendor, approved) &&
     (await verifyFetchProvenance(proof, url, proof.finalUrl, text)).direct;
   return { url, text, official };
 }
@@ -254,6 +257,13 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     const ownDrafts = new Set(group.map((w) => w.item.ownDraftId));
     const entries = (vendor?.entries ?? []).filter((e) => !ownDrafts.has(e.id));
     const sources = new Map<string, Source[]>();
+    const added = new Set<string>();
+    const approved = (item: DutyItem, answer?: DutyAnswer) =>
+      item.kind === 'offer'
+        ? entries.find((e) => 'offer:' + e.id === item.ref)
+        : answer && ['same', 'update', 'ended'].includes(answer.verdict)
+          ? entries.find((e) => e.id === answer.entryId)
+          : undefined;
     async function add(item: DutyItem, url: string | null) {
       const pages = sources.get(item.ref)!;
       if (!url || pages.some((p) => p.url === url)) return;
@@ -265,7 +275,9 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       group.map(async ({ item, candidates }) => {
         sources.set(item.ref, []);
         await add(item, item.sourceUrl);
-        const pages = await Promise.all(sources.get(item.ref)!.map((p) => evidence(p, vendor)));
+        const pages = await Promise.all(
+          sources.get(item.ref)!.map((p) => evidence(p, vendor, approved(item))),
+        );
         return {
           item,
           candidates,
@@ -291,14 +303,26 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       remainingMs,
     };
     batch.reserveRetry = reserve;
-    async function submit(item: DutyItem, answer: DutyAnswer): Promise<string[]> {
+    async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false): Promise<string[]> {
       const pages = sources.get(item.ref)!;
       if (answer.verdict === 'park' && item.kind === 'offer' && !answer.officialUrl)
         answer = { ...answer, officialUrl: item.sourceUrl };
+      const notShown = !pages.some((p) => pageKey(p.url) === pageKey(answer.officialUrl));
       await add(item, answer.officialUrl);
       if (expired()) return [];
-      const views = await Promise.all(pages.map((p) => evidence(p, vendor)));
+      const views = await Promise.all(pages.map((p) => evidence(p, vendor, approved(item, answer))));
       const official = views.find((p) => p.official && pageKey(p.url) === pageKey(answer.officialUrl));
+      if (
+        canRetry &&
+        item.kind !== 'offer' &&
+        answer.verdict === 'park' &&
+        official &&
+        notShown &&
+        !added.has(item.ref)
+      ) {
+        added.add(item.ref);
+        return ['page_added:' + official.url];
+      }
       answer = {
         ...answer,
         snippets: answer.snippets.filter((s) => official && pageContains(official.text, s)),
@@ -315,6 +339,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
               })
             : today,
         site: vendor?.platform.site,
+        vendor,
       });
       if (problems.length) {
         stats.refused++;
@@ -348,7 +373,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       for (const { item } of batch.items) {
         if (expired()) return;
         const answer = answers.find((a) => a.ref === item.ref) ?? parked(item.ref);
-        const errors = await submit(item, answer);
+        const errors = await submit(item, answer, attempt < 2);
         if (!errors.length) continue;
         if (attempt === 2) {
           log(JSON.stringify({ ref: item.ref, refused: errors }));
@@ -361,7 +386,9 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       if (!Object.keys(problems).length) return;
       const retryItems = items.filter((i) => problems[i.item.ref]);
       for (const i of retryItems) {
-        const pages = await Promise.all(sources.get(i.item.ref)!.map((p) => evidence(p, vendor)));
+        const pages = await Promise.all(
+          sources.get(i.item.ref)!.map((p) => evidence(p, vendor, approved(i.item))),
+        );
         i.pages = pages.map((p) => ({ ...p, text: pageForModel(p.text, i.item.snippets ?? i.item.quotes) }));
       }
       batch = {

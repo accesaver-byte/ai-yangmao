@@ -1,3 +1,4 @@
+import { officialTier, type OfficialPlatform, type OfficialSource } from './official-review';
 import { z } from 'zod';
 import { REASON_CATEGORIES, type ReasonCategory } from './screening/types';
 import { OFFER_TYPES } from './lifecycle';
@@ -140,8 +141,21 @@ export const dutyAnswer: z.ZodType<DutyAnswer> = z.preprocess((input) => {
   }
   return input;
 }, wireAnswer);
+// The transport parser also accepts legacy field values so the service can explain invalid_fields.
+const judgeAnswer = wireAnswer.extend({
+  fields: fields
+    .extend({
+      type: z.enum(OFFER_TYPES).nullable(),
+      modalities: z.array(z.enum(['text', 'image', 'video', 'audio'])).nullable(),
+      claimMethod: z.enum(['auto', 'signup', 'app', 'form', 'topup', 'member', 'code']).nullable(),
+      audience: z.enum(['new', 'old', 'all', 'unclear']).nullable(),
+      endKind: z.enum(['date', 'unknown', 'standing']).nullable(),
+      tags: z.array(z.enum(['reset', 'referral', 'discount', 'daily'])).nullable(),
+    })
+    .nullable(),
+});
 export function answerJsonSchema(): object {
-  const { $schema, ...schema } = z.toJSONSchema(z.strictObject({ answers: z.array(wireAnswer) }));
+  const { $schema, ...schema } = z.toJSONSchema(z.strictObject({ answers: z.array(judgeAnswer) }));
   return schema;
 }
 export function page(url: string | null) {
@@ -154,6 +168,32 @@ export function page(url: string | null) {
   } catch {
     return null;
   }
+}
+type VendorEvidence = { platform: OfficialPlatform; sources: OfficialSource[] };
+/** A registered corporate domain can also host articles by unrelated community authors. */
+export function dutyOfficialTier(value: string, vendor: VendorEvidence, entry?: DutyEntry) {
+  const tier = officialTier(value, vendor.platform, vendor.sources);
+  if (!tier) return null;
+  const url = new URL(value),
+    host = url.hostname
+      .toLowerCase()
+      .replace(/^www\./, '')
+      .replace(/\.$/, '');
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname).replace(/\/+/g, '/').toLowerCase();
+  } catch {
+    return null;
+  }
+  const community =
+    /^(bbs|forums?|community|discuss)\./.test(host) ||
+    (host === 'cloud.tencent.com' && /^\/developer\/(article|column|ask)(\/|$)/.test(path)) ||
+    (host === 'developer.aliyun.com' && /^\/(article|ask)(\/|$)/.test(path)) ||
+    (host === 'developer.volcengine.com' && /^\/articles(\/|$)/.test(path));
+  if (!community) return tier;
+  const exact = (address: string | null) => !!address && URL.canParse(address) && new URL(address).href === url.href;
+  if (entry && ['live', 'ended'].includes(entry.status) && exact(entry.url)) return tier;
+  return vendor.sources.some((s) => ['site', 'docs', 'official', 'staff'].includes(s.tier) && exact(s.url)) ? tier : null;
 }
 function rank(item: DutyItem, e: DutyEntry) {
   const platformId = item.platformId ?? '';
@@ -391,6 +431,7 @@ export function checkAnswer({
   entries,
   pages,
   site,
+  vendor,
   today,
 }: {
   item: DutyItem;
@@ -399,6 +440,7 @@ export function checkAnswer({
   pages: DutyPage[];
   today: string;
   site?: string | null;
+  vendor?: VendorEvidence | null;
 }): string[] {
   if (a.verdict === 'park') return [];
   entries = entries.filter((e) => e.id !== item.ownDraftId);
@@ -411,10 +453,17 @@ export function checkAnswer({
   const official = pages.filter((p) => p.official && page(p.url) && page(p.url) === page(a.officialUrl)),
     quotes: string[] = [],
     changed = ASPECTS.filter((k) => a.aspects[k].state === 'changed');
-  if ((edit || fresh) && !official.length)
-    errors.push(
-      'official_page_missing' + (a.officialUrl && URL.canParse(a.officialUrl) ? ':' + new URL(a.officialUrl).hostname : ''),
-    );
+  if ((edit || fresh) && !official.length) {
+    const url = a.officialUrl;
+    if (
+      url &&
+      vendor &&
+      dutyOfficialTier(url, vendor, edit ? entry : undefined) &&
+      !pages.some((p) => page(p.url) === page(url) && p.text.trim())
+    )
+      errors.push('official_page_unreadable:' + url);
+    else errors.push('official_page_missing' + (url && URL.canParse(url) ? ':' + new URL(url).hostname : ''));
+  }
   if (edit || fresh || item.kind === 'offer') {
     for (const snippet of a.snippets) if (official.some((p) => pageContains(p.text, snippet))) quotes.push(snippet);
     if (!quotes.length && !ending) errors.push('snippets_missing');

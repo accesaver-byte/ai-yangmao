@@ -89,7 +89,7 @@ function fixture(items: DutyItem[]) {
   const judge = vi.fn(async (b: Batch) =>
     b.items.map(({ item: i }) => ({
       ...parked(i.ref),
-      officialUrl: 'https://example.org/named',
+      officialUrl: i.sourceUrl,
       snippets: ['new passage'],
     })),
   );
@@ -118,6 +118,9 @@ it('settles, checks pages, prioritizes work, fetches named sources and finishes 
     item('lead', 'lead'),
     { ...item('lead', 'urgent'), deadline: '2026-12-28' },
   ]);
+  f.judge.mockImplementationOnce(async () => [
+    { ...parked('lead:urgent'), officialUrl: 'https://example.org/named' },
+  ]);
   const result = await f.run();
   expect(result).toMatchObject({
     ok: true,
@@ -126,8 +129,13 @@ it('settles, checks pages, prioritizes work, fetches named sources and finishes 
   expect(f.requests.slice(0, 3)).toEqual(['/runs', '/settle', '/settle']);
   expect(f.requests.at(-1)).toMatch(/finish$/);
   expect(f.reports.map((p) => p.state)).toEqual(['unreadable', 'same']);
+  expect(f.requests).toContain('read https://example.org/named');
+  expect(f.judge.mock.calls[1][0].problems).toEqual({
+    'lead:urgent': ['page_added:https://example.org/named'],
+  });
   expect(f.requests.indexOf('read https://example.org/named')).toBeLessThan(f.requests.indexOf('/decisions'));
   expect(f.judge.mock.calls.flatMap(([b]) => b.items.map((i) => i.item.ref))).toEqual([
+    'lead:urgent',
     'lead:urgent',
     'card:card',
     'offer:changed',
@@ -446,4 +454,35 @@ it('avoids search when an approved quote still occurs on the changed page', asyn
   const f = fixture([{ ...item('offer', 'changed'), quotes: ['new passage'] }]);
   await f.run();
   expect(f.judge.mock.calls[0][0].search).toBe(false);
+});
+it('offers a lead one extra page at most, inside the ordinary budget', async () => {
+  const f = fixture([item('lead', 'one')]);
+  f.judge.mockImplementation(async () => [
+    { ...parked('lead:one'), officialUrl: 'https://example.org/page-' + f.judge.mock.calls.length },
+  ]);
+  expect((await f.run()).stats).toMatchObject({ calls: 2, parked: 1 });
+  expect(f.decisions).toHaveLength(1);
+  expect(f.judge.mock.calls[1][0].problems).toEqual({
+    'lead:one': ['page_added:https://example.org/page-1'],
+  });
+});
+it('distinguishes registered unreadable addresses from community and unfamiliar hosts', async () => {
+  for (const [address, code] of [
+    ['https://example.org/bad', 'official_page_unreadable:https://example.org/bad'],
+    ['https://forum.example.org/post', 'official_page_missing:forum.example.org'],
+    ['https://external.example/post', 'official_page_missing:external.example'],
+  ]) {
+    const f = fixture([item('card', 'one')]);
+    f.judge.mockImplementationOnce(async () => [
+      {
+        ...parked('card:one'),
+        verdict: 'new',
+        officialUrl: address,
+        snippets: ['new passage'],
+        fields: { title: '新福利', valueText: '免费体验', type: 'new' } as any,
+      },
+    ]);
+    await f.run();
+    expect(f.judge.mock.calls[1][0].problems?.['card:one']).toContain(code);
+  }
 });
