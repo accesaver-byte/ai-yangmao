@@ -9,7 +9,7 @@ describe('administrator network access policy',()=>{
  it.each(['river-ai','ifm-mbzuai','munito','lg-exaone'])('requires overseas network for %s',id=>{
   expect(applyNetworkRequirements(candidate(id,'https://example.com')).requirements).toEqual(['net']);
  });
- it.each(['scnet','huawei-xiaoyi'])('recognizes domestic %s',id=>{
+ it.each(['scnet','huaweicloud'])('recognizes domestic %s',id=>{
   expect(networkEdition(candidate(id,'https://example.com'))).toBe('domestic');
  });
  it.each(['workbuddy','volc'])('preserves domestic %s free offers',id=>{
