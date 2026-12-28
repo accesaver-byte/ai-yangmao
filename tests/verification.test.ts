@@ -189,11 +189,43 @@ describe('workflow recovery and race regressions',()=>{
     await call('ingest/offers',[next]);
     expect(sqlite.prepare('SELECT updated_at FROM offer_proposals').get()).toEqual({updated_at:'2026-01-01T00:00:00Z'});
   });
-  it('recovers a lost completion receipt after the official draft was already saved',async()=>{
+  function addDutyDecision(state:string, taskState:string) {
+    sqlite.exec("INSERT INTO duty_runs(id,started_at) VALUES('run',CURRENT_TIMESTAMP)");
+    sqlite.prepare("INSERT INTO review_tasks(id,task_key,kind,state) VALUES('task','duty-task',?,?)")
+      .run(state==='asked'?'terms_change':'initial',taskState);
+    sqlite.prepare(`INSERT INTO duty_decisions(id,run_id,ref,revision,verdict,offer_id,line_zh,detail_json,task_id,state,created_at)
+      VALUES('decision','run','ref','1',?,?,'核实','{}','task',?,CURRENT_TIMESTAMP)`)
+      .run(state==='asked'?'update':'create',offer.id,state);
+  }
+
+  it.each([
+    ['waiting','open',"UPDATE duty_decisions SET state='undone'"],
+    ['asked','manual',"UPDATE review_tasks SET state='resolved' WHERE id='task'"],
+    ['waiting','checking',"UPDATE duty_decisions SET state='parked'"],
+  ])('skips %s duty work with a %s task until released',async(state,taskState,release)=>{
+    const draft={...offer,evidence:{...evidence,excerpts:{benefit:evidence.excerpts.benefit}}};
+    if(state==='asked'){
+      await call('ingest/offers',[offer]);
+      await call('admin/offers/vendor-free/approve',{},'admin');
+      legacyProposal({...draft,valueText:'200 tokens'});
+    }else await call('ingest/offers',[draft]);
+    const queue=async()=> (await call('ingest/official-reviews/queue')).body;
+    const claim=async()=> (await call('ingest/official-reviews/vendor-free/claim',{})).body;
+    expect(await queue()).toMatchObject({jobs:[{id:offer.id}],remaining:1});
+    addDutyDecision(state,taskState);
+    expect(await queue()).toEqual({jobs:[],remaining:0});
+    expect(await claim()).toEqual({claimed:false});
+    sqlite.exec(release);
+    expect(await queue()).toMatchObject({jobs:[{id:offer.id}],remaining:1});
+    expect(await claim()).toMatchObject({claimed:true});
+  });
+
+  it.each([false,true])('recovers a lost completion receipt after the official draft was saved (duty %s)',async(duty)=>{
     await call('ingest/offers',[{...offer,evidence:{...evidence,tier:'media'}}]);
     const lease=await call('ingest/official-reviews/vendor-free/claim',{});
     await call('ingest/offers',[{...offer,officialReviewJobId:lease.body.jobId}]);
     sqlite.prepare("UPDATE offers SET official_review=json_set(official_review,'$.checkedAt','2026-01-01T00:00:00Z')").run();
+    if(duty)addDutyDecision('waiting','open');
     const queue=await call('ingest/official-reviews/queue');
     expect(queue.body.jobs).toMatchObject([{id:offer.id,recovery:true}]);
     expect((await call('ingest/official-reviews/vendor-free/claim',{})).body).toMatchObject({claimed:false,recovered:true});
