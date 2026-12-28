@@ -1,3 +1,25 @@
+-- D1 has no SHA-256 SQL function. Map only exact known hashTerms values and
+-- editManagedOffer display-salted variants, computed before/after changing the ID.
+-- Original extraction/assertion keys, observation provenance and receipts stay immutable.
+CREATE TABLE huawei_hash_0056 (old TEXT PRIMARY KEY, replacement TEXT NOT NULL);
+INSERT INTO huawei_hash_0056 VALUES
+ ('14651016c46aed2a0948412cbc936d678ea25d53db19340a5c1bb1872756212a','2e30136431c089bfb605f6504ce0bfdac390ce9bcd3d689a8cc1ad5a012406be'),
+ ('7eddaed9a78e9474576d817ddcdc5862fee5c2d86cbae195f6abb10242865a81','87c6f5051abce389f6b4b599711a069221dc84c8524949bb4628d718ff9a45f8'),
+ -- validateStoredOffer converts NULL source_id to an explicit undefined key.
+ -- stableJson includes it in the edit hash although JSON.stringify omits it.
+ ('64c923a5cda1f13e5b1bada9f45a60350bbbb34253f6ff005007639762dd8467','7dc267afa6bbbb564d6fd0560e75c84dec0e837fc5035a1d820e2a46065ba8cb');
+
+-- Fail before changing business rows. A missing mapping violates NOT NULL
+-- and rolls back the enclosing migration transaction, including this table.
+INSERT OR ROLLBACK INTO huawei_hash_0056(old,replacement)
+SELECT 'unmapped Huawei fingerprint',NULL WHERE EXISTS (
+ SELECT 1 FROM benefit_versions WHERE json_extract(facts_json,'$.issuerProductId.value')='huawei-xiaoyi'
+ AND terms_hash NOT IN (SELECT old FROM huawei_hash_0056)
+ UNION ALL
+ SELECT 1 FROM intake_candidates WHERE json_extract(facts_json,'$.issuerProductId.value')='huawei-xiaoyi'
+ AND facts_hash NOT IN (SELECT old FROM huawei_hash_0056)
+);
+
 -- 0055 creates Xiaoyi even before the first seed. Use seed defaults on a fresh DB.
 INSERT INTO platforms(id,name,type,site,x_handles,aliases)
 VALUES ('huaweicloud','HUAWEI 华为','cloud','https://www.huaweicloud.com',json_array('@HuaweiCloud1'),
@@ -37,25 +59,15 @@ FROM identity_blocks WHERE block_key GLOB 'huawei-xiaoyi:*'
 ON CONFLICT(block_key) DO UPDATE SET revision=max(revision,excluded.revision);
 DELETE FROM identity_blocks WHERE block_key GLOB 'huawei-xiaoyi:*';
 
--- D1 has no SHA-256 SQL function. Map only exact known hashTerms values and
--- editManagedOffer display-salted variants, computed before/after changing the ID.
--- Original extraction/assertion keys, observation provenance and receipts stay immutable.
-CREATE TABLE huawei_hash_0056 (old TEXT PRIMARY KEY, replacement TEXT NOT NULL);
-INSERT INTO huawei_hash_0056 VALUES
- ('14651016c46aed2a0948412cbc936d678ea25d53db19340a5c1bb1872756212a','2e30136431c089bfb605f6504ce0bfdac390ce9bcd3d689a8cc1ad5a012406be'),
- ('7eddaed9a78e9474576d817ddcdc5862fee5c2d86cbae195f6abb10242865a81','87c6f5051abce389f6b4b599711a069221dc84c8524949bb4628d718ff9a45f8'),
- ('2f02c38eac5d72c11c6bfb6102be0e5061be6849663f3116e43238ee03bbfc8e','d749cf831cb16aaf20c447d4ad13f762e903145fc6025107bf5f688b4be8c0b0'),
- ('20e6ff34d2e6b60fb3d3dce4a8c0b3bcfe3e6a1e8c005c638277f73279cef651','21b0c6fbd0907b6c18d95f5fcb497026bfafab5d7457333682ed9bc29cb3df26'),
- ('586f12970c526d63cd327e3a7f09c4b33981ebdd356e6b67f59e0a5a4d6d59d2','f12cad26f09ef191ad29bff422877da35a553d818dd728621f19c234df779a93');
 UPDATE identity_refusal_applications SET facts_hash=(SELECT replacement FROM huawei_hash_0056 WHERE old=facts_hash)
  WHERE facts_hash IN (SELECT old FROM huawei_hash_0056);
 UPDATE identity_version_routes SET terms_hash=(SELECT replacement FROM huawei_hash_0056 WHERE old=terms_hash)
  WHERE terms_hash IN (SELECT old FROM huawei_hash_0056);
 UPDATE benefit_versions SET facts_json=json_set(facts_json,'$.issuerProductId.value','huaweicloud'),
- terms_hash=coalesce((SELECT replacement FROM huawei_hash_0056 WHERE old=terms_hash),terms_hash)
+ terms_hash=(SELECT replacement FROM huawei_hash_0056 WHERE old=terms_hash)
  WHERE json_extract(facts_json,'$.issuerProductId.value')='huawei-xiaoyi';
 UPDATE intake_candidates SET facts_json=json_set(facts_json,'$.issuerProductId.value','huaweicloud'),
- facts_hash=coalesce((SELECT replacement FROM huawei_hash_0056 WHERE old=facts_hash),facts_hash),
+ facts_hash=(SELECT replacement FROM huawei_hash_0056 WHERE old=facts_hash),
  claim_identity_key=CASE WHEN json_extract(claim_identity_key,'$[0]')='huawei-xiaoyi' THEN json_set(claim_identity_key,'$[0]','huaweicloud') ELSE claim_identity_key END
  WHERE json_extract(facts_json,'$.issuerProductId.value')='huawei-xiaoyi';
 DROP TABLE huawei_hash_0056;

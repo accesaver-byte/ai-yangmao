@@ -52,6 +52,15 @@ it('keeps the approved Xiaoyi offer, recognizes an official reread and approves 
    INSERT INTO identity_aliases(id,namespace,alias_key,scope_key,entity_id,basis_json) VALUES('manual','manual','test','huawei-xiaoyi','${first.entityId}','{}');
    INSERT INTO identity_blocks VALUES ('huaweicloud:other',8),('huawei-xiaoyi:other',2),('huaweicloud:signup_grant',1),('huawei-xiaoyi:signup_grant',5);`);
   const history=()=>['source_observations','source_observation_fetches','intake_extractions','identity_commands'].map(t=>sqlite.prepare('SELECT * FROM '+t).all());
+  // Unknown candidate and version hashes must each roll back the entire batch.
+  for(const [table,column] of [['intake_candidates','facts_hash'],['benefit_versions','terms_hash']]){
+   sqlite.exec('BEGIN');
+   sqlite.exec(`UPDATE ${table} SET ${column}='unmapped'`);
+   expect(()=>sqlite.exec(migration)).toThrow(/huawei_hash_0056.replacement/);
+   expect(sqlite.prepare("SELECT name FROM platforms WHERE id='huaweicloud'").get()).toEqual({name:'华为云'});
+   expect(sqlite.prepare(`SELECT 1 FROM ${table} WHERE ${column}='unmapped'`).get()).toBeUndefined();
+   expect(sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name='huawei_hash_0056'").get()).toBeUndefined();
+  }
   const before=history();
   sqlite.exec(migration);
   sqlite.exec(migration);
@@ -101,5 +110,26 @@ it('combines both platform profiles and deduplicates membership associations wit
   const row=sqlite.prepare('SELECT revision,data_json FROM membership_catalog').get();
   expect(row?.revision).toBe(1);
   expect(JSON.parse(String(row?.data_json))).toEqual({products:[{name:'华为云',platformIds:['huaweicloud']}],plans:[{platformIds:['huaweicloud']}]});
+ }finally{sqlite.close();}
+});
+
+it('moves the approved display-salted version separately from the original version with identical facts',()=>{
+ const {sqlite}=auditFixture();
+ try{
+  sqlite.exec(`INSERT INTO platforms(id,name,type) VALUES('huawei-xiaoyi','华为小艺','tool');
+   INSERT INTO benefit_entities(id,platform_id) VALUES('xiaoyi','huawei-xiaoyi');`);
+  const facts={...unknownIdentityTerms(),issuerProductId:{state:'known',value:'huawei-xiaoyi',evidenceRefs:['benefit']},
+   mechanism:{state:'known',value:'temporary_free_access',evidenceRefs:['benefit']}};
+  const insert=sqlite.prepare(`INSERT INTO benefit_versions(id,entity_id,terms_schema,terms_hash,facts_json,display_candidate_json,state,base_version_id)
+   VALUES(?,'xiaoyi','terms-v1',?,?,?,'approved',?)`);
+  const display={...displayOffer(),platformId:'huawei-xiaoyi'};
+  insert.run('original','14651016c46aed2a0948412cbc936d678ea25d53db19340a5c1bb1872756212a',JSON.stringify(facts),JSON.stringify(display),null);
+  // Fingerprint pair verified against the complete edit through validateStoredOffer (source_id NULL).
+  insert.run('edited','64c923a5cda1f13e5b1bada9f45a60350bbbb34253f6ff005007639762dd8467',JSON.stringify(facts),JSON.stringify({...display,id:'identity-xiaoyi'}),'original');
+  sqlite.exec("UPDATE benefit_entities SET current_approved_version_id='edited' WHERE id='xiaoyi'");
+  sqlite.exec(migration);
+  expect(sqlite.prepare(`SELECT v.terms_hash,v.base_version_id,json_extract(v.display_candidate_json,'$.platformId') platform
+   FROM benefit_entities e JOIN benefit_versions v ON v.id=e.current_approved_version_id WHERE e.id='xiaoyi'`).get())
+   .toEqual({terms_hash:'7dc267afa6bbbb564d6fd0560e75c84dec0e837fc5035a1d820e2a46065ba8cb',base_version_id:'original',platform:'huaweicloud'});
  }finally{sqlite.close();}
 });
