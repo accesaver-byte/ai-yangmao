@@ -22,6 +22,10 @@ import type { Env } from './index';
 import { readUrgentReviews, urgentFirst } from './screening/urgent-review';
 const db=(env:Env)=>drizzle(env.DB,{schema:s});
 export const officialReviewRoutes=new Hono<{Bindings:Env}>();
+const pendingDutyOffers = `SELECT DISTINCT d.offer_id FROM duty_decisions d
+  JOIN review_tasks t ON t.id=d.task_id
+  WHERE d.state IN ('waiting','asked') AND t.state IN ('open','manual','checking')
+    AND d.offer_id IS NOT NULL`;
 async function context(env:Env,id:string) {
   const d=db(env),[offer]=await d.select().from(s.offers).where(and(eq(s.offers.id,id),canonicalOffers));
   if(!offer)return null;
@@ -33,7 +37,8 @@ async function context(env:Env,id:string) {
   const [platform]=await d.select().from(s.platforms).where(eq(s.platforms.id,target.platformId));
   const sources=await d.select({url:s.sources.url,tier:s.sources.tier}).from(s.sources).where(eq(s.sources.platformId,target.platformId));
   const identity=await env.DB.prepare('SELECT business_revision FROM benefit_entities WHERE canonical_offer_id=?').bind(offer.id).first<{business_revision:number}>();
-  return {offer,target,platform,sources,evidenceDraft,identityRevision:identity?.business_revision,version:`${offer.updatedAt}|${proposal?.updatedAt??''}`,eligible:!offer.withdrawnAt&&!!platform&&platform.status==='approved'&&needsEvidence(target)&&(offer.reviewState==='pending'||(offer.reviewState==='approved'&&!!proposal))};
+  const pendingDuty=await env.DB.prepare(`${pendingDutyOffers} AND d.offer_id=? LIMIT 1`).bind(id).first();
+  return {offer,target,platform,sources,evidenceDraft,identityRevision:identity?.business_revision,version:`${offer.updatedAt}|${proposal?.updatedAt??''}`,eligible:!pendingDuty&&!offer.withdrawnAt&&!!platform&&platform.status==='approved'&&needsEvidence(target)&&(offer.reviewState==='pending'||(offer.reviewState==='approved'&&!!proposal))};
 }
 const proposalVersion = (id:string, version?:string) => version
   ? sql`EXISTS (SELECT 1 FROM offer_proposals WHERE offer_id=${id} AND updated_at=${version})`
@@ -46,10 +51,11 @@ officialReviewRoutes.get('/queue',async c=>{
   const proposals=await d.select().from(s.offerProposals),byId=new Map(proposals.map(p=>[p.offerId,p]));
   const draftRows=(await c.env.DB.prepare("SELECT e.canonical_offer_id,t.suggestion_json,v.display_candidate_json FROM benefit_entities e JOIN review_tasks t ON t.entity_id=e.id JOIN benefit_versions v ON v.id=t.version_id AND v.entity_id=e.id WHERE e.state='active' AND e.current_approved_version_id IS NULL AND t.kind='initial' AND t.state IN ('open','manual')").all<{canonical_offer_id:string;suggestion_json:string|null;display_candidate_json:string}>()).results;
   const drafts=new Map(draftRows.map(r=>[r.canonical_offer_id,{...JSON.parse(r.display_candidate_json),...(r.suggestion_json&&JSON.parse(r.suggestion_json).kind==='official_evidence'?{verifyResult:null}:{})}]));
+  const pendingDutyIds=new Set((await c.env.DB.prepare(pendingDutyOffers).all<{offer_id:string}>()).results.map(r=>r.offer_id));
   const candidates=rows.map(o=>{
     const p=byId.get(o.id),target=p?{...o,...p.candidate} as typeof o:drafts.has(o.id)?{...o,...drafts.get(o.id)}:o;
     const recovery=o.officialReview?.status==='checking'&&now-Date.parse(o.officialReview.checkedAt)>=OFFICIAL_REVIEW_LEASE_MS&&!needsEvidence(target);
-    return {o,target,recovery,eligible:!o.withdrawnAt&&(recovery||(approved.has(target.platformId)&&needsEvidence(target)&&(o.reviewState==='pending'||!!p)&&officialReviewDue(o.officialReview,now,`${o.updatedAt}|${p?.updatedAt??''}`)))};
+    return {o,target,recovery,eligible:!o.withdrawnAt&&(recovery||(!pendingDutyIds.has(o.id)&&approved.has(target.platformId)&&needsEvidence(target)&&(o.reviewState==='pending'||!!p)&&officialReviewDue(o.officialReview,now,`${o.updatedAt}|${p?.updatedAt??''}`)))};
   }).filter(x=>x.eligible);
   const rank=(x:typeof candidates[number])=>{
     if(x.recovery)return -1;
