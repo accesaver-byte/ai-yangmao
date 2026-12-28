@@ -33,6 +33,7 @@ export type DutyItem = {
   previouslyUnreadable?: boolean;
   backfillAt?: string;
   recheck?: boolean;
+  modelReview?: string;
   eventDay?: string | null;
   durationEnd?: string;
   durationQuote?: string;
