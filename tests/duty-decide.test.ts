@@ -883,3 +883,29 @@ it('uses perk for an unknown end when the update also adds a membership gate', a
   expect(row("select json_extract(candidate,'$.type') type,json_extract(candidate,'$.endKind') ending from offer_proposals"))
     .toEqual({ type: 'perk', ending: 'unknown' });
 });
+
+it.each(['update', 'ended'])('retains evidence notes but drops stale hashes and deadline derivations on %s', async (verdict) => {
+  const r = await kiro(f, 'offer');
+  const notes = {
+    cautions: ['仅供个人使用', '不可转让', '须遵守使用限制'],
+    apiAccess: { baseUrl: 'https://vendor.example/api', format: 'openai', modelIds: ['model-v1'] },
+    upcoming: { announcedAt: '2026-10-01' },
+    landsBy: '2026-10-02T00:00:00Z',
+  };
+  const claimEndDerivation = {
+    kind: 'relative_duration', durationDays: 30, anchorField: 'publishedAt', anchorValue: '2030-01-01',
+    precision: 'date', estimatedEndAt: null, claimEnd: '2030-01-31', sourceUrl: url, quote: 'Available for 30 days',
+  };
+  const original = JSON.parse(String(row('select evidence from offers')?.evidence));
+  f.sqlite.prepare("update offers set claim_end='2030-01-31',end_kind='date',evidence=?")
+    .run(JSON.stringify({ ...original, ...notes, claimEndDerivation, pageHash: 'a'.repeat(64) }));
+  if (verdict === 'ended') {
+    r.answer.verdict = verdict;
+    r.answer.aspects.available = { state: 'changed', now: '已结束', quote };
+  }
+  expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
+  const { evidence } = JSON.parse(String(row('select candidate from offer_proposals')?.candidate));
+  expect(evidence).toMatchObject(notes);
+  expect(evidence.pageHash).toBeUndefined();
+  expect(evidence.claimEndDerivation).toEqual(verdict === 'update' ? claimEndDerivation : undefined);
+});

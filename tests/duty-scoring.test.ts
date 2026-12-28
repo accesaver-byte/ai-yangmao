@@ -45,3 +45,12 @@ it('tells the editor to qualify narrower titles and distinguish paid bundles fro
   expect(prompt).toMatch(/能领的人变少.*标题.*限制/);
   expect(prompt).toMatch(/付费档.*paid_bundle.*额外加赠.*翻倍.*update/);
 });
+
+it.each([
+  [{ valueText: '最多 3 天' }, { title: '送 500 积分', valueText: '限时体验' }],
+  [{ title: '免费 3 天', valueText: null }, { title: '免费体验', valueText: '送 500 积分' }],
+  [{ valueText: '最多 3 天', steps: ['领取 500 积分'] }, { valueText: '送 500 积分' }],
+  [{ title: '送 500 积分', creditValidity: '有效期 3 天' }, { title: '免费 3 天' }],
+])('does not infer a replacement from untouched or previously supplied numbers in %j', (before, after) => {
+  expect(dutyFactsChanged('update', before, after)).toBe(false);
+});

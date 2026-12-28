@@ -11,6 +11,8 @@ import { leads, offers } from '../../db/schema';
 import {
   dutyDeadline,
   benefitExcerpt,
+  benefitFacts,
+  lostHeadlineNumbers,
   leadVendor,
   checkAnswer,
   dutyAnswer,
@@ -24,7 +26,7 @@ import { stableJson } from '../../shared/identity/normalize';
 import { platformMentioned } from '../../shared/lead-scope';
 import { leadReviewVersion } from '../../shared/lead-review';
 import { reasonCodeForCategory } from '../../shared/screening/types';
-import { offerIn } from '../../shared/ingest';
+import { offerIn, type OfferIn } from '../../shared/ingest';
 import { blocking, checkOffer } from '../../shared/spec';
 import { verifyDutyPage } from './provenance';
 import { IdentityService } from '../identity/service';
@@ -527,7 +529,12 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
             p.official && p.url === old.evidence.url && Object.values(excerpts).every((q) => !q || pageContains(p.text, q)),
         );
       const source = originalPage || evidence;
-      d.fields.evidence = { url: source.url, tier: source.tier, capturedAt: now, excerpts };
+      const capture = { url: source.url, tier: source.tier, capturedAt: now, excerpts };
+      if (old) {
+        const { cautions, apiAccess, upcoming, landsBy, claimEndDerivation }: OfferIn['evidence'] = old.evidence;
+        const sameEnd = !Object.hasOwn(d.fields, 'claimEnd') || d.fields.claimEnd === old.claimEnd;
+        d.fields.evidence = { ...capture, cautions, apiAccess, upcoming, landsBy, ...(sameEnd ? { claimEndDerivation } : {}) };
+      } else d.fields.evidence = capture;
       if (a.verdict === 'ended' && old && !old.claimStart && !a.fields?.claimStart) {
         const discovered = new Date(old.discoveredAt).toLocaleDateString('sv-SE', { timeZone: old.sourceTz });
         const last = String(changes.claimEnd ?? old.claimEnd);
@@ -584,6 +591,11 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         if (old && key !== 'evidence' && stableJson(Reflect.get(old, key) ?? null) === stableJson(value ?? null))
           delete d.fields[key];
         else d.fields[key] = value;
+      }
+      if (a.verdict === 'update' && old?.valuation?.formula && (old.usdEstimate != null || old.usdMax != null)) {
+        const inputs = benefitFacts(old.valuation.formula, []).numbers;
+        if (lostHeadlineNumbers(old, parsed.data, old.models).some((n) => inputs.has(n)))
+          Object.assign(d.fields, { usdEstimate: null, usdMax: null, valuation: null });
       }
       if (fresh) {
         const blocks = blocking(checkOffer(parsed.data));

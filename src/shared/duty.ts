@@ -805,6 +805,20 @@ function requirementCodes(values: string[]) {
   return [...new Set(codes)].sort().join(',');
 }
 
+function copyNumbers(fields: ScoredFields, models: string[]) {
+  return benefitFacts(
+    [fields.title, fields.valueText, fields.creditValidity, ...(fields.steps ?? [])].join('\n'),
+    models,
+  ).numbers;
+}
+
+/** Moving a number to a step or validity note still preserves the original fact. */
+export function lostHeadlineNumbers(before: ScoredFields, after: ScoredFields, models: string[]) {
+  const original = benefitFacts([before.title, before.valueText].join('\n'), models).numbers;
+  const retained = copyNumbers(after, models);
+  return [...original].filter((n) => !retained.has(n));
+}
+
 /** Only corrections to facts actually proposed by the editor affect the score. */
 export function dutyFactsChanged(verdict: string, proposed: ScoredFields, approved: ScoredFields): boolean {
   for (const key of ['type', 'claimMethod'] as const)
@@ -829,12 +843,8 @@ export function dutyFactsChanged(verdict: string, proposed: ScoredFields, approv
     return true;
   const models = normalizeModelNames(approved.models ?? []);
   if (normalizeModelNames(proposed.models ?? []).some((m) => !models.includes(m))) return true;
-  const headline = (f: ScoredFields) => benefitFacts([f.title, f.valueText].join('\n'), models).numbers;
-  const before = headline(proposed);
-  if (!before.size || ![...headline(approved)].some((n) => !before.has(n))) return false;
-  const retained = benefitFacts(
-    [approved.title, approved.valueText, approved.creditValidity, ...(approved.steps ?? [])].join('\n'),
-    models,
-  ).numbers;
-  return [...before].some((n) => !retained.has(n));
+  if (!lostHeadlineNumbers(proposed, approved, models).length) return false;
+  const supplied = copyNumbers(proposed, models);
+  const reviewed = [proposed.title != null ? approved.title : null, proposed.valueText != null ? approved.valueText : null];
+  return [...benefitFacts(reviewed.join('\n'), models).numbers].some((n) => !supplied.has(n));
 }
