@@ -153,7 +153,7 @@ describe('screening model budget', () => {
 
   it('keeps a settled screening call on the screening line and in the free pool', async () => {
     const f = identityDb();
-    const reserve = await call(f, 'model-budget/reserve', { method: 'POST', body: JSON.stringify({ provider: 'openrouter', tokens: 20, costCny: 1, line: 'screening', pool: 'openrouter-free', purpose: 'normal' }) }, { MONTHLY_COST_CAP_CNY: '10', SCREENING_MONTHLY_CAP_CNY: '72' });
+    const reserve = await call(f, 'model-budget/reserve', { method: 'POST', body: JSON.stringify({ provider: 'openrouter', tokens: 20, costCny: 1, dailyCny: 2, line: 'screening', pool: 'openrouter-free', purpose: 'normal' }) }, { MONTHLY_COST_CAP_CNY: '10', SCREENING_MONTHLY_CAP_CNY: '72' });
     const id = (await reserve.json() as { id: number }).id;
     const settled = await call(f, `model-budget/${id}/settle`, { method: 'POST', body: JSON.stringify({ provider: 'openrouter', tokens: 4, costCny: 1 }) });
     expect(settled.status).toBe(200);

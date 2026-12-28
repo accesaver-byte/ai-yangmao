@@ -161,6 +161,13 @@ const TRIAGE = `\n\n补充规则（本文可能是媒体报道、社区帖子或
 - 再加一个字段 sameAs：如果这条和下面"已收录条目"里的某条是同一个活动（同一平台、同一权益，只是说法不同），填那条的 id；否则 null。
 平台白名单（id=名称）：`;
 
+// Beijing has no daylight saving time. Treat weekday holidays as peak for budgeting.
+function deepSeekMultiplier(startedAt: number) {
+  const local = new Date(startedAt + 8 * 3600_000);
+  const day = local.getUTCDay(), hour = local.getUTCHours();
+  return day >= 1 && day <= 5 && ((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18)) ? 2 : 1;
+}
+
 interface Provider { name: string; paid?: boolean; price?: ModelPrice; call: (sys: string, user: string, timeoutMs: number) => Promise<{ text: string; tokens: number; costCny?: number; usageKnown: boolean; finishReason?: string }> }
 
 function providers(): Provider[] {
@@ -179,18 +186,22 @@ function providers(): Provider[] {
       return { text: j.candidates?.[0]?.content?.parts?.map(p => p.text ?? '').join('') ?? '', tokens: j.usageMetadata?.totalTokenCount ?? 0, finishReason:j.candidates?.[0]?.finishReason, usageKnown: Number.isFinite(j.usageMetadata?.totalTokenCount) };
     },
   });
-  const openaiLike = (name: string, url: string, key: string | undefined, model: string | undefined, price?: { in: number; out: number }) => {
+  const openaiLike = (name: string, url: string, key: string | undefined, model: string | undefined, price?: ModelPrice) => {
     if (key && model) list.push({
       name, paid: !!price, price,
       call: async (sys, user, timeoutMs) => {
+        const startedAt = Date.now();
         const r = await fetch(url, {
           method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ model, temperature: 0.1, max_tokens: MODEL_OUTPUT_LIMIT, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }),
+          body: JSON.stringify({ model, ...(name === 'deepseek' ? { thinking: { type: 'disabled' } } : {}), temperature: 0.1, max_tokens: MODEL_OUTPUT_LIMIT, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }),
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!r.ok) throw Object.assign(new Error(`${name} ${r.status}: ${(await r.text()).slice(0, 200)}`), { httpStatus: r.status });
-        const j = await r.json() as { choices?: { finish_reason?: string; message?: { content?: string } }[]; usage?: { total_tokens?: number; prompt_tokens?: number; completion_tokens?: number } };
-        const costCny = price ? ((j.usage?.prompt_tokens ?? 0) * price.in + (j.usage?.completion_tokens ?? 0) * price.out) / 1e6 : 0;
+        const j = await r.json() as { choices?: { finish_reason?: string; message?: { content?: string } }[]; usage?: { total_tokens?: number; prompt_tokens?: number; prompt_cache_hit_tokens?: number; prompt_cache_miss_tokens?: number; completion_tokens?: number } };
+        const { prompt_tokens: prompt = 0, prompt_cache_hit_tokens: hit = 0, prompt_cache_miss_tokens: miss, completion_tokens: output = 0 } = j.usage ?? {};
+        const cached = hit > 0 && hit <= prompt && (miss === undefined || hit + miss === prompt) ? hit : 0;
+        const costCny = price ? (cached * (price.hit ?? price.in) + (prompt - cached) * price.in + output * price.out)
+          * deepSeekMultiplier(startedAt) / 1e6 : 0;
         return { text: j.choices?.[0]?.message?.content ?? '', tokens: j.usage?.total_tokens ?? 0, costCny, finishReason:j.choices?.[0]?.finish_reason,
           usageKnown: Number.isFinite(j.usage?.total_tokens) && (!price || (Number.isFinite(j.usage?.prompt_tokens) && Number.isFinite(j.usage?.completion_tokens))) };
       },
@@ -199,10 +210,10 @@ function providers(): Provider[] {
   // 免费备用：OpenRouter 免费模型。GLM-4-Flash 质量不够，默认不用（设 USE_GLM=1 才启用）
   openaiLike('openrouter', 'https://openrouter.ai/api/v1/chat/completions', process.env.OPENROUTER_API_KEY, process.env.OPENROUTER_MODEL);
   if (process.env.USE_GLM === '1') openaiLike('glm', 'https://open.bigmodel.cn/api/paas/v4/chat/completions', process.env.GLM_API_KEY, process.env.GLM_MODEL ?? 'glm-4-flash');
-  // 最后一级：DeepSeek Flash 付费。按官方 2026-09-24 峰值美元价格保守折成人民币上界；可用变量覆盖。
+  // 最后一级：DeepSeek Flash 付费。空闲价为人民币元/百万 token，高峰翻倍。
   // https://api-docs.deepseek.com/quick_start/pricing
   openaiLike('deepseek', 'https://api.deepseek.com/chat/completions', process.env.DEEPSEEK_API_KEY, process.env.DEEPSEEK_MODEL || 'deepseek-flash',
-    { in: Number(process.env.DEEPSEEK_PRICE_IN ?? 3), out: Number(process.env.DEEPSEEK_PRICE_OUT ?? 10) });
+    { in: Number(process.env.DEEPSEEK_PRICE_IN ?? 1), out: Number(process.env.DEEPSEEK_PRICE_OUT ?? 4), hit: Number(process.env.DEEPSEEK_PRICE_HIT ?? 0.02) });
   return list;
 }
 

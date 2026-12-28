@@ -33,7 +33,7 @@ export async function verifyFastTrack(id=process.env.FAST_TRACK_REVIEW_JOB??'',r
  if(!/^[a-zA-Z0-9-]{1,100}$/.test(id))throw Error('FAST_TRACK_REVIEW_JOB must be an existing job ID');
  const input=await api<ReviewInput>(`/fast-track/${encodeURIComponent(id)}/review-input`);
  let tokens=0,costCny=0;
- const monthlyCap=Number(process.env.MONTHLY_COST_CAP_CNY??72);
+ const monthlyCap=Number(process.env.MONTHLY_COST_CAP_CNY??7);
  let costMonthCny=0;
  const options={deadlineAt:Date.now()+6*60_000,dry:false,account:(t:number,c:number)=>{tokens+=t;costCny+=c;},log:console.log,allowPaid:()=>paidAvailable()&&monthlyCap-costMonthCny-costCny>0.05};
  const report={jobId:id,offerId:input.offerId,mode:rebuild?'rebuild':'saved-review',businessWrites:0,catalogRevision:input.membershipCatalog.revision,rebuildInputs:rebuild?{ownerFields:{},previousFieldsSupplied:false,savedFieldsSupplied:false,approvedFieldsSupplied:false}:null,budget:rebuild?{monthlyCapCny:monthlyCap,costMonthCny}:null,baselineCompared:false,tokens:0,costCny:0,model:null as string|null,fields:null as Fields|null,membershipRequirement:null as unknown,validationIssues:[] as string[],review:null as SemanticReview|null,passed:false,baseline:null as Fields|null,savedFields:null as Fields|null,membershipComparison:null as ReturnType<typeof compareDiagnosticMembership>|null,errors:[] as string[]};

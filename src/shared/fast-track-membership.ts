@@ -1,3 +1,4 @@
+import {z} from 'zod';
 import {membershipSchema,type MembershipCatalog} from './membership';
 type Fields=Record<string,unknown>;
 const normal=(v:string)=>v.normalize('NFKC').toLowerCase().replace(/[\s（）()]/g,'');
@@ -6,6 +7,34 @@ const mentions=(p:{name:string;aliases:string[]},text:string)=>[p.name,...p.alia
 export function fastTrackCatalogChoices(c:MembershipCatalog):MembershipCatalog{
  const products=c.products.filter(p=>p.status==='verified');
  return {...c,products,plans:c.plans.filter(p=>p.status==='verified'&&products.some(x=>x.id===p.productId))};
+}
+// A draft awaiting repair can contain valid product references but lack other required fields.
+const productReferences=z.object({anyOf:z.array(z.object({allOf:z.array(z.object({productId:z.string()}))}))});
+const promptProductLimit=12;
+
+/** Reserve slots for explicit choices even when one vendor owns more than twelve products. */
+export function relevantFastTrackCatalog(c:MembershipCatalog,job:{
+ platformId:string; benefit:string; note:string|null; ownerFields?:Fields; previousFields?:Fields;
+},pageText:string):MembershipCatalog{
+ const {products,plans}=fastTrackCatalogChoices(c);
+ const selected=new Set<string>();
+ for(const fields of [job.ownerFields,job.previousFields]){
+  const requirement=productReferences.safeParse(fields?.membershipRequirement);
+  if(requirement.success)for(const group of requirement.data.anyOf)for(const clause of group.allOf)selected.add(clause.productId);
+ }
+ const byId=new Map(products.map(p=>[p.id,p]));
+ const referenced=[...selected].filter(id=>byId.has(id)).slice(0,promptProductLimit);
+ const vendor=products.filter(p=>p.platformIds?.includes(job.platformId)).map(p=>p.id);
+ const included=new Set([...new Set([...referenced,...vendor])].slice(0,promptProductLimit));
+ const ordered=new Set([...vendor,...referenced].filter(id=>included.has(id)));
+ for(const text of [[job.benefit,job.note,job.ownerFields?.title].join('\n'),pageText]){
+  const source=normal(text);
+  for(const p of products){
+   if(ordered.size>=promptProductLimit)break;
+   if([p.name,...p.aliases].map(normal).some(name=>name&&source.includes(name)))ordered.add(p.id);
+  }
+ }
+ return {revision:c.revision,products:[...ordered].map(id=>byId.get(id)!),plans:plans.filter(p=>ordered.has(p.productId))};
 }
 /** Prompt-only projection: grouping removes repeated ownership and audit fields, never identities. */
 export function fastTrackCatalogPrompt(c:MembershipCatalog){
@@ -38,6 +67,8 @@ export function fastTrackCatalogBlock(fields:Fields,c:MembershipCatalog,benefit:
   }
  }
  if(!parsed.success&&!alternatives.length)for(const p of c.products)if(p.status!=='verified'&&mentions(p,text))entries.push({...p,kind:'product'});
+ if(!entries.length&&memberTexts.length&&!alternatives.length&&parsed.success&&parsed.data.status==='needs_review'&&!parsed.data.anyOf.length&&parsed.data.catalogRevision===c.revision)
+  return {catalogRevision:c.revision,reason:'会员目录待核实：'+memberTexts.join('、'),entries:[]};
  if(!entries.length)return null;
  const unique=[...new Map(entries.map(e=>[e.id,e])).values()].map(({id,name,kind,status,sourceUrl})=>({id,name,kind,status,sourceUrl}));
  return {catalogRevision:c.revision,reason:'会员目录待核实：'+unique.map(e=>`${e.name}（${e.status==='retired'?'已停用':'资料待核实'}）`).join('、'),entries:unique};

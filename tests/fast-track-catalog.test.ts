@@ -45,3 +45,18 @@ it('does not hide a selected retired plan behind another verified product',()=>{
 it('keeps model-invented identifiers in ordinary validation instead of pretending the catalog can verify them',()=>{
  expect(fastTrackCatalogBlock(fields('invented'),catalog,'公开体验')).toBeNull();
 });
+
+it('limits 130 products to 12 while retaining selected products and all plans',async()=>{
+ const {relevantFastTrackCatalog}=await import('../src/shared/fast-track-membership');
+ const products=Array.from({length:130},(_,i)=>({...entry('product-'+i,'verified'),platformIds:i<15?['issuer']:[]}));
+ const plans=['basic','pro'].map(id=>({...entry(id,'verified'),billing:'paid' as const,productId:'product-129'}));
+ const result=relevantFastTrackCatalog({revision:7,products,plans},{platformId:'issuer',benefit:'',note:null,ownerFields:fields('product-129'),previousFields:{membershipRequirement:{anyOf:[{allOf:[{productId:'product-128'}]}]}}},'');
+ expect(result.products.map(p=>p.id)).toEqual([...products.slice(0,10).map(p=>p.id),'product-129','product-128']);
+ expect(result.plans).toEqual(plans);
+});
+
+it('pauses an unmapped membership until the directory revision changes',()=>{
+ const draft={requirements:['member:Missing Pro'],membershipRequirement:{schemaVersion:'membership-v1',status:'needs_review',catalogRevision:2,anyOf:[],evidenceUrls:['https://example.com']}};
+ expect(fastTrackCatalogBlock(draft,catalog,'Missing Pro')).toMatchObject({catalogRevision:2,entries:[]});
+ expect(fastTrackCatalogBlock(draft,{...catalog,revision:3},'Missing Pro')).toBeNull();
+});

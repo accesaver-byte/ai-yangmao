@@ -95,8 +95,8 @@ export async function callScreeningModel(i: {
   const chain: { model: string; price?: ModelPrice; dailyCny?: number; gemini?: boolean }[] = free.map(model => ({ model }));
   const paid = process.env.SCREENING_PAID_MODEL?.trim();
   const price = { in: Number(process.env.SCREENING_PAID_PRICE_IN), out: Number(process.env.SCREENING_PAID_PRICE_OUT) };
-  const dailyCny = Number(process.env.SCREENING_PAID_DAILY_CNY?.trim() || 2);
-  if (i.purpose !== 'backfill' && paid && !paid.endsWith(':free') && paid !== 'openrouter/free'
+  const dailyCny = Number(process.env.SCREENING_PAID_DAILY_CNY?.trim() || 0.2);
+  if (i.purpose === 'urgent' && paid && !paid.endsWith(':free') && paid !== 'openrouter/free'
       && [price.in, price.out, dailyCny].every(n => Number.isFinite(n) && n > 0)) chain.push({ model: paid, price, dailyCny });
   if (process.env.GEMINI_API_KEY) chain.push({ model: process.env.GEMINI_MODEL || 'gemini-flash-lite-latest', gemini: true });
   chain.push({ model: 'openrouter/free' });

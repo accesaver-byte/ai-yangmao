@@ -769,7 +769,7 @@ ingest.post('/model-budget/reserve', async c => {
   if (!body.success) return c.json({ error: '预算预留参数不正确' }, 400);
   const line = body.data.line ?? 'extraction';
   const tokenCap = Number(c.env.DAILY_TOKEN_CAP ?? 0);
-  const costCap = line === 'screening' ? Number(c.env.SCREENING_MONTHLY_CAP_CNY ?? 72) : Number(c.env.MONTHLY_COST_CAP_CNY ?? 72);
+  const costCap = line === 'screening' ? Number(c.env.SCREENING_MONTHLY_CAP_CNY ?? 6) : Number(c.env.MONTHLY_COST_CAP_CNY ?? 7);
   const freeDaily = Number(c.env.OPENROUTER_FREE_DAILY ?? 1000);
   const urgentReserve = Number(c.env.SCREENING_URGENT_RESERVE ?? 200);
   const backfillDaily = Number(c.env.SCREENING_BACKFILL_DAILY ?? 400);
@@ -783,10 +783,10 @@ ingest.post('/model-budget/reserve', async c => {
   const reserved = await c.env.DB.prepare(`INSERT INTO runs (kind,started_at,finished_at,ok,stats,tokens,cost_cny)
     SELECT 'model', ?1, ?1, 0, ?2, ?3, ?4
     WHERE (?6 = 0 OR (SELECT COALESCE(SUM(tokens),0) FROM runs WHERE substr(started_at,1,10)=?5) + ?3 <= ?6)
-      AND (SELECT COALESCE(SUM(cost_cny),0) FROM runs WHERE substr(started_at,1,7)=?7 AND (
+      AND (?4 = 0 OR (SELECT COALESCE(SUM(cost_cny),0) FROM runs WHERE substr(started_at,1,7)=?7 AND (
         (?9 = 'screening' AND json_extract(stats,'$.line')='screening')
         OR (?9 <> 'screening' AND (json_extract(stats,'$.line') IS NULL OR json_extract(stats,'$.line')='extraction'))
-      )) + ?4 <= ?8
+      )) + ?4 <= ?8)
       AND (?9 <> 'screening' OR ?4 = 0 OR (SELECT COALESCE(SUM(cost_cny),0) FROM runs
         WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.line')='screening') + ?4 <= ?15)
       AND (?10 IS NULL OR (
@@ -794,7 +794,7 @@ ingest.post('/model-budget/reserve', async c => {
         AND (?12 = 'urgent' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose') IN ('normal','backfill')) + 1 <= ?13)
         AND (?12 <> 'backfill' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose')='backfill') + 1 <= ?14)
       ))
-    RETURNING id`).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily, body.data.dailyCny ?? 2).first<{ id: number }>();
+    RETURNING id`).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily, body.data.dailyCny ?? 0.2).first<{ id: number }>();
   if (reserved) return c.json({ id: reserved.id });
   const poolFull = body.data.pool === 'openrouter-free';
   return c.json({ error: '模型预算不足，本次调用已推迟', quota: poolFull ? 'pool_exhausted' : 'cost_exhausted' }, 429);
