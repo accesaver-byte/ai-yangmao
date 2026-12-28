@@ -439,14 +439,14 @@ it('puts the unlisted plan first in steps when the description is already full',
   expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
   expect(JSON.parse(String(row('select steps from offers')?.steps))[0]).toContain('Premium');
 });
-it('clears an apply_max valuation incompatible with a limited entry on expiry', async () => {
+it.each([null, 100])('handles an ended apply_max valuation with usdEstimate %s', async (usdEstimate) => {
   const old = await f.seed('cohort', 'live', { type: 'apply', endKind: 'standing' });
   const valuation = {
     version: 'v1',
     status: 'priced',
     method: 'face_value',
     period: 'apply_max',
-    usdEstimate: null,
+    usdEstimate,
     usdMax: 1000,
     fullValue: null,
     formula: '最高可申请 $1,000',
@@ -459,9 +459,9 @@ it('clears an apply_max valuation incompatible with a limited entry on expiry', 
   const display = JSON.parse(
     String(row("select display_candidate_json from benefit_versions where state='approved'")?.display_candidate_json),
   );
-  const priced = offerIn.parse({ ...display, usdMax: 1000, valuation });
+  const priced = offerIn.parse({ ...display, usdEstimate, usdMax: 1000, valuation });
   f.sqlite.prepare("update benefit_versions set display_candidate_json=? where state='approved'").run(JSON.stringify(priced));
-  f.sqlite.prepare('update offers set usd_max=1000,valuation=?').run(JSON.stringify(valuation));
+  f.sqlite.prepare('update offers set usd_max=1000,usd_estimate=?,valuation=?').run(usdEstimate, JSON.stringify(valuation));
   const r = await request(f, 'offer', { verdict: 'ended', entryId: old.canonicalOfferId });
   const { sha256 } = await import('../src/shared/identity/normalize');
   const ended = '开发者 7 天免费窗口已结束';
@@ -470,8 +470,15 @@ it('clears an apply_max valuation incompatible with a limited entry on expiry', 
   r.answer.aspects.available = { state: 'changed', now: '不再接受申请', quote: ended };
   expect(await submit(f, r)).toMatchObject({ state: 'asked' });
   const proposal = JSON.parse(String(row('select candidate from offer_proposals')?.candidate));
-  expect(proposal).toMatchObject({ type: 'free', endKind: 'date', valuation: null, usdMax: null, usdEstimate: null });
+  const expected = usdEstimate === null ? null : { ...valuation, period: 'first30' };
+  const cap = usdEstimate === null ? null : 1000;
+  if (usdEstimate === null)
+    for (const period of ['one_time', 'first30', 'monthly']) {
+      expect(offerIn.safeParse({ ...proposal, usdMax: 1000, valuation: { ...valuation, period } }).success).toBe(false);
+    }
+  expect(proposal).toMatchObject({ type: 'free', endKind: 'date', valuation: expected, usdMax: cap, usdEstimate });
   const d = row('select * from duty_decisions') as any;
+  expect(JSON.parse(d.detail_json).answer.reason).toContain('官方没写结束日期，按核对日');
   await f.service.decideTask(d.task_id, {
     requestId: 'approve-cohort',
     expectedRevision: d.task_revision,
@@ -481,10 +488,11 @@ it('clears an apply_max valuation incompatible with a limited entry on expiry', 
   });
   expect(row('select type,usd_max,usd_estimate,valuation from offers')).toEqual({
     type: 'free',
-    usd_max: null,
-    usd_estimate: null,
-    valuation: null,
+    usd_max: cap,
+    usd_estimate: usdEstimate,
+    valuation: expected ? expect.any(String) : null,
   });
+  if (expected) expect(JSON.parse(String(row('select valuation from offers')?.valuation))).toEqual(expected);
 });
 it('returns the own pending id alongside an initial card', async () => {
   const own = await f.seed('draft', 'initial');
@@ -764,4 +772,42 @@ it('does not turn an exact watch-only discussion into an unregistered issuer', a
     address,
   );
   expect((await submit(f, r)).problems).toContain('official_page_missing:github.com');
+});
+
+it('asks for an endKind-only correction without replacing the Devin end date', async () => {
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const old = await f.seed('devin', 'live', {
+    title: 'Devin 限时优惠',
+    type: 'free',
+    claimStart: '2026-02-01',
+    claimEnd: '2026-02-16',
+    endKind: 'unknown',
+  });
+  const text = 'Limited-time promotional pricing for self serve users until Feb 16:';
+  const r = await request(f, 'offer', { verdict: 'ended', entryId: old.canonicalOfferId, snippets: [text] });
+  r.pages[0].sourceText = text;
+  r.pages[0].sourceFetch.contentHash = await sha256(text);
+  r.answer.aspects.available = { state: 'changed', now: '优惠已于2026年2月16日结束。', quote: text };
+  r.answer.fields = Object.fromEntries(
+    Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [k, k === 'endKind' ? 'date' : null]),
+  );
+  expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
+  const d = row('select * from duty_decisions') as any;
+  const detail = JSON.parse(d.detail_json);
+  expect(detail.answer.fields).toMatchObject({ claimEnd: '2026-02-16', endKind: 'date' });
+  expect(detail.answer.reason).not.toContain('按核对日');
+  expect(detail.fields).not.toHaveProperty('claimEnd');
+  expect(detail.fields.endKind).toBe('date');
+  expect(JSON.parse(String(row('select candidate from offer_proposals')?.candidate))).toMatchObject({
+    claimEnd: '2026-02-16',
+    endKind: 'date',
+  });
+  await f.service.decideTask(d.task_id, {
+    requestId: 'approve-devin',
+    actor: 'owner',
+    role: 'admin',
+    expectedRevision: d.task_revision,
+    action: 'approve',
+  });
+  expect(row('select claim_end,end_kind from offers')).toEqual({ claim_end: '2026-02-16', end_kind: 'date' });
 });

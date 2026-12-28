@@ -513,3 +513,107 @@ it('limits park alternatives to three and accepts legacy requests without the fi
   expect(dutyAnswer.safeParse({ ...same, verdict: 'park', pagesToRead }).success).toBe(false);
   expect(dutyAnswer.parse({ ...same, pagesToRead }).pagesToRead).toEqual([]);
 });
+
+const devinQuote = 'Limited-time promotional pricing for self serve users until Feb 16:';
+const closedQuote = 'We are no longer accepting applications.';
+const reviewNote = '官方没写结束日期，按核对日 2026-12-27 记录。';
+function endedAnswer({
+  available = '已结束',
+  deadline = '',
+  claimEnd = null,
+  previous = null,
+  quote = closedQuote,
+  extra = '',
+}: {
+  available?: string;
+  deadline?: string;
+  claimEnd?: string | null;
+  previous?: string | null;
+  quote?: string;
+  extra?: string;
+} = {}) {
+  const answer = dutyAnswer.parse({
+    ...same,
+    verdict: 'ended',
+    snippets: [quote],
+    fields: { ...Object.fromEntries(Object.keys(terms).map((k) => [k, null])), claimEnd, endKind: 'date' },
+    aspects: {
+      ...aspects,
+      available: { state: 'changed', now: available, quote },
+      deadline: { state: deadline ? 'changed' : 'not_mentioned', now: deadline || null, quote: deadline ? quote : null },
+    },
+  });
+  const target = { ...entry, terms: { ...terms, claimEnd: previous, endKind: 'unknown' } };
+  const validate = () =>
+    checkAnswer({
+      item,
+      answer,
+      entries: [target],
+      pages: [{ url, text: quote + ' ' + extra, official: true }],
+      today: '2026-12-27',
+    } as any);
+  expect(validate()).toEqual([]);
+  const first = structuredClone(answer);
+  expect(validate()).toEqual([]);
+  expect(answer).toEqual(first);
+  return answer;
+}
+it.each(['available', 'deadline'])('uses the single full date in %s when the official quote gives the month and day', (key) => {
+  const a = endedAnswer({ [key]: '优惠已于2026年2月16日结束。', quote: devinQuote });
+  expect(a.fields).toMatchObject({ claimEnd: '2026-02-16', endKind: 'date' });
+  expect(a.reason).not.toContain('按核对日');
+});
+it('prefers a verified now date over older terms when the explicit end date is unsupported', () => {
+  const a = endedAnswer({
+    claimEnd: '2026-05-11',
+    previous: '2026-01-10',
+    available: '2026-02-16 已结束',
+    deadline: '2026年2月16日',
+    quote: devinQuote,
+  });
+  expect(a.fields?.claimEnd).toBe('2026-02-16');
+  expect(a.reason).not.toContain('按核对日');
+});
+it('rejects unquoted dates even if elsewhere on the page, retaining a past end or using the review day', () => {
+  const opts = { available: '优惠已于2026年2月16日结束。', extra: devinQuote };
+  const retained = endedAnswer({ ...opts, previous: '2026-01-10' });
+  expect(retained.fields?.claimEnd).toBe('2026-01-10');
+  expect(retained.reason).not.toContain('按核对日');
+  const fallback = endedAnswer(opts);
+  expect(fallback.fields?.claimEnd).toBe('2026-12-27');
+  expect(fallback.reason).toContain(reviewNote);
+});
+it('skips ambiguous dates and invalid calendar days', () => {
+  const a = endedAnswer({ available: '从 2026-02-10 到 2026-02-16', previous: '2026-02-12', quote: devinQuote });
+  expect(a.fields?.claimEnd).toBe('2026-02-12');
+  expect(endedAnswer({ available: '结束于2026年2月30日', quote: 'Ended February 30' }).reason).toContain(reviewNote);
+});
+it('ignores future dates from all three inputs when an offer stopped early', () => {
+  const a = endedAnswer({
+    available: '原定2027年2月16日结束，现已提前停止',
+    claimEnd: '2027-02-16',
+    previous: '2027-02-16',
+    quote: 'Closed early before Feb 16.',
+  });
+  expect(a.fields?.claimEnd).toBe('2026-12-27');
+  expect(a.reason).toContain(reviewNote);
+});
+it('uses the review date with a note for a Claude startup cohort without dates', () => {
+  const a = endedAnswer({ available: 'Claude 创业计划已停止申请', quote: closedQuote });
+  expect(a.fields?.claimEnd).toBe('2026-12-27');
+  expect(a.reason).toContain(reviewNote);
+});
+it('keeps conflicting dates across the two aspects ambiguous on both checks', () => {
+  const a = endedAnswer({ deadline: '2026-02-10', available: '结束于2026年2月16日', quote: devinQuote });
+  expect(a.fields?.claimEnd).toBe('2026-12-27');
+  expect(a.reason).toContain(reviewNote);
+});
+it('uses the verified explicit end before a conflicting now date', () => {
+  const a = endedAnswer({
+    claimEnd: '2026-02-12',
+    available: '2026年2月16日',
+    quote: 'Previously February 16, now closed since February 12.',
+  });
+  expect(a.fields?.claimEnd).toBe('2026-02-12');
+  expect(a.reason).not.toContain('按核对日');
+});
