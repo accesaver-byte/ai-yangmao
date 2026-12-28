@@ -664,6 +664,10 @@ export function checkAnswer({
     if (a.fields) {
       a.fields = { ...a.fields };
       for (const k of fields.keyof().options) {
+        if (ending && k === 'claimStart') {
+          if (entry?.terms.claimStart) a.fields.claimStart = null;
+          continue;
+        }
         if (changed.some((c) => coverage[c].includes(k))) continue;
         if (
           k === 'steps' &&

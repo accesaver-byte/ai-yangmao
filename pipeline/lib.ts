@@ -1,4 +1,5 @@
 // 采集管线的公共工具：网站写入接口、抓取（含 Jina Reader 兜底）、正文精简、关键词、哈希。
+import { EXA_MCP, parseExaMcp } from './exa-mcp';
 import { createHash } from 'node:crypto';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
@@ -180,20 +181,60 @@ const WECHAT_BLOCKED = /环境异常|完成验证后即可继续访问|去验证
 /** 公众号页面是拦截页而不是正文。不按字数判断：补偿公告这类真文章可能只有三百来字。 */
 export const wechatBlocked = (text: string) => WECHAT_BLOCKED.test(text);
 const isWechat = (url: string) => { try { return new URL(url).hostname === 'mp.weixin.qq.com'; } catch { return false; } };
-/** Exa /contents（build-with-exa：contents 端点的 text 是顶层字段）。返回第三方阅读器结果，按间接来源处理；读不到或仍是验证页时返回 null。 */
-export async function exaContents(url: string, timeoutMs = 30000): Promise<FetchedPage | null> {
-  const key = process.env.EXA_API_KEY;
-  if (!key) return null;
+const invalidExaBody = (body: string) => !body || wechatBlocked(body) || /CRAWL_EMPTY_CONTENT|^Error fetching URL/i.test(body);
+
+async function keyedContents(url: string, timeoutMs: number, key: string): Promise<FetchedPage | null> {
   try {
     const r = await fetch('https://api.exa.ai/contents', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': key }, body: JSON.stringify({ urls: [url], text: true }), signal: AbortSignal.timeout(timeoutMs) });
     if (!r.ok) return null;
     const j = await r.json() as { results?: { url?: string; title?: string; author?: string; text?: string }[] };
     const hit = j.results?.[0];
     const body = hit?.text?.trim() ?? '';
-    if (!hit || wechatBlocked(body)) return null;
+    if (!hit || invalidExaBody(body)) return null;
     const text = [hit.title, hit.author ? `公众号：${hit.author}` : '', body].filter(Boolean).join('\n');
     return { text, via: 'jina', originalUrl: url, finalUrl: url, fetchedUrl: 'https://api.exa.ai/contents', fetchMethod: 'exa', truncated: false, sourceVerified: hit.url === url };
   } catch { return null; }
+}
+
+let anonymousQueue = Promise.resolve();
+let nextRequest = 0;
+let limited = false;
+
+async function anonymousContents(url: string, timeoutMs: number): Promise<FetchedPage | null> {
+  if (limited) return null;
+  const delay = nextRequest - Date.now();
+  if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+  nextRequest = Date.now() + 3000;
+  try {
+    const response = await fetch(EXA_MCP, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'web_fetch_exa', arguments: { urls: [url], maxCharacters: 250000 } } }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (response.status === 429) limited = true;
+    const result = parseExaMcp(await response.text());
+    if (result.limited) limited = true;
+    if (limited || !response.ok || result.failed) return null;
+    const [heading, location, ...lines] = result.text.trim().split(/\r?\n/);
+    const declared = location?.match(/^URL:\s*(\S+)\s*$/)?.[1];
+    const body = lines.join('\n').trim();
+    if (/^You've hit Exa's free MCP rate limit/i.test(body)) limited = true;
+    if (limited || !heading.startsWith('# ') || !declared || invalidExaBody(body) || wechatBlocked(heading)) return null;
+    return { text: [heading.slice(2).trim(), body].filter(Boolean).join('\n'), via: 'jina', originalUrl: url,
+      finalUrl: url, fetchedUrl: EXA_MCP, fetchMethod: 'exa', truncated: body.length >= 250000, sourceVerified: declared === url };
+  } catch { return null; }
+}
+
+export async function exaContents(url: string, timeoutMs = 30000): Promise<FetchedPage | null> {
+  const key = process.env.EXA_API_KEY;
+  if (key) {
+    const page = await keyedContents(url, timeoutMs, key);
+    if (page) return page;
+  }
+  const pending = anonymousQueue.then(() => anonymousContents(url, timeoutMs));
+  anonymousQueue = pending.then(() => undefined, () => undefined);
+  return pending;
 }
 
 /** Only recognize Linux.do topic post boundaries; unknown formats remain available for manual review. */
@@ -218,7 +259,7 @@ function communityMarkdownBody(url:string,text:string):string {
   return [title,body].filter(Boolean).join('\n\n');
 }
 
-export async function fetchPage(url: string, opts: { timeoutMs?: number; tries?: number; minimumTextLength?: number } = {}): Promise<FetchedPage> {
+export async function fetchPage(url: string, opts: { timeoutMs?: number; tries?: number; minimumTextLength?: number; exaFallback?: boolean } = {}): Promise<FetchedPage> {
   assertSafeUrl(url);
   const status=officialStatusKey(url);
   if(status){
@@ -244,12 +285,30 @@ export async function fetchPage(url: string, opts: { timeoutMs?: number; tries?:
     if (read.length >= 800 && relevantText(read).length >= relevantText(full).length) { text = read; via = 'readability'; } else text = full;
   } catch(e) { if(e instanceof UnsafeTargetError)throw e; /* 直接抓失败就走 Jina */ }
   if (text.length >= (opts.minimumTextLength ?? 800) && !(isWechat(url) && wechatBlocked(text))) return { text, via, originalUrl:url,finalUrl,fetchedUrl:finalUrl,fetchMethod:via,truncated:false,sourceVerified:true };
-  // 微信公众号文章：云端直读与 Jina 都会遇到验证页（“环境异常”），改用 Exa 从其服务器读取正文（2026-10-16）。
-  if (isWechat(url)) { const exa = await exaContents(url, opts.timeoutMs ?? 30000); if (exa) return exa; }
+  // Preserve the cloud WeChat reader order. Duty tries Exa only once, after Jina.
+  if (isWechat(url) && !opts.exaFallback) {
+    const exa = await exaContents(url, opts.timeoutMs);
+    if (exa) return exa;
+  }
+  const fallback = opts.exaFallback && !status && !/(^|\.)(x|twitter)\.com$/i.test(new URL(url).hostname);
+  let page: FetchedPage;
+  try {
+    page = await readJina(url, finalUrl, text.length, opts.timeoutMs, status);
+  } catch (error) {
+    const exa = fallback && await exaContents(url, opts.timeoutMs);
+    if (exa) return exa;
+    throw error;
+  }
+  if (fallback && (page.text.length < (opts.minimumTextLength ?? 800) || (isWechat(url) && wechatBlocked(page.text))))
+    return await exaContents(url, opts.timeoutMs) ?? page;
+  return page;
+}
+
+async function readJina(url: string, finalUrl: string, length: number, timeoutMs: number | undefined, status: string | null): Promise<FetchedPage> {
   const headers: Record<string, string> = { 'User-Agent': UA, 'X-Return-Format': 'markdown', Accept: 'text/plain', 'X-Locale': 'en-US' };
   if (process.env.JINA_API_KEY) headers.Authorization = `Bearer ${process.env.JINA_API_KEY}`;
-  const res = await fetch(`https://r.jina.ai/${url}`, { headers, signal: AbortSignal.timeout(opts.timeoutMs ?? 60000) });
-  if (!res.ok) throw new Error(`直接抓取只有 ${text.length} 字，Jina Reader 返回 ${res.status}`);
+  const res = await fetch(`https://r.jina.ai/${url}`, { headers, signal: AbortSignal.timeout(timeoutMs ?? 60000) });
+  if (!res.ok) throw new Error(`直接抓取只有 ${length} 字，Jina Reader 返回 ${res.status}`);
   const raw = await res.text();
   // X answers readers with its login page. That is a failed read, not a post by someone else.
   if (status && /Log in or sign up for X|Log in to X/i.test(raw)) throw new Error('X 原帖读不到：嵌入接口不可用，阅读器只得到登录页');

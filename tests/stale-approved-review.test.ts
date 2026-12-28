@@ -34,3 +34,34 @@ it('a managed approved offer can stage an optional corrected quote while keeping
   expect(publicOffer.reviewState).toBe('approved');expect(publicOffer.evidence.excerpts.benefit).toBe(offer.evidence.excerpts.benefit);
  }finally{f.sqlite.close();}
 });
+
+it.each(['approve','edit'])('accepts newer evidence via legacy proposal %s',async action=>{
+ const f=auditFixture();try{
+  const offer=displayOffer(), route='admin/offers/'+offer.id+'/';
+  await f.call('ingest/offers',[offer],false,{IDENTITY_MODE:'off'});
+  expect((await f.call(route+'approve',{},true)).status).toBe(200);
+  f.sqlite.exec("UPDATE offers SET verify_result='evidence_missing',last_verified_at='2026-10-15T00:00:00Z'");
+  const evidence={...offer.evidence,capturedAt:'2026-10-16T00:00:00Z',excerpts:{benefit:'All new accounts receive 10 USD on signup.'}};
+  f.sqlite.prepare("INSERT INTO offer_proposals(offer_id,candidate,diff) VALUES(?,?,?)")
+    .run(offer.id,JSON.stringify({...offer,evidence}),JSON.stringify([{field:'evidence',from:offer.evidence,to:evidence}]));
+  const result=await f.call(route+action,action==='approve'?{}:{approve:true,fields:{title:'新用户注册赠额'}},true);
+  expect(result.status,JSON.stringify(result.body)).toBe(200);
+  expect(f.sqlite.prepare("SELECT verify_result,json_extract(evidence,'$.capturedAt') captured FROM offers").get())
+    .toEqual({verify_result:'审核员确认官方证据',captured:evidence.capturedAt});
+ }finally{f.sqlite.close();}
+});
+
+it('blocks a legacy proposal with unchanged evidence and a missing evidence flag',async()=>{
+ const f=auditFixture();try{
+  const offer=displayOffer(), route='admin/offers/'+offer.id+'/approve';
+  await f.call('ingest/offers',[offer],false,{IDENTITY_MODE:'off'});
+  expect((await f.call(route,{},true)).status).toBe(200);
+  f.sqlite.exec("UPDATE offers SET verify_result='evidence_missing',last_verified_at='2026-10-01T00:00:00Z'");
+  const title='新用户注册赠额';
+  f.sqlite.prepare("INSERT INTO offer_proposals(offer_id,candidate,diff) VALUES(?,?,?)")
+    .run(offer.id,JSON.stringify({...offer,title}),JSON.stringify([{field:'title',from:offer.title,to:title}]));
+  const result=await f.call(route,{},true);
+  expect(result.status).toBe(400);
+  expect(result.body.error).toContain('当前官方页面未能再次确认原条款');
+ }finally{f.sqlite.close();}
+});

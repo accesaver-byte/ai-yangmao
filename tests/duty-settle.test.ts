@@ -252,3 +252,27 @@ it('retains unmapped membership names when an identity card creates a new draft'
     value_text: expect.stringContaining('Cloud Premium'),
   });
 });
+
+it.each(['fresh', 'same', 'empty', 'older', 'automatic'])('checks missing evidence on update: %s', async (mode) => {
+  await submit(f, await kiro(f, 'offer'));
+  const d = decision();
+  f.sqlite.exec("update offers set verify_result='evidence_missing', last_verified_at='2020-01-01'");
+  if (mode === 'same') f.sqlite.exec("update offers set evidence=json_extract((select candidate from offer_proposals),'$.evidence')");
+  if (mode === 'empty') f.sqlite.exec("update benefit_versions set display_candidate_json=json_set(display_candidate_json,'$.evidence.excerpts',json('{}')) where id=(select version_id from review_tasks where kind='terms_change'); update offer_proposals set candidate=json_set(candidate,'$.evidence.excerpts',json('{}'))");
+  if (mode === 'older') f.sqlite.exec("update offers set last_verified_at='2099-01-01'");
+  if (mode === 'automatic') {
+    f.sqlite.exec("update duty_decisions set state='waiting'");
+    due();
+    expect(await settle()).toMatchObject({ published: 1 });
+  } else {
+    const approval = f.service.decideTask(d.task_id, {
+      expectedRevision: d.task_revision, requestId: 'review', action: 'approve', role: 'admin', actor: 'owner',
+    });
+    if (mode === 'empty' || mode === 'older') {
+      await expect(approval).rejects.toMatchObject({ status: 400 });
+      return;
+    }
+    await approval;
+  }
+  expect(f.sqlite.prepare('select verify_result from offers').get()).toEqual({ verify_result: '审核员确认官方证据' });
+});

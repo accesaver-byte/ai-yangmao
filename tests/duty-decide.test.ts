@@ -776,20 +776,25 @@ it('does not turn an exact watch-only discussion into an unregistered issuer', a
   expect((await submit(f, r)).problems).toContain('official_page_missing:github.com');
 });
 
-it('asks for an endKind-only correction without replacing the Devin end date', async () => {
+it.each([
+  ['2026-02-01', '2026-02-01T01:00:00Z', '2026-02-01'],
+  [null, '2026-02-03T01:00:00Z', '2026-02-02'],
+  [null, '2026-03-03T01:00:00Z', '2026-02-16'],
+])('ends Devin keeping its past deadline and deriving start from %s / %s', async (claimStart, discovered, expected) => {
   const { sha256 } = await import('../src/shared/identity/normalize');
   const old = await f.seed('devin', 'live', {
     title: 'Devin 限时优惠',
     type: 'free',
-    claimStart: '2026-02-01',
+    claimStart, sourceTz: 'America/New_York',
     claimEnd: '2026-02-16',
     endKind: 'unknown',
   });
+  f.sqlite.prepare('update offers set discovered_at=?').run(discovered);
   const text = 'Limited-time promotional pricing for self serve users until Feb 16:';
   const r = await request(f, 'offer', { verdict: 'ended', entryId: old.canonicalOfferId, snippets: [text] });
   r.pages[0].sourceText = text;
   r.pages[0].sourceFetch.contentHash = await sha256(text);
-  r.answer.aspects.available = { state: 'changed', now: '优惠已于2026年2月16日结束。', quote: text };
+  r.answer.aspects.available = { state: 'changed', now: '已结束', quote: text };
   r.answer.fields = Object.fromEntries(
     Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [k, k === 'endKind' ? 'date' : null]),
   );
@@ -800,6 +805,8 @@ it('asks for an endKind-only correction without replacing the Devin end date', a
   expect(detail.answer.reason).not.toContain('按核对日');
   expect(detail.fields).not.toHaveProperty('claimEnd');
   expect(detail.fields.endKind).toBe('date');
+  if (!claimStart) expect(detail.answer.reason).toContain('官方没写开始日期，按本站首次记录日 ' + expected + ' 记录。');
+  else expect(detail.answer.reason).not.toContain('首次记录日');
   expect(JSON.parse(String(row('select candidate from offer_proposals')?.candidate))).toMatchObject({
     claimEnd: '2026-02-16',
     endKind: 'date',
@@ -811,5 +818,5 @@ it('asks for an endKind-only correction without replacing the Devin end date', a
     expectedRevision: d.task_revision,
     action: 'approve',
   });
-  expect(row('select claim_end,end_kind from offers')).toEqual({ claim_end: '2026-02-16', end_kind: 'date' });
+  expect(row('select claim_start,claim_end,end_kind from offers')).toEqual({ claim_start: expected, claim_end: '2026-02-16', end_kind: 'date' });
 });

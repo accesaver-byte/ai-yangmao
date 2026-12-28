@@ -632,3 +632,9 @@ it('allows an unchanged restriction moved to the final step of an amount update'
   ).toEqual([]);
   expect(answer.fields.steps).toEqual(['登录', restriction]);
 });
+
+it.each(['2026-01-05', null])('uses the prior ended date %s or the review day when absent', previous => {
+  const answer = endedAnswer({ previous });
+  expect(answer.fields?.claimEnd).toBe(previous ?? '2026-12-27');
+  expect(answer.reason.includes(reviewNote)).toBe(!previous);
+});

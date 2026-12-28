@@ -310,7 +310,7 @@ admin.post('/offers/:ref/:action{approve|reject}', async c => {
   if (o.reviewState !== 'pending' && !proposal) return c.json({ error: '这条活动目前没有待审核内容' }, 409);
   if (action === 'approve') {
     const candidate = proposal ? proposalOffer(o, proposal.candidate) : o;
-    const issue = await publicationError(c.env, candidate);
+    const issue = await publicationError(c.env, candidate,{original:o});
     if (issue) return c.json({ error: issue }, 400);
   }
   const membershipGuard=action==='approve'?membershipCatalogGuard((proposal?proposalOffer(o,proposal.candidate):o).membershipRequirement):undefined;
@@ -432,7 +432,7 @@ admin.post('/offers/:ref/edit', async c => {
     return c.json({ok:true,code:shortCode(o.id),changed:diff.map(x=>x.field),approved:false,pendingUpdate:true,reviewVersion:nowIso});
   }
   if (body?.approve || (!proposal && o.reviewState === 'approved')) {
-    const issue = await publicationError(c.env, candidate,{preserveExistingMembership:!body?.approve&&!proposal&&o.reviewState==='approved'&&diff.every(d=>!['requirements','membershipRequirement'].includes(d.field))});
+    const issue = await publicationError(c.env, candidate,{original:proposal?o:undefined,preserveExistingMembership:!body?.approve&&!proposal&&o.reviewState==='approved'&&diff.every(d=>!['requirements','membershipRequirement'].includes(d.field))});
     if (issue) return c.json({ error: issue }, 400);
   }
 
