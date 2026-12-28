@@ -34,6 +34,9 @@ interface HarnessOptions {
   modelOutput?: string;
   geminiStatus?: number;
   budgetDenied?: boolean;
+  paidDenied?: boolean;
+  settlementFailed?: boolean;
+  invalidFreeReplies?: number;
   costMonthCny?: number;
   verification?: Record<string, unknown>[];
   verificationStatus?: number;
@@ -72,11 +75,12 @@ function harness(options: HarnessOptions = {}) {
     if (url.includes('/screening/items/')) return json({ decision: null });
     if (url.includes('/screening/queue')) return json({ items: [] });
     if (url.includes('/corrections?')) return json({ corrections: [] });
+    if (url.endsWith('/model-budget/reserve') && options.paidDenied && body.provider==='deepseek') return Response.json({quota:'cost_exhausted'},{status:429});
     if (url.endsWith('/model-budget/reserve')) return options.budgetDenied ? jsonError() : json({ id: ++reservation });
-    if (url.endsWith('/settle')) return json({ ok: true });
+    if (url.endsWith('/settle')) return options.settlementFailed ? new Response('failed',{status:500}) : json({ ok: true });
     if (url.includes('generativelanguage.googleapis.com')) return options.geminiStatus
       ? new Response('quota exhausted', { status: options.geminiStatus })
-      : json({ candidates: [{ content: { parts: [{ text: options.modelOutput ?? JSON.stringify({ offers: [candidate] }) }] } }], usageMetadata: { totalTokenCount: 100 } });
+      : json({ candidates: [{ content: { parts: [{ text: reservation <= (options.invalidFreeReplies??0) ? '{}' : options.modelOutput ?? JSON.stringify({ offers: [candidate] }) }] } }], usageMetadata: { totalTokenCount: 100 } });
     if (url.includes('api.deepseek.com')) return json({ choices: [{ message: { content: options.modelOutput ?? JSON.stringify({ offers: [candidate] }) } }], usage: { total_tokens: 100, prompt_tokens: 80, completion_tokens: 20 } });
     if (url.endsWith('/leads')) return json({created:body.length});
     if (url.endsWith('/offers')) return json({ results: options.ingestResults ?? body.map((o: { id: string }) => ({ id: o.id, created: true, reviewState: 'pending' })) });
@@ -97,7 +101,7 @@ function harness(options: HarnessOptions = {}) {
   }));
   return { reads, writes, payloads: (suffix: string) => writes.filter(write => write.url.endsWith(suffix)).map(write => write.body) };
 }
-const jsonError = () => new Response(JSON.stringify({ error: '模型预算不足' }), { status: 429 });
+const jsonError = () => new Response(JSON.stringify({ error: '模型预算不足',quota:'cost_exhausted' }), { status: 429 });
 const rss = (...urls: string[]) => `<rss><channel>${urls.map(url => `<item><title>Free API credits</title><link>${url}</link></item>`).join('')}</channel></rss>`;
 
 beforeEach(() => {
@@ -248,8 +252,8 @@ describe('verification health', () => {
 });
 
 describe('bounded lead processing and paid fallback', () => {
-  it('finishes immediately after a budget refusal and preserves remaining new leads', async () => {
-    const h = harness({ leads: Array.from({ length: 50 }, (_, id) => ({ ...lead, id })), budgetDenied: true });
+  it.each(['budgetDenied','settlementFailed'] as const)('stops after a free budget failure and preserves remaining leads (%s)', async failure => {
+    const h = harness({ leads: Array.from({ length: 50 }, (_, id) => ({ ...lead, id })), [failure]: true });
     const { runPipeline } = await import('../pipeline/run');
     const result = await runPipeline();
     expect(h.payloads('/model-budget/reserve')).toHaveLength(1);
@@ -612,4 +616,53 @@ it('keeps an admitted OpenRouter official P3 lead reviewing when successful link
   expect(h.payloads('/status').some(write=>write.status==='rejected')).toBe(false);
   const model=h.writes.find(w=>w.url.includes('generativelanguage.googleapis.com'));
   expect(JSON.stringify(model?.body)).toContain(linkedText);
+});
+
+it('allows paid extraction after screening spends its full ¥72 budget',async()=>{
+  const {identityDb}=await import('./fixtures/identity/db');
+  const {default:worker}=await import('../src/worker/index');
+  const f=identityDb();
+  const env={DB:f.db,INGEST_TOKEN:'ingest-test-token-123',ADMIN_TOKEN:'admin-test-token-123456'};
+  const get=async(path:string,token:string,overrides={})=>{
+    const response=await worker.fetch(new Request('https://local.test/api/'+path,{headers:{Authorization:'Bearer '+token}}),{...env,...overrides} as never,{} as ExecutionContext);
+    expect(response.status).toBe(200);
+    return await response.json() as Record<string,number>;
+  };
+  const insert=f.sqlite.prepare("INSERT INTO runs(kind,started_at,ok,stats,tokens,cost_cny) VALUES ('model',?,1,?,10,?)");
+  for(const [line,cost] of [['screening',72],['extraction',71],[null,0.17]] as const)
+    insert.run(new Date().toISOString(),JSON.stringify({line}),cost);
+  const budget=await get('ingest/budget',env.INGEST_TOKEN);
+  expect(budget).toMatchObject({costMonthCny:71.17,tokensToday:30});
+  expect(await get('admin/health',env.ADMIN_TOKEN)).toMatchObject({costMonthCny:143.17,costMonthCapCny:144});
+  expect(await get('admin/health',env.ADMIN_TOKEN,{MONTHLY_COST_CAP_CNY:'9',SCREENING_MONTHLY_CAP_CNY:'3.5'})).toMatchObject({costMonthCapCny:12.5});
+  f.sqlite.close();
+  vi.useFakeTimers();
+  vi.stubEnv('MONTHLY_COST_CAP_CNY','72');
+  vi.stubEnv('DEEPSEEK_API_KEY','test-key');
+  const h=harness({leads:[{...lead,createdAt:new Date(Date.now()-3*3600_000).toISOString()}],geminiStatus:429,costMonthCny:budget.costMonthCny});
+  const {runPipeline}=await import('../pipeline/run');
+  const run=runPipeline();
+  await vi.runAllTimersAsync();
+  await run;
+  expect(h.reads.filter(url=>url.includes('api.deepseek.com'))).toHaveLength(1);
+});
+
+it('continues later leads and sources for free after a paid cost refusal',async()=>{
+ vi.stubEnv('FAST_LEADS','0');
+ vi.stubEnv('DEEPSEEK_API_KEY','test-key');
+ const leads=[1,2].map(id=>({...lead,id,url:lead.url+id,createdAt:new Date(Date.now()-3*3600_000).toISOString()}));
+ const source={...rssSource,kind:'web_list',url:'https://vendor.example/rewards'};
+ const h=harness({leads,sources:[source],costMonthCny:9.9,invalidFreeReplies:2,paidDenied:true});
+ const {runPipeline}=await import('../pipeline/run');
+ const {stats}=await runPipeline();
+ expect(h.payloads('/model-budget/reserve').map(b=>b.provider)).toEqual(['gemini','gemini','deepseek','gemini','gemini']);
+ expect(h.reads).toContain(source.url);
+ expect(h.payloads('/offers')).toHaveLength(2);
+ expect(stats).toMatchObject({leadsTriaged:2,deferred:1,errors:[]});
+ vi.stubEnv('GEMINI_API_KEY','');
+ const {modelAvailable,extract,DeferError}=await import('../pipeline/llm');
+ const {modelBudget}=await import('../pipeline/budget');
+ expect(modelAvailable(true)).toBe(false);
+ await expect(extract('Vendor',lead.url,benefit,undefined,{allowPaid:true,budget:modelBudget})).rejects.toBeInstanceOf(DeferError);
+ expect(h.payloads('/model-budget/reserve').filter(b=>b.provider==='deepseek')).toHaveLength(1);
 });

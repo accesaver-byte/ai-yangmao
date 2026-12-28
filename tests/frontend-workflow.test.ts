@@ -77,10 +77,11 @@ describe('frontend review workflow', () => {
     expect(f.run('reviewDiffBlock({pendingUpdate:false})')).toBe('');
   });
   it('shows official backlog, exhausted retries and degraded verification separately',async()=>{
-    const page=fixture(()=>({hoursSince:1,failingSources:[],tokensToday:0,tokenCap:0,costMonthCny:0,sources:[],
+    const page=fixture(()=>({hoursSince:1,failingSources:[],tokensToday:0,tokenCap:0,costMonthCny:0,costMonthCapCny:12.5,sources:[],
       officialReviewCounts:{waiting:7,checking:1,retrying:3,matched:4,exhausted:2,stalled:1},leadWorkflow:{new:5,reviewing:6,important:1},coverageDegraded:true,lastCollectAttempt:{stats:{verificationFailed:9,verificationDeferred:0}}}));
     await page.run('admHealth()');
     const text=page.document.querySelector('#admBody')!.textContent;
+    expect(text).toContain('/ ¥12.5');
     expect(text).toContain('待处理 7');expect(text).toContain('重试耗尽待人工 2');expect(text).toContain('核验失败 9 次');expect(text).toContain('线索复核 6');
   });
   it('keeps a review deep link through login and focuses the pending card', async () => {

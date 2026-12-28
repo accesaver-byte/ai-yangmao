@@ -161,7 +161,14 @@ const TRIAGE = `\n\n补充规则（本文可能是媒体报道、社区帖子或
 - 再加一个字段 sameAs：如果这条和下面"已收录条目"里的某条是同一个活动（同一平台、同一权益，只是说法不同），填那条的 id；否则 null。
 平台白名单（id=名称）：`;
 
-interface Provider { name: string; paid?: boolean; price?: ModelPrice; call: (sys: string, user: string, timeoutMs: number) => Promise<{ text: string; tokens: number; costCny?: number; usageKnown: boolean; finishReason?: string }> }
+// Beijing has no daylight saving time. Treat weekday holidays as peak for budgeting.
+function deepSeekMultiplier(startedAt: number) {
+  const local = new Date(startedAt + 8 * 3600_000);
+  const day = local.getUTCDay(), hour = local.getUTCHours();
+  return day >= 1 && day <= 5 && ((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18)) ? 2 : 1;
+}
+
+interface Provider { name: string; paid?: boolean; price?: ModelPrice; call: (sys: string, user: string, timeoutMs: number, thinking?: boolean) => Promise<{ text: string; tokens: number; costCny?: number; usageKnown: boolean; finishReason?: string }> }
 
 function providers(): Provider[] {
   const list: Provider[] = [];
@@ -179,18 +186,22 @@ function providers(): Provider[] {
       return { text: j.candidates?.[0]?.content?.parts?.map(p => p.text ?? '').join('') ?? '', tokens: j.usageMetadata?.totalTokenCount ?? 0, finishReason:j.candidates?.[0]?.finishReason, usageKnown: Number.isFinite(j.usageMetadata?.totalTokenCount) };
     },
   });
-  const openaiLike = (name: string, url: string, key: string | undefined, model: string | undefined, price?: { in: number; out: number }) => {
+  const openaiLike = (name: string, url: string, key: string | undefined, model: string | undefined, price?: ModelPrice) => {
     if (key && model) list.push({
       name, paid: !!price, price,
-      call: async (sys, user, timeoutMs) => {
+      call: async (sys, user, timeoutMs, thinking = false) => {
+        const startedAt = Date.now();
         const r = await fetch(url, {
           method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ model, temperature: 0.1, max_tokens: MODEL_OUTPUT_LIMIT, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }),
+          body: JSON.stringify({ model, ...(name === 'deepseek' ? { thinking: { type: thinking ? 'enabled' : 'disabled' } } : {}), temperature: 0.1, max_tokens: MODEL_OUTPUT_LIMIT, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }),
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!r.ok) throw Object.assign(new Error(`${name} ${r.status}: ${(await r.text()).slice(0, 200)}`), { httpStatus: r.status });
-        const j = await r.json() as { choices?: { finish_reason?: string; message?: { content?: string } }[]; usage?: { total_tokens?: number; prompt_tokens?: number; completion_tokens?: number } };
-        const costCny = price ? ((j.usage?.prompt_tokens ?? 0) * price.in + (j.usage?.completion_tokens ?? 0) * price.out) / 1e6 : 0;
+        const j = await r.json() as { choices?: { finish_reason?: string; message?: { content?: string } }[]; usage?: { total_tokens?: number; prompt_tokens?: number; prompt_cache_hit_tokens?: number; prompt_cache_miss_tokens?: number; completion_tokens?: number } };
+        const { prompt_tokens: prompt = 0, prompt_cache_hit_tokens: hit = 0, prompt_cache_miss_tokens: miss, completion_tokens: output = 0 } = j.usage ?? {};
+        const cached = hit > 0 && hit <= prompt && (miss === undefined || hit + miss === prompt) ? hit : 0;
+        const costCny = price ? (cached * (price.hit ?? price.in) + (prompt - cached) * price.in + output * price.out)
+          * deepSeekMultiplier(startedAt) / 1e6 : 0;
         return { text: j.choices?.[0]?.message?.content ?? '', tokens: j.usage?.total_tokens ?? 0, costCny, finishReason:j.choices?.[0]?.finish_reason,
           usageKnown: Number.isFinite(j.usage?.total_tokens) && (!price || (Number.isFinite(j.usage?.prompt_tokens) && Number.isFinite(j.usage?.completion_tokens))) };
       },
@@ -199,16 +210,24 @@ function providers(): Provider[] {
   // 免费备用：OpenRouter 免费模型。GLM-4-Flash 质量不够，默认不用（设 USE_GLM=1 才启用）
   openaiLike('openrouter', 'https://openrouter.ai/api/v1/chat/completions', process.env.OPENROUTER_API_KEY, process.env.OPENROUTER_MODEL);
   if (process.env.USE_GLM === '1') openaiLike('glm', 'https://open.bigmodel.cn/api/paas/v4/chat/completions', process.env.GLM_API_KEY, process.env.GLM_MODEL ?? 'glm-4-flash');
-  // 最后一级：DeepSeek Flash 付费。按官方 2026-09-24 峰值美元价格保守折成人民币上界；可用变量覆盖。
+  // 最后一级：DeepSeek Flash 付费。空闲价为人民币元/百万 token，高峰翻倍。
   // https://api-docs.deepseek.com/quick_start/pricing
   openaiLike('deepseek', 'https://api.deepseek.com/chat/completions', process.env.DEEPSEEK_API_KEY, process.env.DEEPSEEK_MODEL || 'deepseek-flash',
-    { in: Number(process.env.DEEPSEEK_PRICE_IN ?? 3), out: Number(process.env.DEEPSEEK_PRICE_OUT ?? 10) });
+    { in: Number(process.env.DEEPSEEK_PRICE_IN ?? 1), out: Number(process.env.DEEPSEEK_PRICE_OUT ?? 4), hit: Number(process.env.DEEPSEEK_PRICE_HIT ?? 0.02) });
   return list;
 }
 
 export const llmAvailable = () => providers().length > 0;
 // 每次采集是独立进程。额度/鉴权故障或连续网络故障后，本轮不再逐条重复撞同一个供应商。
 const unavailableProviders = new Set<string>();
+function paidCostRefused(provider: Provider, error: unknown) {
+  return provider.paid && error instanceof BudgetExhaustedError && error.quota === 'cost_exhausted';
+}
+function disablePaidProvider(provider: Provider, log: (...args: unknown[]) => void) {
+  if (unavailableProviders.has(provider.name)) return;
+  unavailableProviders.add(provider.name);
+  log(`  ${provider.name} 费用余额不足，本轮停用该付费模型`);
+}
 // 免费模型 429 只是每分钟限流：冷却两分钟后恢复，不再整轮停用，否则本轮其后所有页面都直接走付费（2026-11 共 48 次）。
 const rateLimitedUntil = new Map<string, number>();
 const rateLimited = (name: string) => (rateLimitedUntil.get(name) ?? 0) > Date.now();
@@ -222,7 +241,7 @@ export async function providerCall(name: 'gemini', system: string, user: string,
   if (!provider) throw Object.assign(new Error('gemini unavailable'), { httpStatus: 503 });
   return provider.call(system, user, timeoutMs);
 }
-export const paidAvailable = () => providers().some(p => p.paid);
+export const paidAvailable = () => providers().some(p => p.paid && !unavailableProviders.has(p.name));
 
 /**
  * 宽容地解析模型输出的 JSON：去掉代码块标记，只取第一个完整的 {...}（模型偶尔在后面多吐内容），
@@ -393,6 +412,7 @@ export async function extract(platformName: string, url: string, text: string, l
   let valuationRepairUsed=false;
   for (let providerIndex=0;providerIndex<chain.length;providerIndex++) {
     const p=chain[providerIndex];
+    if(p.paid && unavailableProviders.has(p.name))continue;
     try {
       const currentSystem=lastErr instanceof ModelOutputError?sys+'\n上次抽取未通过校验，请按原文修正：'+lastErr.message.slice(0,350):sys;
       let res: Awaited<ReturnType<Provider['call']>> | null = null;
@@ -461,6 +481,7 @@ export async function extract(platformName: string, url: string, text: string, l
             }
           }catch(error){
             if(error instanceof BudgetLedgerError)throw error;
+            if(paidCostRefused(p, error))disablePaidProvider(p, log);
             const status=(error as {httpStatus?:number}).httpStatus;
             if(reservation&&status)await opts.budget!.settle(reservation,p.name,0,0);
             if(reservation&&!status&&!(error instanceof DeferError)){tokens+=reservation.tokens;costCny+=reservation.costCny;}
@@ -491,6 +512,7 @@ export async function extract(platformName: string, url: string, text: string, l
       });
       return { offers, ...(leadResult?{leadAssessment:leadResult.assessment}:{}), tokens, costCny, provider: p.name };
     } catch (e) {
+      if (paidCostRefused(p, e)) { disablePaidProvider(p, log); lastErr = e; continue; }
       if (e instanceof BudgetExhaustedError || e instanceof BudgetLedgerError || e instanceof DeferError) throw e;
       if(e instanceof SuspectedOmissionError&&!omissionRechecks.has(p.name)){
         omissionRechecks.add(p.name);chain.splice(providerIndex+1,0,p);
@@ -513,15 +535,23 @@ export async function valuationContext(platformIds:(string|null|undefined)[],dea
   const sources=await collectValuationSources(platformIds.filter((id):id is string=>!!id),{deadlineAt,cache:valuationSourceCache});
   return {sources,prompt:"\n\n受控估值因子目录（仅允许当前平台/明确同版本模型匹配，目录是价格参照不是活动事实）：\n"+getValuationCatalogPrompt(new Date().toISOString())+'\n本次可信采集的价格/汇率正文（只能支撑估值因子，不替代活动原文；各sources用它的真实url/id/date/excerpt，价格literal quote逐字来自此页）：\n'+valuationSourcesPrompt(sources)};
 }
-export async function completeTierPrompt(system: string, user: string, deadlineAt: number, tier: 'free' | 'paid'): Promise<{ text: string; tokens: number; costCny: number; provider: string }> {
+export async function completeTierPrompt(system: string, user: string, deadlineAt: number, tier: 'free' | 'paid', thinking = false): Promise<{ text: string; tokens: number; costCny: number; provider: string }> {
   const { modelBudget } = await import('./budget');
   let last: unknown = new DeferError(`no ${tier} model available`);
   for (const provider of providers().filter(p => !!p.paid === (tier === 'paid') && !unavailableProviders.has(p.name))) {
     if (Date.now() >= deadlineAt) throw new DeferError('model deadline reached');
-    const reservation = await modelBudget.reserve(provider.name, system, user, provider.price);
+    let reservation: ModelReservation;
+    try {
+      reservation = await modelBudget.reserve(provider.name, system, user, provider.price);
+    } catch (error) {
+      if (!paidCostRefused(provider, error)) throw error;
+      disablePaidProvider(provider, console.log);
+      last = new DeferError('付费模型费用余额不足，推迟到下一轮');
+      continue;
+    }
     try {
       await pace();
-      const result = await provider.call(system, user, Math.min(deadlineAt - Date.now(), 90000));
+      const result = await provider.call(system, user, Math.min(deadlineAt - Date.now(), 90000), thinking);
       // Unknown billing keeps the reservation occupied; never refund an ambiguous call.
       if (result.usageKnown) await modelBudget.settle(reservation, provider.name, result.tokens, result.costCny ?? 0);
       return { text: result.text, tokens: result.tokens, costCny: result.costCny ?? 0, provider: provider.name };

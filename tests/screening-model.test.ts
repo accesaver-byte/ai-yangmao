@@ -22,7 +22,7 @@ describe('screening model client', () => {
     const r = await callScreeningModel({ system: 's', user: 'u', purpose: 'normal', deadlineAt: Date.now() + 6e4, calibrations: [cal('pinned/a:free')] });
     expect(r).toMatchObject({ model: 'openrouter/auto-picked:free', calibrated: false, paid: false });
   });
-  it('uses the paid fallback for urgent and normal work, never backfill (Review Focus: quota exhausted with P0 waiting)', async () => {
+  it('uses the paid fallback for urgent work only (Review Focus: quota exhausted with P0 waiting)', async () => {
     vi.stubEnv('SCREENING_PACE_MS', '0');
     vi.stubEnv('LLM_MIN_GAP_MS', '0');
     vi.stubEnv('OPENROUTER_API_KEY', 'fake');
@@ -38,7 +38,7 @@ describe('screening model client', () => {
     const { callScreeningModel } = await import('../pipeline/screening/model');
     const { DeferError } = await import('../pipeline/llm');
     const base = { system: 's', user: 'u', deadlineAt: Date.now() + 6e4, calibrations: [cal('pinned/a:free')] };
-    expect((await callScreeningModel({ ...base, purpose: 'normal' })).paid).toBe(true);
+    await expect(callScreeningModel({ ...base, purpose: 'normal' })).rejects.toBeInstanceOf(DeferError);
     await expect(callScreeningModel({ ...base, purpose: 'backfill' })).rejects.toBeInstanceOf(DeferError);
     expect((await callScreeningModel({ ...base, purpose: 'urgent' })).paid).toBe(true);
   });
@@ -46,7 +46,7 @@ describe('screening model client', () => {
 
 function setup() {
   for (const [key, value] of Object.entries({ OPENROUTER_API_KEY: 'fake', SCREENING_PACE_MS: '0', LLM_MIN_GAP_MS: '0', SCREENING_MODELS: 'pin:free', SCREENING_PAID_MODEL: 'pin', SCREENING_PAID_PRICE_IN: '2.16', SCREENING_PAID_PRICE_OUT: '8.64', GEMINI_API_KEY: 'fake', API_BASE: 'https://mock.local' })) vi.stubEnv(key, value);
-  return { system: 's', user: 'u', purpose: 'normal' as const, deadlineAt: Date.now() + 60000, calibrations: [cal('first:free')] };
+  return { system: 's', user: 'u', purpose: 'urgent' as const, deadlineAt: Date.now() + 60000, calibrations: [cal('first:free')] };
 }
 const answer = (model: string, content = '{}') => json({ model, choices: [{ message: { content } }], usage: { total_tokens: 300, prompt_tokens: 200, completion_tokens: 100 } });
 
@@ -73,7 +73,7 @@ it.each(['', '0', 'cap'])('continues after disabled or exhausted paid step %s', 
     const body = JSON.parse(String(init.body));
     if (url.includes('reserve') && body.costCny) {
       reserved++;
-      expect(body.dailyCny).toBe(2);
+      expect(body.dailyCny).toBe(0.2);
       return Response.json({ quota: 'cost_exhausted' }, { status: 429 });
     }
     if (url.includes('model-budget')) return json({ id: 1 });
@@ -102,7 +102,7 @@ it('retries invalid replies locally and breaks after three failed subjects', asy
   });
   const memory = snapshot(Array.from({ length: 60 }, (_, i) => rec('offer:' + i, { platformId: 'vendor', title: 'AI 免费试用', valueText: '新用户可领取 100 积分' })), { calibrations: [cal('down:free')] });
   for (let i = 0; i < 4; i++) {
-    const result = await screenSubject({ kind: 'lead', itemId: 'lead:' + i, origin: null, title: '免费试用', text: '新用户免费试用', platformIds: ['vendor'], url: '', truncated: false, discoveredAt: '2026-12-01', deterministicUrgency: { tier: 'P3', deadline: null, quote: null, signals: [] } }, memory, { purpose: 'normal', deadlineAt: Date.now() + 60000, run });
+    const result = await screenSubject({ kind: 'lead', itemId: 'lead:' + i, origin: null, title: '免费试用', text: '新用户免费试用', platformIds: ['vendor'], url: '', truncated: false, discoveredAt: '2026-12-01', deterministicUrgency: { tier: 'P3', deadline: null, quote: null, signals: [] } }, memory, { purpose: 'urgent', deadlineAt: Date.now() + 60000, run });
     expect(result.verdict.verdict).toBe('new_candidate');
   }
   expect(calls.filter(m => m === 'pin:free')).toHaveLength(6);

@@ -35,7 +35,7 @@ const personalTrial=/(?:首次|第一次|新用户|新注册|激活后|领取后
 const globalFree=/(?:free|免费|限免|零费|不扣)/i;
 const globalWindow=/(?:through\s+(?:[a-z]+\s+\d|\d)|until\s+(?:[a-z]+\s+\d|\d)|免费至|限时|截至|截止|免费期|统一到期|持续(?:至|到)\s*(?:(?:\d{4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}-\d{1,2}-\d{1,2}))/i;
 const globalAccess=/(?:tasks?|access|calls?).{0,90}(?:are|is|can).{0,25}free|(?:任务|技能|模型|调用|使用).{0,45}(?:免费至|限时免费|限免|免费开放)|免费\s*(?:使用|调用|访问|体验|运行|生成)(?!\s*(?:积分|额度|次数|券))/i;
-const newOnly=/(?:new\s+(?:users?|accounts?|subscribers?|customers?)|first.time|first.use|首次(?:注册|使用|登录|领取)|新(?:注册|用户|账号))/i;
+const newOnly=/(?:new\s+(?:users?|accounts?|subscribers?|customers?)|\bnewly\s+(?:registered|created|signed-up)\s+(?:users?|accounts?|subscribers?|customers?)\b|\b(?:upon|at)\s+(?:sign-?up|registration)\b|注册(?:即送|就送|送|立得|后赠送|领取)|first.time|first.use|首次(?:注册|使用|登录|领取)|新(?:注册|用户|账号))/i;
 const oldOnly=/(?:existing.{0,35}only|only.{0,35}existing|before.{0,35}(?:register|subscrib|account)|already.{0,35}(?:register|subscrib)|previously.{0,25}(?:register|subscrib)|老用户.{0,8}(?:专享|限定|才可)|(?:此前|之前|活动开始前).{0,20}(?:注册|订阅)|(?:注册|订阅).{0,20}(?:之前|早于))/i;
 const inclusive=/(?:new\s+and\s+existing|existing\s+and\s+new|新老用户|新用户.{0,20}老用户|any\s*one|anyone|all\s+users)/i;
 
@@ -55,13 +55,29 @@ export function semanticFieldIssues(fields:ListingFields,c:SemanticContext):stri
  if(Array.isArray(fields.requirements)&&networkEdition({platformId:c.platformId,title:String(fields.title??''),requirements:fields.requirements as string[],evidence:{url:c.url}})==='international'&&(!fields.requirements.includes('net')||fields.requirements.includes('none')))issues.push('requirements: 国际产品必须保留 net，不能有 none');
  return issues;
 }
+function newUserQuoteHints(c:SemanticContext):string{
+ const hints=new Set<string>();
+ for(const text of [c.benefit,c.note??'',c.sourceText]){
+  for(const part of text.split(/(?<=[。！？!?])|(?<=\.)\s+|[\r\n]+/)){
+   const sentence=part.trim(),match=newOnly.exec(sentence);
+   if(!match)continue;
+   // Keep the matched words inside a contiguous excerpt even on long, unpunctuated pages.
+   const start=Math.max(0,Math.min(match.index-80,sentence.length-200));
+   const excerpt=sentence.slice(start,start+200);
+   if(newOnly.test(excerpt))hints.add(excerpt);
+   if(hints.size===2)break;
+  }
+  if(hints.size===2)break;
+ }
+ return hints.size?'，可核对原文：'+[...hints].map(q=>'「'+q+'」').join('、'):'';
+}
 export function semanticFactIssues(facts:SemanticFacts,c:SemanticContext):string[]{
  const source=normal(semanticSource(c)),issues:string[]=[];
  for(const [field,q] of [['type',facts.type.quote],...facts.modalities.map(m=>['modalities',m.quote]),['audience',facts.audience.quote]]){
   if(q&&!source.includes(normal(q)))issues.push(`${field}: 核对摘录不在本次管理员描述或来源正文中`);
  }
  if(facts.audience.value==='old'&&!oldOnly.test(facts.audience.quote))issues.push('audience: old 必须引用明确只面向原有账号/活动前订阅的原句');
- if(facts.audience.value==='new'&&!newOnly.test(facts.audience.quote))issues.push('audience: new 必须引用新注册或首次使用原句');
+ if(facts.audience.value==='new'&&!newOnly.test(facts.audience.quote))issues.push('audience: new 必须引用新注册或首次使用原句'+newUserQuoteHints(c));
  for(const m of facts.modalities)if(generation[m.value]&&(!generation[m.value].test(m.quote)||deniedGeneration.test(m.quote)))issues.push(`modalities: ${m.value} 的摘录没有证明实际生成或转写输出`);
  return issues;
 }
