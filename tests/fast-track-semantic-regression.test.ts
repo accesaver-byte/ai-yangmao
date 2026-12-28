@@ -1,4 +1,4 @@
-import {expect,it} from 'vitest';
+import {describe,expect,it} from 'vitest';
 import {mergeFastTrackFields,fastTrackFieldIssues} from '../src/shared/fast-track-fields';
 
 const context={platformId:'perplexity',url:'https://x.com/AskPerplexity/status/2111120664543596957',benefit:'有效付费会员使用 Computer /reverse-engineer，免费至2026年10月31日，每人最多10000 credits',sourceText:'Ask Computer to reverse-engineer an app and it inspects how the app works without its source code, then builds a working version. Tasks that use /reverse-engineer are free through October 31, up to 10,000 credits per user.'};
@@ -112,4 +112,29 @@ it('suggests up to two verbatim new-user quotes in owner-first order without fil
  expect(long).not.toContain('x'.repeat(200));
  expect(issue('欢迎','','Free for everyone.')).toBe('audience: new 必须引用新注册或首次使用原句');
  expect(facts.audience.quote).toBe('');
+});
+
+describe('new-user evidence for registration benefits',()=>{
+ const issuesFor=(quote:string)=>semanticFactIssues({
+  type:{value:'new',quote},modalities:[{value:'text',quote}],audience:{value:'new',quote},
+ },{...context,benefit:quote,sourceText:quote});
+
+ it.each([
+  "A newly registered account's default workspace receives a one-time $0.50 starter credit valid for 3 days…",
+  'Free accounts receive 100 free 1K generations on Nano Banana 3 Lite upon sign-up',
+  'Newly created users receive a bonus.',
+  "Newly signed-up customers’ credits expire after a week.",
+  'Newly registered subscribers receive credits.',
+  'Get credits at signup.',
+  'Bonus upon registration.',
+  '注册即送 10 积分','注册就送 10 积分','注册送 10 积分','注册立得 10 积分','注册后赠送 10 积分','注册领取 10 积分',
+ ])('accepts a signup benefit quote: %s',quote=>{
+  expect(issuesFor(quote)).toEqual([]);
+ });
+
+ it.each([
+  'Sign up to get 1M tokens every day','New models are added every month','注册即可使用','注册后每天可领 100 次',
+ ])('rejects a quote without a new-user restriction: %s',quote=>{
+  expect(issuesFor(quote)).toContain('audience: new 必须引用新注册或首次使用原句');
+ });
 });
