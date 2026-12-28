@@ -527,7 +527,7 @@ function leadRehearsal(f: ReturnType<typeof fixture>, title: string, judge: Judg
   );
   f.sqlite.prepare('update leads set title=?,resolution=? where id=1').run(title, JSON.stringify({ status: 'manual' }));
   const read = pageReader(async (url) => ({
-    text: 'LG AI Research offers K-EXAONE 2.5 API for free. OpenCode free access. ' + ' General conditions.'.repeat(16),
+    text: 'Nimbora AI Research offers N-Vela 2.5 API for free. OpenCode free access. ' + ' General conditions.'.repeat(16),
     originalUrl: url,
     finalUrl: url,
     fetchedUrl: url,
@@ -536,11 +536,11 @@ function leadRehearsal(f: ReturnType<typeof fixture>, title: string, judge: Judg
   }));
   return runDuty({ api, read, judge, now: Date.now, log: () => {} }, { minutes: 75, maxCalls: 4, backfill: 0 });
 }
-it('rescues LG from a guessed DeepSeek rejection and keeps a complete new-vendor proposal', async () => {
+it('rescues Nimbora from a guessed DeepSeek rejection and keeps a complete new-vendor proposal', async () => {
   const f = fixture();
   try {
     const asked: unknown[] = [];
-    const result = await leadRehearsal(f, 'LG AI 研究院免费开放 K-EXAONE 2.5 模型 API，对比 DeepSeek', async (b) => {
+    const result = await leadRehearsal(f, 'Nimbora AI 研究院免费开放 N-Vela 2.5 模型 API，对比 DeepSeek', async (b) => {
       const { item, entries } = b.items[0],
         a = parked(item.ref);
       asked.push(b.vendor?.platform.id ?? null);
@@ -552,14 +552,14 @@ it('rescues LG from a guessed DeepSeek rejection and keeps a complete new-vendor
         dutyAnswer.parse({
           ...a,
           verdict: 'new',
-          officialUrl: 'https://exaone.example/api',
+          officialUrl: 'https://nimbora.example/api',
           reason: '官方免费开放',
-          snippets: ['LG AI Research offers K-EXAONE 2.5 API for free.'],
+          snippets: ['Nimbora AI Research offers N-Vela 2.5 API for free.'],
           fields: {
-            title: 'LG EXAONE API 免费',
+            title: 'Nimbora N-Vela API 免费',
             type: 'free',
-            valueText: '免费使用 K-EXAONE 2.5 API',
-            models: ['K-EXAONE 2.5'],
+            valueText: '免费使用 N-Vela 2.5 API',
+            models: ['N-Vela 2.5'],
           },
         }),
       ];
@@ -570,7 +570,7 @@ it('rescues LG from a guessed DeepSeek rejection and keeps a complete new-vendor
       String(f.sqlite.prepare("select detail_json from duty_decisions where ref='lead:1'").get()?.detail_json),
     );
     expect(detail.problems).toEqual(['new_vendor']);
-    expect(detail.answer.fields.title).toBe('LG EXAONE API 免费');
+    expect(detail.answer.fields.title).toBe('Nimbora N-Vela API 免费');
     expect(detail.answer.reason).toBe('新厂商，等你决定收不收。官方免费开放');
     expect(f.sqlite.prepare('select status from leads where id=1').get()).toEqual({ status: 'reviewing' });
     expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 0 });
