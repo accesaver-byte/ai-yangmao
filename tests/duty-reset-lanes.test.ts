@@ -2,7 +2,7 @@ import { it, beforeEach, afterEach, expect } from 'vitest';
 import { fixture, admin, request, submit } from './duty-fixture';
 import { sha256 } from '../src/shared/identity/normalize';
 import { workQueue } from '../scripts/duty/run';
-import { checkAnswer } from '../src/shared/duty';
+import { checkAnswer, dutyAnswer } from '../src/shared/duty';
 let f: ReturnType<typeof fixture>;
 beforeEach(async () => {
   f = fixture();
@@ -118,6 +118,42 @@ it.each(['same', 'duplicate', 'update', 'ended'])('channel reset comparison with
     expect(problems).toContain('reset');
     expect(result.problems).toContain('reset');
     expect(f.sqlite.prepare('select count(*) n from offer_proposals').get()?.n).toBe(0);
+  }
+});
+it.each([
+  ['google', 'standing', ['daily', 'reset']],
+  ['openai', 'perk', ['reset']],
+] as const)('checks %s %s draft tags before routing to the cloud', async (platformId, type, tags) => {
+  await candidate(platformId, []);
+  const url = 'https://' + platformId + '.example/plan';
+  const r = await request(
+    f,
+    'card',
+    {
+      verdict: 'new',
+      fields: { title: '订阅额度', valueText: '免费编程额度', type, tags },
+    },
+    url,
+  );
+  const answer = dutyAnswer.parse(r.answer);
+  const problems = checkAnswer({
+    item: (await cards())[0],
+    answer,
+    entries: [],
+    today: '2026-12-28',
+    pages: [{ url, text: r.pages[0].sourceText, official: true }],
+  });
+  // Send the unmodified response so the Worker must independently apply the same rule.
+  const result = await submit(f, r);
+  if (type === 'standing') {
+    expect(problems).toEqual([]);
+    expect(answer.fields?.tags).toEqual(['daily']);
+    expect(result).toEqual({ state: 'waiting', problems: [] });
+    expect(f.sqlite.prepare('select tags from offers').get()?.tags).toBe('["daily"]');
+  } else {
+    expect(problems).toEqual(['reset']);
+    expect(result).toEqual({ state: 'refused', problems: ['reset'] });
+    expect(f.sqlite.prepare('select count(*) n from offers').get()?.n).toBe(0);
   }
 });
 it('blocks a new OpenAI reset even when the original card had no tags', async () => {

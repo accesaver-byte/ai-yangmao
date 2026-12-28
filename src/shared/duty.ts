@@ -662,8 +662,8 @@ export function checkAnswer({
   if (fresh && a.fields) a.fields = listingFields(a.fields, item, entries, site);
   const f = a.fields;
   if ((fresh || edit) && f?.tags?.includes('reset')) {
-    if (isCloudReset(platformId, f.tags)) errors.push('reset');
-    else if ((fresh ? f.type : entry?.terms.type) !== 'perk') f.tags = f.tags.filter((tag) => tag !== 'reset');
+    if ((fresh ? f.type : entry?.terms.type) !== 'perk') f.tags = f.tags.filter((tag) => tag !== 'reset');
+    else if (isCloudReset(platformId, f.tags)) errors.push('reset');
   }
   if (a.verdict === 'update' && (!changed.length || (!Object.values(f ?? {}).some((v) => v != null) && !a.membership)))
     errors.push('nothing_changed');
