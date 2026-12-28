@@ -166,7 +166,9 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
       delete d.step;
     } else if (d.step === 'resolve') {
       const base = terms(item.platformId!, String(d.fields!.type));
-      const membership = membershipSchema.nullish().parse(d.fields!.membershipRequirement ?? w.membership);
+      const membership = membershipSchema
+        .nullish()
+        .parse(Object.hasOwn(d.fields!, 'membershipRequirement') ? d.fields!.membershipRequirement : w.membership);
       const facts = membership ? withMembershipFacts(base, membership, ['benefit']) : base;
       const result = await service.resolveIdentityTask(id, {
         facts,
@@ -200,6 +202,9 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
       r.state = 'waiting';
       delete d.step;
     } else if (r.state === 'parked') {
+      if (item.kind === 'offer' && a.verdict === 'park' && a.snippets.length) {
+        await pages(db, [{ offerId: w.offerId!, url: item.sourceUrl!, state: 'same', snippets: a.snippets }]);
+      }
       if (a.verdict === 'new' && item.kind === 'lead' && item.platformId && a.officialUrl)
         await db
           .prepare("insert or ignore into leads(origin,url,title,raw) values('telegram',?,?,?)")
@@ -279,7 +284,8 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       if (matches.some((m) => m.id === pid)) i.platformId = pid;
     }
   }
-  const v = i.platformId && a.verdict !== 'park' ? await vendor(db, i.platformId) : null;
+  const watchPark = i.kind === 'offer' && a.verdict === 'park';
+  const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId) : null;
   const entries = v?.entries.filter((e) => !(w.offerId === e.id && e.status === 'pending')) ?? [],
     target = entries.find((e) => e.id === a.entryId);
   const d: Detail = { answer: a, source: w, target, problems: [] };
@@ -292,8 +298,24 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     state = 'parked';
     a.reason = '需要先登记厂商';
     i.platformId = null;
-  } else if (a.verdict === 'park') state = 'parked';
-  else {
+  } else if (a.verdict === 'park') {
+    state = 'parked';
+    const verified: string[] = [];
+    if (watchPark && v) {
+      for (const { sourceText: text, sourceFetch: p } of input.pages) {
+        if (
+          page(p.originalUrl) !== page(i.sourceUrl) ||
+          !officialTier(p.originalUrl, v.platform, v.sources) ||
+          !officialTier(p.finalUrl, v.platform, v.sources)
+        )
+          continue;
+        const proof = await verifyFetchProvenance(p, p.originalUrl, p.finalUrl, text);
+        if (proof.valid && proof.direct) verified.push(...a.snippets.filter((q) => pageContains(text, q)));
+      }
+      a.officialUrl = i.sourceUrl;
+    }
+    a.snippets = [...new Set(verified)];
+  } else {
     const checked = [];
     for (const { sourceText: text, sourceFetch: p } of input.pages) {
       const proof = await verifyFetchProvenance(p, p.originalUrl, p.finalUrl, text);
@@ -304,6 +326,19 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         officialTier(p.originalUrl, v.platform, v.sources) &&
         officialTier(p.finalUrl, v.platform, v.sources);
       checked.push({ url: p.originalUrl, text, official: !!tier, tier });
+    }
+    // Keep the plain-language restriction when the draft has no mappable catalog selection.
+    const own = membershipSchema.safeParse(w.membership);
+    const unlisted = fresh && !a.membership && own.success && own.data.status === 'needs_review';
+    if (unlisted && a.fields?.valueText) {
+      const names = [
+        ...new Set([
+          ...(own.data.legacyText ?? []),
+          ...(i.terms?.requirements ?? []).filter((x) => x.startsWith('member:')).map((x) => x.slice(7)),
+        ]),
+      ];
+      const missing = names.filter((x) => x && !a.fields!.valueText!.includes(x));
+      if (missing.length) a.fields.valueText += '（需' + missing.join('、') + '）';
     }
     const problems = checkAnswer({
       item: i,
@@ -319,7 +354,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     if ((edit || fresh) && evidence && v) {
       if (a.fields?.tags?.includes('reset')) return refuse('reset');
       const changes: Record<string, unknown> = Object.fromEntries(
-        Object.entries(a.fields ?? {}).filter(([, val]) => val != null),
+        Object.entries(a.fields ?? {}).filter(([, val]) => fresh || val != null),
       );
       if (edit && !Object.keys(changes).length && !a.membership) return refuse('nothing_changed');
       if (a.membership) {
@@ -333,8 +368,14 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         };
       }
       const base = edit ? target?.terms : i.terms;
+      if (unlisted) {
+        const requirements = (a.fields?.requirements ?? []).filter((x) => !x.startsWith('member:'));
+        changes.requirements = requirements.length ? requirements : ['none'];
+      }
       try {
-        d.fields = await prepareMembershipFields(db, { requirements: base?.requirements ?? [] }, changes);
+        d.fields = unlisted
+          ? { ...changes, membershipRequirement: null }
+          : await prepareMembershipFields(db, { requirements: base?.requirements ?? [] }, changes);
       } catch {
         return refuse('membership');
       }
@@ -348,7 +389,11 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       const parsed = offerIn.safeParse({ ...base, ...d.fields, id: 'duty-preview', platformId: v.platform.id });
       if (!parsed.success) return refuse('invalid_fields');
       if (fresh) {
-        const blocks = blocking(checkOffer(parsed.data));
+        let blocks = blocking(checkOffer({ ...parsed.data, ...w.money }));
+        if (blocks.some((b) => b.field === 'valuation')) {
+          Object.assign(d.fields, { usdEstimate: null, usdMax: null, valuation: null });
+          blocks = blocking(checkOffer({ ...parsed.data, usdEstimate: null, usdMax: null, valuation: null }));
+        }
         if (blocks.length) return refuse(...blocks.map((b) => 'block:' + b.field));
         if (i.kind === 'lead') state = 'parked';
         else {

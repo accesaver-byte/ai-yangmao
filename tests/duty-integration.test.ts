@@ -317,3 +317,49 @@ it('suppresses an owner-refused update and publishes different terms after one o
     f.sqlite.close();
   }
 });
+
+it('keeps parked offers watched and asks again only when a verified passage changes', async () => {
+  const f = fixture();
+  try {
+    const { api } = localRoutes(f);
+    await f.seed('watched', 'live');
+    const calls: string[] = [];
+    let passage = 'Vendor trial for registered users.';
+    async function run() {
+      const read = pageReader(async (url) => ({
+        text: passage + ' Official terms of service.'.repeat(12),
+        originalUrl: url,
+        finalUrl: url,
+        fetchedUrl: url,
+        via: 'direct',
+        sourceVerified: true,
+      }));
+      const judge: Judge = async ({ items }) =>
+        items.map(({ item }) => {
+          calls.push(item.ref);
+          return { ...parked(item.ref), officialUrl: item.sourceUrl, snippets: [passage, 'never on the page'] };
+        });
+      const result = await runDuty(
+        { api, judge, read, now: Date.now, log: () => {} },
+        { minutes: 75, maxCalls: 5, backfill: 5 },
+      );
+      expect(result.ok).toBe(true);
+      expect(result.stats.checked).toBe(1);
+    }
+    await run();
+    expect(calls).toHaveLength(1);
+    expect(f.sqlite.prepare('select snippets_json from offer_passages').get()).toEqual({
+      snippets_json: JSON.stringify([passage]),
+    });
+    await run();
+    expect(calls).toHaveLength(1);
+    for (let i = 0; i < 4; i++) {
+      passage = 'Updated benefit number ' + i + '.';
+      await run();
+    }
+    expect(calls).toHaveLength(5);
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});

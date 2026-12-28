@@ -176,7 +176,11 @@ export class IdentityService {
   if(!oldVersion)throw new IdentityError(409,'editable fact baseline missing');
   const proposal=await this.db.prepare('SELECT candidate,manual_fields,updated_at FROM offer_proposals WHERE offer_id=?').bind(offerId).first<{candidate:string;manual_fields:string;updated_at:string}>();
   const base=proposal?{...original,...JSON.parse(proposal.candidate)}:task&&!entity.current_approved_version_id?{...original,...JSON.parse(oldVersion.display_candidate_json)}:original;
-  try {input.fields=await prepareMembershipFields(this.db,base,input.fields);}catch(error){if(error instanceof MembershipError)throw new IdentityError(error.status,error.message);throw error;}
+  // Duty may remove only an unconfirmed mapping from an initial draft, never a confirmed requirement or a live term.
+  const unmappedDraft=dutyUpdate&&input.actor==='policy:duty-v1'&&task?.kind==='initial'&&!entity.current_approved_version_id
+   &&base.membershipRequirement?.status==='needs_review'&&input.fields.membershipRequirement===null
+   &&Array.isArray(input.fields.requirements)&&input.fields.requirements.every(r=>typeof r==='string'&&!r.startsWith('member:'));
+  try {if(!unmappedDraft)input.fields=await prepareMembershipFields(this.db,base,input.fields);}catch(error){if(error instanceof MembershipError)throw new IdentityError(error.status,error.message);throw error;}
   const parsed=validateStoredOffer({...base,...input.fields,id:offerId,platformId:entity.platform_id});
   if(!parsed.success)throw new IdentityError(400,'edited offer is invalid');
   let facts=canonicalTermsSchema.parse(input.identityFacts??JSON.parse(oldVersion.facts_json));

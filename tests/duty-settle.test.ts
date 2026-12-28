@@ -173,3 +173,82 @@ it('updates a legacy listing with all facts unknown', async () => {
   });
   expect(f.sqlite.prepare('select models from offers').get()).toEqual({ models: JSON.stringify(models) });
 });
+it('lists without broken dollar values and clears a pending unmapped plan while retaining the name', async () => {
+  const r = await listing(f);
+  const membership = {
+    schemaVersion: 'membership-v1',
+    status: 'needs_review',
+    catalogRevision: 0,
+    anyOf: [],
+    legacyText: ['Vendor Plus'],
+    evidenceUrls: [],
+  };
+  f.sqlite
+    .prepare(
+      "update benefit_versions set display_candidate_json=json_set(display_candidate_json,'$.usdEstimate',20,'$.usdMax',40,'$.valuation',null,'$.membershipRequirement',json(?),'$.requirements',json(?))",
+    )
+    .run(JSON.stringify(membership), JSON.stringify(['member:Vendor Plus']));
+  f.sqlite
+    .prepare('update offers set usd_estimate=20,usd_max=40,membership_requirement=?,requirements=?')
+    .run(JSON.stringify(membership), JSON.stringify(['member:Vendor Plus']));
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  due();
+  expect(await settle()).toMatchObject({ published: 1 });
+  expect(
+    f.sqlite.prepare('select review_state,usd_estimate,usd_max,valuation,membership_requirement,value_text from offers').get(),
+  ).toEqual({
+    review_state: 'approved',
+    usd_estimate: null,
+    usd_max: null,
+    valuation: null,
+    membership_requirement: null,
+    value_text: expect.stringContaining('Vendor Plus'),
+  });
+});
+it('accepts an official post naming a free feature without numbers on a registered non-crawled source', async () => {
+  const { request } = await import('./duty-fixture');
+  const { sha256 } = await import('../src/shared/identity/normalize');
+  const address = 'https://mp.weixin.qq.com/s/registered';
+  f.sqlite
+    .prepare("insert into sources(id,platform_id,kind,url,tier,enabled) values('manual-wechat','vendor','manual',?,'official',0)")
+    .run(address);
+  await f.seed('trial', 'initial', { requirements: ['unknown'] });
+  const r = await request(f, 'card', { verdict: 'new' }, address);
+  const quote = '新用户可免费体验 Genkai 视频转动漫';
+  r.pages[0].sourceText = quote;
+  r.pages[0].sourceFetch.contentHash = await sha256(quote);
+  r.answer.snippets = [quote];
+  const fields = Object.fromEntries(Object.keys((await f.call('work?kind=card')).body.items[0].terms).map((k) => [k, null]));
+  r.answer.fields = {
+    ...fields,
+    title: 'Genkai 视频转动漫',
+    type: 'trial',
+    valueText: '新用户可免费体验 Genkai 视频转动漫，次数官方未写明',
+  };
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  due();
+  expect(await settle()).toMatchObject({ published: 1 });
+});
+it('retains unmapped membership names when an identity card creates a new draft', async () => {
+  const { request } = await import('./duty-fixture');
+  const membershipRequirement = {
+    schemaVersion: 'membership-v1',
+    status: 'needs_review',
+    catalogRevision: 0,
+    anyOf: [],
+    legacyText: ['Cloud Premium'],
+    evidenceUrls: [],
+  };
+  await f.seed('member', 'identity', { membershipRequirement, requirements: ['member:Cloud Premium'] });
+  const r = await request(f, 'card', {
+    verdict: 'new',
+    fields: { title: '会员福利', type: 'perk', valueText: '可领取免费 API 额度' },
+  });
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  due();
+  expect(await settle()).toMatchObject({ published: 1 });
+  expect(f.sqlite.prepare('select membership_requirement,value_text from offers').get()).toMatchObject({
+    membership_requirement: null,
+    value_text: expect.stringContaining('Cloud Premium'),
+  });
+});

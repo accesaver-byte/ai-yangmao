@@ -157,17 +157,19 @@ it('counts items left by the clock and budget', async () => {
   expect((await f.run()).stats.left).toBe(9);
   expect((await fixture([item('card', 'one')]).run({ ...opts, maxCalls: 0 })).stats.left).toBe(1);
 });
-it('returns refusal codes once then parks', async () => {
+it('returns refusal codes twice then parks', async () => {
   const f = fixture([item('card', 'one')]);
   f.judge.mockImplementation(async () => [
     { ...parked('card:one'), verdict: 'reject', rejectCategory: 'non_ai' },
   ]);
   f.decide
     .mockReturnValueOnce({ state: 'refused', problems: ['guard'] })
+    .mockReturnValueOnce({ state: 'refused', problems: ['guard'] })
     .mockReturnValueOnce({ state: 'refused', problems: ['guard'] });
   expect((await f.run()).stats.parked).toBe(1);
-  expect(f.judge).toHaveBeenCalledTimes(2);
+  expect(f.judge).toHaveBeenCalledTimes(3);
   expect(f.judge.mock.calls[1][0].problems).toEqual({ 'card:one': ['guard'] });
+  expect(f.judge.mock.calls[2][0].problems).toEqual({ 'card:one': ['guard'] });
   expect(f.decisions.at(-1).answer.verdict).toBe('park');
 });
 it('never retries a changed revision', async () => {
@@ -291,7 +293,7 @@ it('enables search for mixed batches including retries', async () => {
   f.decide.mockReturnValue({ state: 'refused', problems: ['retry'] });
   f.judge.mockImplementation(async (b) => b.items.map(({ item }) => parked(item.ref)));
   await f.run();
-  expect(f.judge.mock.calls.map(([b]) => b.search)).toEqual([true, true]);
+  expect(f.judge.mock.calls.map(([b]) => b.search)).toEqual([true, true, true]);
 });
 it('parks watched pages without inventing passages', async () => {
   const f = fixture([item('offer', 'changed')]);
@@ -395,7 +397,7 @@ it('reports an unrecorded successful run if both finish attempts fail', async ()
   expect(await f.run()).toMatchObject({ ok: false, note: expect.stringContaining('收尾') });
   expect(JSON.stringify(f.log.mock.calls)).not.toContain('private failure');
 });
-it('parks with a readable reason and logs the second refusal codes', async () => {
+it('parks with a readable reason and logs the final refusal codes', async () => {
   const f = fixture([item('card', 'one')]);
   f.judge.mockImplementation(async () => [
     { ...parked('card:one'), verdict: 'reject', rejectCategory: 'non_ai' },
@@ -403,8 +405,28 @@ it('parks with a readable reason and logs the second refusal codes', async () =>
   const refused = ['new_facts:50', 'quote_missing:amount', 'unknown_code'];
   f.decide
     .mockReturnValueOnce({ state: 'refused', problems: ['first'] })
+    .mockReturnValueOnce({ state: 'refused', problems: ['second'] })
     .mockReturnValueOnce({ state: 'refused', problems: refused });
   await f.run();
   expect(f.decisions.at(-1).answer.reason).toMatch(/^核对未通过：.*50.*额度.*unknown_code/);
   expect(f.log).toHaveBeenCalledWith(JSON.stringify({ ref: 'card:one', refused }));
+});
+it('accepts the third answer once a fabricated number is removed', async () => {
+  const f = fixture([item('card', 'one')]);
+  f.judge.mockImplementation(async () => [
+    {
+      ...parked('card:one'),
+      verdict: 'new',
+      officialUrl: 'https://example.org/one',
+      snippets: ['new passage'],
+      fields: {
+        title: '试用',
+        type: 'trial',
+        valueText: f.judge.mock.calls.length === 3 ? '免费体验' : '免费体验 200 次',
+      } as any,
+    },
+  ]);
+  expect((await f.run()).stats).toMatchObject({ calls: 3, done: 1, refused: 2, parked: 0 });
+  expect(f.judge.mock.calls[2][0].problems).toEqual({ 'card:one': ['value_not_quoted:200'] });
+  expect(f.decisions[0].answer.fields.valueText).toBe('免费体验');
 });

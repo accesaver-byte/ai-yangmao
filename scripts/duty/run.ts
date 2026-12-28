@@ -274,13 +274,11 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       search: items.some((i) => !i.pages.some((p) => p.official)),
       remainingMs,
     };
-    let retried = false;
-    batch.reserveRetry = () => {
-      retried = true;
-      return reserve();
-    };
+    batch.reserveRetry = reserve;
     async function submit(item: DutyItem, answer: DutyAnswer): Promise<string[]> {
       const pages = sources.get(item.ref)!;
+      if (answer.verdict === 'park' && item.kind === 'offer')
+        answer = { ...answer, officialUrl: item.sourceUrl };
       await add(item, answer.officialUrl);
       if (expired()) return [];
       const views = await Promise.all(pages.map((p) => evidence(p, vendor)));
@@ -322,7 +320,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }
       return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
     }
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       if (!reserve()) return;
       const answers = await judge(batch);
       const problems: Record<string, string[]> = {};
@@ -331,7 +329,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         const answer = answers.find((a) => a.ref === item.ref) ?? parked(item.ref);
         const errors = await submit(item, answer);
         if (!errors.length) continue;
-        if (attempt || retried) {
+        if (attempt === 2) {
           log(JSON.stringify({ ref: item.ref, refused: errors }));
           await submit(item, {
             ...parked(item.ref),

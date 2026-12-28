@@ -8,12 +8,14 @@ import { leadReviewVersion } from '../../shared/lead-review';
 import { shortCode } from '../admin';
 import { readMembershipCatalog } from '../membership';
 export const resetSources = new Set(Object.values(AIHOT_RESET_PROFILES).map((x) => x.source));
-type Display = Partial<DutyTerms> & {
-  membershipRequirement?: unknown;
-  platformId?: string;
-  evidence?: Evidence;
-  sourceId?: string | null;
-};
+type Money = { usdEstimate?: number | null; usdMax?: number | null; valuation?: unknown };
+type Display = Partial<DutyTerms> &
+  Money & {
+    membershipRequirement?: unknown;
+    platformId?: string;
+    evidence?: Evidence;
+    sourceId?: string | null;
+  };
 function terms(o: Display): DutyTerms {
   return {
     title: o.title ?? '',
@@ -79,13 +81,11 @@ export async function vendor(db: D1Database, id: string) {
         .prepare('select profile_json from platform_profiles where platform_id=?')
         .bind(id)
         .first<string>('profile_json')) ?? '',
-    sources: await d
-      .select({ url: sources.url, tier: sources.tier })
-      .from(sources)
-      .where(and(eq(sources.platformId, id), eq(sources.enabled, true))),
+    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(eq(sources.platformId, id)),
   };
 }
 export type Work = {
+  money?: Money;
   membership?: unknown;
   item: DutyItem;
   candidateId?: string;
@@ -131,6 +131,7 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
     }
     result.set(r.id, {
       membership: o.membershipRequirement,
+      money: { usdEstimate: o.usdEstimate, usdMax: o.usdMax, valuation: o.valuation },
       candidateId: r.candidate,
       taskKind: r.kind,
       offerId: r.offer,
@@ -253,7 +254,10 @@ export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string)
       !excluded.results.some(
         (x) =>
           x.ref === i.ref &&
-          (x.state !== 'parked' || (x.revision === i.revision && (x.n >= 3 || Date.parse(x.last) > Date.now() - 259200000))),
+          (x.state !== 'parked' ||
+            (!(i.kind === 'offer' && i.snippets?.length) &&
+              x.revision === i.revision &&
+              (x.n >= 3 || Date.parse(x.last) > Date.now() - 259200000))),
       ),
   );
 }

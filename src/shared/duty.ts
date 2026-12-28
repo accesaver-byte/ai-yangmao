@@ -94,7 +94,7 @@ const fields = z.strictObject({
   tags: l,
 });
 const aspect = z.strictObject({ state: z.enum(['same', 'changed', 'not_mentioned']), now: t, quote: t });
-export const dutyAnswer: z.ZodType<DutyAnswer> = z.strictObject({
+const wireAnswer = z.strictObject({
   ref: s,
   verdict: z.enum(['same', 'update', 'ended', 'new', 'reject', 'park']),
   entryId: t,
@@ -115,8 +115,31 @@ export const dutyAnswer: z.ZodType<DutyAnswer> = z.strictObject({
   rejectCategory: z.enum(REASON_CATEGORIES).nullable(),
   reason: s,
 });
+// Keep every property required in the judge schema. A sparse new listing arriving via HTTP
+// uses the same nulls as the judge, and still goes through the strict object validator.
+const optionalListingFields = Object.fromEntries(
+  fields
+    .keyof()
+    .options.filter((k) => !['title', 'valueText', 'type'].includes(k))
+    .map((k) => [k, null]),
+);
+export const dutyAnswer: z.ZodType<DutyAnswer> = z.preprocess((input) => {
+  if (
+    input &&
+    typeof input === 'object' &&
+    'verdict' in input &&
+    input.verdict === 'new' &&
+    'fields' in input &&
+    input.fields &&
+    typeof input.fields === 'object' &&
+    !Array.isArray(input.fields)
+  ) {
+    return { ...input, fields: { ...optionalListingFields, ...input.fields } };
+  }
+  return input;
+}, wireAnswer);
 export function answerJsonSchema(): object {
-  const { $schema, ...schema } = z.toJSONSchema(z.strictObject({ answers: z.array(dutyAnswer) }));
+  const { $schema, ...schema } = z.toJSONSchema(z.strictObject({ answers: z.array(wireAnswer) }));
   return schema;
 }
 export function page(url: string | null) {
@@ -214,12 +237,12 @@ function unsafe(body: string, q: string, pages: DutyPage[], entry?: DutyEntry) {
     pages.filter((p) => p.official).flatMap((p) => p.text.toLowerCase().match(/\b(?:[\w-]+\.)+[a-z]{2,}\b/g) ?? []),
   );
   for (const [host] of body.toLowerCase().matchAll(/\b(?:[\w-]+\.)+[a-z]{2,}\b/g))
-    if (!mentioned.has(host) && !hosts.some((h) => h === host || host.endsWith('.' + h))) return true;
+    if (!mentioned.has(host) && !hosts.some((h) => h === host || host.endsWith('.' + h))) return host;
   for (const [, code] of body.matchAll(/(?:兑换码|优惠码|\bcode\b)\s*[:：]?\s*([a-z0-9]{5,})/gi))
-    if (!q.includes(code)) return true;
-  return /https?:|[\w.-]+@[\w.-]+|\+?\d(?:[ ()-]*\d){9,}|加\s*(?:微信|QQ)|加群|进群|微信号|QQ\s*(?:群|\d{5,})/i.test(
+    if (!q.includes(code)) return code;
+  return /https?:\/\/[^\s]+|https?:|[\w.-]+@[\w.-]+|\+?\d(?:[ ()-]*\d){9,}|加\s*(?:微信|QQ)|加群|进群|微信号|QQ\s*(?:群|\d{5,})/i.exec(
     body.replace(/\d{4}-\d\d-\d\d/g, ' '),
-  );
+  )?.[0];
 }
 const monthPattern = months.map((m) => m.slice(0, 3) + '(?:' + m.slice(3) + ')?').join('|');
 const englishDate = new RegExp(
@@ -320,12 +343,43 @@ function fallbackZone(item: DutyItem, entries: DutyEntry[], site?: string | null
     if (z?.trim()) zones.set(z, (zones.get(z) ?? 0) + 1);
   const preferred = [...zones].sort((a, b) => b[1] - a[1])[0]?.[0];
   if (preferred) return preferred;
-  const mainland =
+  return isMainland(item, site) ? 'Asia/Shanghai' : 'America/Los_Angeles';
+}
+function isMainland(item: DutyItem, site?: string | null) {
+  return (
     [site, item.sourceUrl].some((u) => u && URL.canParse(u) && new URL(u).hostname.endsWith('.cn')) ||
     /中国大陆|中国内地|大陆地区|国内版|国区|中国区|人民币|微信支付|支付宝|中国大陆手机号|备案|国内服务|mainland china/i.test(
       [item.title, item.text, ...item.quotes].join(' '),
-    );
-  return mainland ? 'Asia/Shanghai' : 'America/Los_Angeles';
+    )
+  );
+}
+function listingFields(f: NonNullable<DutyAnswer['fields']>, item: DutyItem, entries: DutyEntry[], site?: string | null) {
+  const own = item.terms;
+  const fallback = isMainland(item, site) ? 'none' : 'net';
+  const req = f.requirements?.length ? f.requirements : own?.requirements?.length ? own.requirements : [fallback];
+  const requirements = [...new Set(req.map((x) => (x === 'unknown' ? fallback : x)))];
+  return {
+    ...f,
+    modalities: f.modalities?.length ? f.modalities : own?.modalities?.length ? own.modalities : ['text'],
+    models: f.models ?? own?.models ?? [],
+    tags: f.tags ?? own?.tags ?? [],
+    steps: f.steps ?? own?.steps ?? [],
+    audience: f.audience?.trim() || own?.audience || 'unclear',
+    claimMethod: f.claimMethod?.trim() || own?.claimMethod || 'signup',
+    requirements: requirements.length > 1 ? requirements.filter((x) => x !== 'none') : requirements,
+    claimStart: f.claimStart ?? own?.claimStart ?? null,
+    claimEnd: f.claimEnd ?? own?.claimEnd ?? null,
+    creditValidity: f.creditValidity ?? own?.creditValidity ?? null,
+    endKind: f.endKind?.trim() || own?.endKind || 'unknown',
+    sourceTz: f.sourceTz?.trim() || fallbackZone(item, entries, site),
+  };
+}
+function dateSupported(key: string, proof: string, known: DateFact[]) {
+  const md = key.slice(-5),
+    year = key.length === 10 ? key.slice(0, 4) : '';
+  const matching = known.filter((x) => x.md === md);
+  if (matching.length) return matching.some((x) => !year || !x.year || x.year === year);
+  return quotedDate(year ? key : '0-' + md, proof);
 }
 /** Sanitize answer in place so the program and Worker persist only the evidence and edits that survived. */
 export function checkAnswer({
@@ -350,7 +404,10 @@ export function checkAnswer({
   const official = pages.filter((p) => p.official && page(p.url) && page(p.url) === page(a.officialUrl)),
     quotes: string[] = [],
     changed = ASPECTS.filter((k) => a.aspects[k].state === 'changed');
-  if ((edit || fresh) && !official.length) errors.push('official_page_missing');
+  if ((edit || fresh) && !official.length)
+    errors.push(
+      'official_page_missing' + (a.officialUrl && URL.canParse(a.officialUrl) ? ':' + new URL(a.officialUrl).hostname : ''),
+    );
   if (edit || fresh || item.kind === 'offer') {
     for (const snippet of a.snippets) if (official.some((p) => pageContains(p.text, snippet))) quotes.push(snippet);
     if (!quotes.length) errors.push('snippets_missing');
@@ -383,24 +440,15 @@ export function checkAnswer({
     }
     if (!changed.includes('audience')) a.membership = null;
   }
-  if (fresh && a.fields && !a.fields.sourceTz?.trim()) a.fields = { ...a.fields, sourceTz: fallbackZone(item, entries, site) };
+  if (fresh && a.fields) a.fields = listingFields(a.fields, item, entries, site);
   const f = a.fields;
   if (a.verdict === 'update' && (!changed.length || (!Object.values(f ?? {}).some((v) => v != null) && !a.membership)))
     errors.push('nothing_changed');
   if (a.verdict === 'ended' && (!changed.includes('available') || !f?.claimEnd || f.endKind !== 'date'))
     errors.push('ended_without_proof');
   if (fresh) {
-    for (const k of fields.keyof().options) {
-      if (['creditValidity', 'claimStart', 'sourceTz'].includes(k) || (k === 'claimEnd' && f?.endKind !== 'date')) continue;
-      const v = f?.[k];
-      if (
-        v == null ||
-        (typeof v === 'string' && !v.trim()) ||
-        (k === 'requirements' && f?.requirements?.includes('unknown')) ||
-        (k === 'type' && !OFFER_TYPES.some((x) => x === v))
-      )
-        errors.push('incomplete:' + k);
-    }
+    for (const k of ['title', 'valueText', 'type'] as const)
+      if (!f?.[k]?.trim() || (k === 'type' && !OFFER_TYPES.some((t) => t === f.type))) errors.push('incomplete:' + k);
     for (const e of entries)
       if (
         (rank(item, e) >= 2 ||
@@ -411,32 +459,70 @@ export function checkAnswer({
         errors.push('similar_unexplained:' + e.id);
   }
   if (f && (edit || fresh)) {
-    const description = [f.title, f.valueText, f.creditValidity].join('\n'),
-      steps = (f.steps ?? []).join('\n');
-    const old = edit ? entry?.terms : null,
-      q = quotes.join('\n'),
-      prior = [old?.title, old?.valueText, old?.creditValidity, ...(old?.steps ?? [])].join('\n');
-    if (unsafe([description, steps].join('\n').normalize('NFKC'), q, pages, entry)) errors.push('public_text');
-    const models = [...(item.terms?.models ?? []), ...(entry?.terms.models ?? []), ...(f.models ?? [])];
-    function validateAmounts(body: string, proof: string) {
-      if (!body.trim()) return;
-      const known = benefitFacts(proof, models),
-        candidate = benefitFacts(body, models);
-      for (const date of candidate.dates)
-        if (
-          !known.dates.some((x) => x.md === date.md && (!date.year || !x.year || date.year === x.year)) &&
-          !quotedDate(date.year ? date.key : '0-' + date.md, proof)
-        )
-          errors.push('date_not_quoted:' + date.key);
-      for (const n of candidate.numbers) if (!known.numbers.has(n)) errors.push('value_not_quoted:' + n);
+    const old = edit ? entry?.terms : null;
+    const prior = [old?.title, old?.valueText, old?.creditValidity, old?.claimStart, old?.claimEnd, ...(old?.steps ?? [])].join(
+      '\n',
+    );
+    const proof = [...official.map((p) => p.text), ...quotes, prior].join('\n');
+    const folded = foldText(proof),
+      previous = modelSet(old?.models);
+    const supported = (m: string) =>
+      !!foldText(m) && (folded.includes(foldText(m)) || [...modelSet([m])].some((k) => previous.has(k)));
+    const models = [...(item.terms?.models ?? []), ...(old?.models ?? []), ...(f.models ?? [])].filter(supported);
+    const known = benefitFacts(proof, models);
+    function missing(body: string, source = proof, evidence = known) {
+      const result: string[] = [],
+        facts = benefitFacts(body, models);
+      for (const date of facts.dates)
+        if (!dateSupported(date.key, source, evidence.dates)) result.push('date_not_quoted:' + date.key);
+      for (const n of facts.numbers) if (!evidence.numbers.has(n)) result.push('value_not_quoted:' + n);
+      return result;
     }
-    validateAmounts(description, q + '\n' + prior);
-    validateAmounts(steps, official.map((p) => p.text).join('\n'));
-    for (const m of f.models ?? [])
-      if (!foldText(q).includes(foldText(m)) && [...modelSet([m])].some((key) => !modelSet(old?.models).has(key)))
-        errors.push('value_not_quoted:' + m);
-    for (const k of ['claimStart', 'claimEnd'] as const)
-      if (f[k] && f[k] !== old?.[k] && !quotedDate(f[k], q)) errors.push('date_not_quoted:' + f[k]);
+    if (fresh && f.creditValidity) {
+      const facts = benefitFacts(f.creditValidity, models);
+      if (
+        missing(f.creditValidity).length ||
+        (!facts.numbers.size && !facts.dates.length && !foldText(proof).includes(foldText(f.creditValidity)))
+      )
+        f.creditValidity = null;
+    }
+    const body = [f.title, f.valueText, f.creditValidity, ...(f.steps ?? [])].join('\n').normalize('NFKC');
+    const offending = unsafe(body, quotes.join('\n'), pages, entry);
+    if (offending) errors.push('public_text:' + offending);
+    errors.push(...missing(body));
+    // The rest of a pricing page may describe unrelated plans. Changed benefits and deadlines need their own evidence.
+    if (edit) {
+      for (const key of ['amount', 'deadline'] as const) {
+        const aspect = a.aspects[key];
+        if (aspect.state !== 'changed' || !aspect.quote) continue;
+        const source = aspect.quote + '\n' + prior,
+          confirmed = benefitFacts(source, models);
+        errors.push(...missing(aspect.now ?? '', source, confirmed));
+        const introduced = benefitFacts([f.title, f.valueText, f.creditValidity].join('\n'), models);
+        if (key === 'amount')
+          for (const n of introduced.numbers) if (!confirmed.numbers.has(n)) errors.push('value_not_quoted:' + n);
+        if (key === 'deadline')
+          for (const date of introduced.dates)
+            if (!dateSupported(date.key, source, confirmed.dates)) errors.push('date_not_quoted:' + date.key);
+      }
+    }
+    if (fresh) f.models = (f.models ?? []).filter(supported);
+    else for (const m of f.models ?? []) if (!supported(m)) errors.push('value_not_quoted:' + m);
+    const deadlineProof =
+      edit && (changed.includes('deadline') || changed.includes('available'))
+        ? ((changed.includes('deadline') ? a.aspects.deadline.quote : a.aspects.available.quote) ?? '')
+        : proof;
+    const dates = deadlineProof === proof ? known.dates : benefitFacts(deadlineProof, models).dates;
+    for (const k of ['claimStart', 'claimEnd'] as const) {
+      const value = f[k];
+      if (value && value !== old?.[k] && (!/^\d{4}-\d\d-\d\d$/.test(value) || !dateSupported(value, deadlineProof, dates))) {
+        if (fresh) {
+          f[k] = null;
+          if (k === 'claimEnd') f.endKind = 'unknown';
+        } else errors.push('date_not_quoted:' + value);
+      }
+    }
+    if (fresh && !f.claimEnd && f.endKind === 'date') f.endKind = 'unknown';
   }
   return [...new Set(errors)];
 }

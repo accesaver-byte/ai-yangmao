@@ -37,7 +37,7 @@ it('checks media provenance', async () => {
     { ...r.answer, officialUrl: 'https://media.example/article' },
     'https://media.example/article',
   );
-  expect((await submit(f, media)).problems).toContain('official_page_missing');
+  expect((await submit(f, media)).problems).toContain('official_page_missing:media.example');
 });
 it('fills an initial draft without creating another', async () => {
   const r = await listing(f);
@@ -329,4 +329,17 @@ it('guards reciprocal pending closures in the same mutation as rejection', async
     }),
   );
   expect(row("select count(*) n from offers where review_state='pending'")).toEqual({ n: 1 });
+});
+it('does not let a fabricated capture become a parked baseline', async () => {
+  await f.seed('live', 'live');
+  const r = await request(f, 'offer');
+  r.pages[0].sourceText += ' extra';
+  expect(await submit(f, r)).toMatchObject({ state: 'parked' });
+  expect(row('select count(*) n from offer_passages')).toEqual({ n: 0 });
+});
+it('keeps the no-baseline park cooldown', async () => {
+  await f.seed('live', 'live');
+  const r = await request(f, 'offer', { snippets: [] });
+  expect(await submit(f, r)).toMatchObject({ state: 'parked' });
+  expect((await f.call('work?kind=offer')).body.items).toEqual([]);
 });
