@@ -81,8 +81,8 @@ const fmt = (d: Date, tz: string) => {
   return `${p.month}月${p.day}日 ${p.hour}:${p.minute}`;
 };
 function deadline(it: Item): string {
-  if (it.endKind === 'standing') return '长期可领';
-  if (it.endKind !== 'date' || !it.claimEnd) return '官方未注明截止日期';
+  if (it.endKind === 'standing' && !it.claimEnd) return '长期可领';
+  if (it.endKind === 'unknown' || !it.claimEnd) return '官方未注明截止日期';
   const end = zonedTime(it.claimEnd, '23:59:59', it.sourceTz);
   const official = `${Number(it.claimEnd.slice(5, 7))}月${Number(it.claimEnd.slice(8, 10))}日 23:59（${TZ[it.sourceTz] ?? it.sourceTz}）`;
   return it.sourceTz === 'Asia/Shanghai' ? official : `${official}，即北京时间 ${fmt(end, 'Asia/Shanghai')}`;

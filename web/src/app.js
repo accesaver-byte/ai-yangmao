@@ -111,7 +111,8 @@ function holidayPast(h) {
   }
   return uniq(names).join('、');
 }
-const isLimited = o => o.ty !== 'standing' && o.ty !== 'apply';
+const isLimited = o => o.ek === 'date' || isTypeLimited(o.ty);
+const pastDeadline = (o, at = new Date()) => o.ek === 'date' && endInstant(o) < at;
 /* 预告（2026-10-23）：重置的落地时限、或官方写明的开放时间；没写时间的预告只在公布后 14 天内算即将开始，之后交管理员核对。 */
 const UPCOMING_UNDATED_DAYS = 14;
 const comingBy = o => { const ev = o.evidence || {}; if (ev.landsBy) return Date.parse(ev.landsBy); const up = ev.upcoming; if (!up) return NaN; return up.by ? Date.parse(up.by) : Date.parse(up.announcedAt) + UPCOMING_UNDATED_DAYS * 864e5; };
@@ -119,7 +120,7 @@ const comingLabel = o => { const ev = o.evidence || {}, by = ev.landsBy || ev.up
 function statusOf(o, k = 0) {
   const at = k === 0 ? new Date() : dayAt(k);
   if (o.withdrawnAt && Date.parse(o.withdrawnAt) <= at.getTime()) return 'ended';
-  if (o.ek === 'date' && endInstant(o).getTime() < at.getTime()) return 'ended';
+  if (pastDeadline(o, at)) return 'ended';
   if (comingBy(o) > at.getTime()) return 'upcoming'; // announced, not live yet
   if (o.ty === 'standing') return 'standing';
   if (o.ty === 'apply') return 'open';
@@ -313,6 +314,7 @@ function leftText(o) {
   if (st === 'ended') { const effectiveAt = oneTimeEffectiveAt(o); return effectiveAt ? `${effectiveAt}生效 · 单次发放` : actualEnd(o) ? `${md(actualEnd(o))}结束` : '已结束'; }
   if (st === 'upcoming') return o.s === 1 ? '明天开始' : `${o.s} 天后开始`;
   if (st === 'stale') return `${Math.round(-o.vf)} 天未核验成功`;
+  if (o.ek === 'date' && (st === 'standing' || st === 'open')) return `${md(dayAt(o.e))}截止`;
   if (st === 'standing') return `常驻 · ${ago(o.vf)}核验`;
   if (st === 'open') return '长期开放申请';
   if (o.evidence?.claimEndDerivation) { const window = countdownWindow(o); if (window) return `${estimatedCountdown(window)} · 截止估算`; }
@@ -345,7 +347,7 @@ const etagSvg = col => `<svg viewBox="0 0 14 16" aria-hidden="true"><rect x="4.5
 const etag = ty => `<span class="etag">${etagSvg(typeVar(ty))}${TYPES[ty].l}</span>`;
 function stChip(o) {
   const s = statusOf(o);
-  let m = ST[s];
+  let m = o.ek === 'date' && (s === 'standing' || s === 'open') ? ST.active : ST[s];
   if (s === 'ending' && o.e === 0) m = { l: '今天结束', i: '!', c: 'critical' };
   return `<span class="st ${m.c}"><b>${m.i}</b>${m.l}</span>`;
 }
@@ -810,7 +812,7 @@ function drawMonths(months) {
 }
 function renderDayList() {
   const dt = new Date(CAL.sel + 'T00:00:00'), k = dayIdx(dt), s = dayStats(k);
-  const standN = view(OFFERS.filter(o => o.ty === 'standing' && Date.parse(o.discoveredAt) < dayAt(k + 1).getTime() && statusOf(o, k) === 'standing')).length;
+  const standN = view(OFFERS.filter(o => o.ty === 'standing' && !isLimited(o) && Date.parse(o.discoveredAt) < dayAt(k + 1).getTime() && statusOf(o, k) === 'standing')).length;
   const when = k === 0 ? '今天' : k < 0 ? `${-k} 天前` : `${k} 天后`;
   $('#dayList').innerHTML = secH(`${md(dt)} 周${WD[dt.getDay()]} · ${when}`, `当天有效 ${s.n} 条限时羊毛；另有 ${standN} 项常驻额度`) + summaryHtml(s.list) +
     (s.hol ? `<p class="small"><span class="sample">${s.hol.n}</span> ${s.hol.past ? `往年这个时候发过羊毛的平台：${s.hol.past}` : '节日前后常有厂商发羊毛，留意推送'}</p>` : '') +
@@ -829,7 +831,7 @@ function pTimeline() {
   const rows = rowsIds.map(id => PMAP[id].name);
   const h = rows.length * 34 + 90;
   main().innerHTML = ribbon() + ph('时间线', '每个平台一行，横条是活动的起止时间。竖线是今天，描边的是 3 天内结束的活动。往前拖动可以看历史活动。') +
-    `<div class="legend" style="margin-bottom:10px">${Object.keys(TYPES).filter(isTypeLimited).map(t => `<span><i class="sw" style="background:${typeVar(t)}"></i>${TYPES[t].l}</span>`).join('')}<span><i class="sw" style="background:linear-gradient(90deg,var(--muted),transparent)"></i>截止未知</span></div>
+    `<div class="legend" style="margin-bottom:10px">${Object.keys(TYPES).filter(t => isTypeLimited(t) || items.some(o => o.ty === t)).map(t => `<span><i class="sw" style="background:${typeVar(t)}"></i>${TYPES[t].l}</span>`).join('')}<span><i class="sw" style="background:linear-gradient(90deg,var(--muted),transparent)"></i>截止未知</span></div>
     <div class="card" style="padding:10px 6px"><div class="chart" id="cGantt" style="height:${h}px"></div></div>
     <p class="small muted">可以拖动下方滑块或用触控板缩放时间范围。点横条看详情。</p>`;
   const data = items.map(o => {
@@ -930,7 +932,7 @@ function pAll() {
 
 /* ---------- 常驻额度库 ---------- */
 function pLibrary() {
-  const list = view(OFFERS.filter(o => o.ty === 'standing'));
+  const list = view(OFFERS.filter(o => o.ty === 'standing' && !pastDeadline(o)));
   const available = list.filter(claimable);
   const totals = pid => valueSummary(available.filter(o => o.p === pid));
   const pids = uniq(available.map(o => o.p)).sort((a, b) => (totals(b).official + totals(b).scenario) - (totals(a).official + totals(a).scenario));
@@ -987,7 +989,7 @@ function pApply() {
   const first30 = APPLY_VIEW.period === 'first30';
   const amount = first30 ? applyMonthlyReference : applyMaximum;
   const label = first30 ? '月度参考价值' : '完整申请权益上限';
-  const list = view(OFFERS.filter(o => o.ty === 'apply')).sort((a, b) => (amount(b) ?? -1) - (amount(a) ?? -1));
+  const list = view(OFFERS.filter(o => o.ty === 'apply' && !pastDeadline(o))).sort((a, b) => (amount(b) ?? -1) - (amount(a) ?? -1));
   const known = list.filter(o => amount(o) != null), priced = known.filter(o => amount(o) > 0);
   main().innerHTML = ribbon() + ph('申请制', '需要提交材料、等待审核的资助。最高可申请不代表保证获批；申请制独立展示，不计入普通权益的月度汇总。') + `
   <div class="card"><div class="seg" role="group" aria-label="申请价值比较周期">${[['first30', '月度参考价值'], ['full', '完整申请权益上限']].map(([key, text]) => `<button type="button" data-apply-period="${key}" aria-pressed="${APPLY_VIEW.period === key}">${text}</button>`).join('')}</div><h3 style="margin-top:12px">${label}</h3><p class="sub">${first30 ? '月度参考上限只使用已核实的释放安排，未知时保留卡片。月度使用方案参考单列为参考价格与固定用量的购买成本，不代表申请额度或保证获批。' : '完整上限覆盖整个资助或会员计划，各计划期限不同，金额不能理解为相同时间内可获得的权益；期限见卡片与详情。使用方案参考不进入完整申请上限图。'}对数刻度；已计价 ${known.length}/${list.length} 条，价值待定保留活动展示，零参考值不进入对数图。无保底时不生成下限。</p><div class="legend">${VALUE_GROUPS.map(([_, method, color]) => `<span><i class="sw" style="background:var(--s${color + 1})"></i>${method}</span>`).join('')}${first30 && priced.some(isApplyBenchmark) ? '<span><i class="sw" style="background:var(--s4)"></i>月度使用方案参考</span>' : ''}</div><div class="chart" id="cApply" style="height:${priced.length * 40 + 50}px"></div></div>
@@ -1459,7 +1461,7 @@ function pOffer(id) {
     : definiteMissing ? `按你的条件，还差 ${definiteMissing} 项` : '按你的条件，全部满足';
   const tzName = TZ[o.tz] || o.tz, viewerTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   let timeBlock;
-  if (isLimited(o) && o.ek === 'date' && st !== 'ended') {
+  if (o.ek === 'date' && st !== 'ended') {
     const target = st === 'upcoming' ? startInstant(o) : endInstant(o);
     const total = endInstant(o) - startInstant(o), frac = st === 'upcoming' ? 1 : (endInstant(o) - NOW) / total;
     const col = o.e === 0 ? 'var(--critical)' : st === 'ending' ? 'var(--serious)' : st === 'upcoming' ? 'var(--s1)' : 'var(--good)';

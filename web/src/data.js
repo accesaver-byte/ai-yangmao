@@ -91,12 +91,13 @@ async function loadData({ fresh = false, deferExtras = false, onSupplement = () 
   const rel = d => (d ? Math.round((new Date(d + 'T00:00:00') - t0) / DAYMS) : null);
   PLATFORMS = pl.platforms.map(p => ({ id: p.id, name: p.name, type: p.type, site: p.site || '', x: (p.xHandles || []).join(' · '), company: p.company || '', aliases: p.aliases || [] }));
   OFFERS = of.offers.map(o => {
+    const ek = o.endKind === 'standing' && o.claimEnd && ['apply', 'standing'].includes(o.type) ? 'date' : o.endKind;
     const overseas = o.requirements.some(r => ['phone', 'card', 'net'].includes(r.split(':')[0]));
     return {
       id: o.id, p: o.platformId, t: o.title, ty: o.type, m: [...new Set(o.modalities.map(x => x === 'code' ? 'text' : x))], c: o.claimMethod, r: o.requirements.length ? o.requirements : ['none'],
       v: o.valueText, usd: o.usdEstimate ?? null, usdMax: o.usdMax ?? null, noUsd: o.usdEstimate == null,
       valuation: o.valuation || null, membershipRequirement: o.membershipRequirement || null,
-      s: rel(o.claimStart), e: o.endKind === 'date' ? rel(o.claimEnd) : null, ek: o.endKind,
+      s: rel(o.claimStart), e: ek === 'date' ? rel(o.claimEnd) : null, ek,
       vf: o.lastVerifiedAt ? -(now - Date.parse(o.lastVerifiedAt)) / DAYMS : -99,
       vfDay: o.lastVerifiedAt ? dayIdx(new Date(o.lastVerifiedAt)) : null,
       fs: dayIdx(new Date(o.discoveredAt)), discoveredAt: o.discoveredAt,

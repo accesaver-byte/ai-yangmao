@@ -71,8 +71,8 @@ describe('按日期查询', () => {
     expect(activeOnDate(base, '2026-09-30', 'Asia/Shanghai')).toBe(false);
     expect(activeOnDate(base, '2026-10-01', 'Asia/Shanghai')).toBe(true);
   });
-  it('常驻额度不参与按日查询', () => {
-    expect(activeOnDate({ ...base, type: 'standing' }, '2026-10-05', 'Asia/Shanghai')).toBe(false);
+  it('无截止日的常驻额度不参与按日查询', () => {
+    expect(activeOnDate({ ...base, type: 'standing', endKind: 'standing', claimEnd: null }, '2026-10-05', 'Asia/Shanghai')).toBe(false);
   });
   it('未公布开始时间的活动不能倒推到系统发现之前', () => {
     const offer = { ...base, claimStart: null, claimEnd: null, endKind: 'unknown' as const, discoveredAt: '2026-09-30T04:00:00Z' };
@@ -89,4 +89,16 @@ describe('证据门槛', () => {
     expect(missingEvidence({ benefit: 'x', eligibility: 'y', claim: 'z', validity: ' ' })).toEqual(['validity']);
     expect(missingEvidence({ benefit: 'x', eligibility: 'y', claim: 'z', validity: 'w' })).toEqual([]);
   });
+});
+
+it.each(['apply', 'standing'] as const)('%s 按官方时区在截止日结束后转入历史', type => {
+  const o: OfferTiming = { ...base, type, reviewState: 'approved', endKind: 'standing' };
+  const after = at('2026-10-10T16:00:00Z');
+  const live = type === 'apply' ? 'open' : 'standing';
+  expect(liveStatus(o, at('2026-10-10T15:59:59Z'))).toBe(live);
+  expect(liveStatus(o, after)).toBe('ended');
+  expect(liveStatus({ ...o, claimEnd: null }, after)).toBe(live);
+  expect(liveStatus({ ...o, endKind: 'unknown' }, after)).toBe(live);
+  expect(activeOnDate(o, '2026-10-10', o.sourceTz)).toBe(true);
+  expect(activeOnDate(o, '2026-10-11', o.sourceTz)).toBe(false);
 });

@@ -85,6 +85,14 @@ describe('飞书群日报', () => {
     expect(await sendFeishu(env, 'digest')).toMatchObject({ sent: 1 });
   });
 
+  it('常驻额度后台和飞书使用实际截止日', async () => {
+    stubFetch(() => ({ code: 0 }));
+    sqlite.prepare("UPDATE offers SET type='standing', end_kind='standing' WHERE id='kiro-bonus'").run();
+    const notice = await buildNotice(env, 'digest', 'feishu');
+    expect([...notice.items.standing, ...notice.items.rising][0].end).toContain('截止');
+    expect(JSON.stringify(await buildCards(env, notice))).toMatch(/日 23:59（美西时间）/);
+  });
+
   it('日报只保留福利摘要、条件、截止、有效期和信源链接，不带原文或领取教程', async () => {
     const calls = stubFetch(() => ({ code: 0 }));
     sqlite.prepare("UPDATE offers SET admin_note='升级后才到账，\n注意先绑卡' WHERE id='kiro-bonus'").run();

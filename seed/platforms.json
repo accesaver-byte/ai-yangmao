@@ -951,7 +951,9 @@
     {"id": "river-ai", "name": "River AI", "type": "tool", "site": "https://river.ai", "x": ["@river_ai_inc"]},
     {"id": "ifm-mbzuai", "name": "IFM（MBZUAI 基础模型研究院）", "type": "lab", "site": "https://ifm.ai", "x": ["@IFM_AI"]},
     {"id": "munito", "name": "Munito AI", "type": "infra", "site": "https://munito.ai", "x": ["@munitoai"]},
-    {"id": "lg-exaone", "name": "LG AI Research（EXAONE）", "type": "lab", "site": "https://docs.exaone.ai", "x": []}
+    {"id": "lg-exaone", "name": "LG AI Research（EXAONE）", "type": "lab", "site": "https://docs.exaone.ai", "x": []},
+    {"id": "teleai", "name": "中国电信 天翼AI（TeleAgent）", "type": "tool", "site": "https://www.teleai.com.cn", "x": [], "aliases": ["TeleAgent", "星辰超级智能体", "天翼AI", "中国电信"]},
+    {"id": "seoul-city", "name": "首尔市政府", "type": "tool", "site": "https://youth.seoul.go.kr", "x": [], "aliases": ["首尔市", "Seoul", "서울시"]}
   ],
  "sources": [
   {
