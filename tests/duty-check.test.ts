@@ -1,0 +1,509 @@
+import { it, expect } from 'vitest';
+import { ASPECTS, answerJsonSchema, checkAnswer, shortlist, dutyAnswer } from '../src/shared/duty';
+const terms = {
+  title: 'Kiro Free',
+  type: 'free',
+  modalities: ['text'],
+  models: ['a', 'b', 'c', 'd', 'e'],
+  claimMethod: 'auto',
+  requirements: ['none'],
+  audience: 'all',
+  valueText: '10K credits',
+  creditValidity: null,
+  claimStart: null,
+  claimEnd: null,
+  endKind: 'forever',
+  sourceTz: 'UTC',
+  steps: ['登录'],
+  tags: [],
+};
+const url = 'https://kiro.dev/free',
+  text = '10,000 credits until Dec 28, 2026 或 12 月 28 日';
+const entry = { id: 'kiro-free', terms, url, quotes: [], status: 'live', code: 'abcd' };
+const item = {
+  ref: 'card:a',
+  kind: 'card',
+  title: terms.title,
+  terms,
+  text: '1 万 credits',
+  platformId: 'kiro',
+  sourceUrl: url,
+  quotes: [],
+};
+const aspects = Object.fromEntries(ASPECTS.map((k) => [k, { state: 'same', quote: null, now: null }]));
+const same = {
+  ref: item.ref,
+  verdict: 'same',
+  entryId: entry.id,
+  aspects,
+  fields: null,
+  membership: null,
+  officialUrl: url,
+  snippets: [text],
+  differs: [],
+  explained: [],
+  rejectCategory: null,
+  reason: 'same',
+};
+const changed = { state: 'changed', quote: text, now: '10K' };
+function check(patch = {}, edit = {}, entries = [entry]) {
+  return checkAnswer({
+    answer: { ...same, ...patch },
+    item: { ...item, ...edit },
+    entries,
+    pages: [{ url, text, official: true }],
+    today: '2026-12-27',
+  } as any);
+}
+for (const [code, patch] of Object.entries({
+  'quote_missing:amount': { verdict: 'update', aspects: { ...aspects, amount: { ...changed, now: null } } },
+  'quote_not_on_page:amount': { verdict: 'update', aspects: { ...aspects, amount: { ...changed, quote: 'unrelated' } } },
+  entry_unknown: { entryId: null },
+
+  'new_facts:20000': {},
+  aspect_changed: { aspects: { ...aspects, amount: changed } },
+  nothing_changed: { verdict: 'update', fields: { models: ['a'] } },
+  'value_not_quoted:300': { verdict: 'update', aspects: { ...aspects, amount: changed }, fields: { valueText: '300' } },
+  'date_not_quoted:2026-12-29': {
+    verdict: 'update',
+    aspects: { ...aspects, deadline: changed },
+    fields: { claimEnd: '2026-12-29' },
+  },
+  ended_without_proof: { verdict: 'ended' },
+  'incomplete:title': { verdict: 'new' },
+  'similar_unexplained:kiro-free': { verdict: 'new', fields: terms },
+  official_page_missing: { verdict: 'new', officialUrl: null },
+  snippets_missing: { verdict: 'new', snippets: [] },
+  category_missing: { verdict: 'reject' },
+  'public_text:加微信': { verdict: 'new', fields: { ...terms, title: '加微信' } },
+}))
+  it(code, () => expect(check(patch, code.startsWith('new_facts') ? { text: '20K' } : {})).toContain(code));
+it('blocks both new models', () =>
+  expect(check({}, { terms: { ...terms, models: [...terms.models, 'claude-haiku-4.5', 'minimax-m2.5'] } })).toEqual([
+    'new_facts:claude-haiku-4.5',
+    'new_facts:minimax-m2.5',
+  ]));
+it('checks requirements and all entries including beyond five', () => {
+  expect(check({}, { terms: { ...terms, requirements: ['card'] } })).toContain('new_facts:card');
+  expect(
+    check(
+      { verdict: 'new', differs: [{ entryId: '6', why: ' ' }] },
+      { sourceUrl: null },
+      Array.from({ length: 7 }, (_, i) => ({ ...entry, id: String(i) })),
+    ),
+  ).toContain('similar_unexplained:6');
+});
+it('equivalent amounts', () => expect(check({})).toEqual([]));
+it.each(['Dec 28, 2026', '12 月 28 日'])('accepts %s', (quote) =>
+  expect(
+    check({ verdict: 'update', fields: { claimEnd: '2026-12-28' }, aspects: { ...aspects, deadline: { ...changed, quote } } }),
+  ).toEqual([]),
+);
+it('strict schema', () => {
+  dutyAnswer.parse(same);
+  function walk(s: any) {
+    for (const k in s) expect(['type', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'anyOf']).toContain(k);
+    if (s.properties) {
+      expect(s.additionalProperties).toBe(false);
+      expect(s.required).toEqual(Object.keys(s.properties));
+      Object.values(s.properties).forEach(walk);
+    }
+    if (s.items) walk(s.items);
+    s.anyOf?.forEach(walk);
+  }
+  walk(answerJsonSchema());
+});
+it('orders page, perk, unrelated', () =>
+  expect(
+    shortlist(
+      item as any,
+      [
+        { ...entry, id: 'other', url: null, terms: { ...terms, title: 'else', valueText: '50' } },
+        { ...entry, id: 'perk', url: null },
+        entry,
+      ] as any,
+    ).map((e) => e.id),
+  ).toEqual([entry.id, 'perk', 'other']));
+it('filters unrelated article counts only for leads', () => {
+  const lead = { kind: 'lead', text: '900 users. Free 10K credits.' };
+  expect(check({}, lead)).toEqual([]);
+  expect(check({}, { ...lead, text: '900 users. Free 20K credits.' })).toEqual(['new_facts:20000']);
+});
+function listing(quote: string, valueText: string, claimEnd: string | null = null, steps: string[] = []) {
+  return checkAnswer({
+    item,
+    entries: [],
+    today: '2026-12-27',
+    pages: [{ url, text: quote, official: true }],
+    answer: {
+      ...same,
+      verdict: 'new',
+      entryId: null,
+      snippets: [quote],
+      fields: { ...terms, valueText, claimEnd, steps, models: [], endKind: claimEnd ? 'date' : 'standing' },
+    },
+  } as any);
+}
+it.each([
+  ['1 亿', '100000000'],
+  ['1 千万', '10000000'],
+  ['2.5 billion', '2500000000'],
+  ['百万', '1000000'],
+])('large unit %s', (unit, n) => expect(listing(n + ' tokens', unit + ' tokens')).toEqual([]));
+it('localized clock', () => expect(listing('January 3, 2027 at 4pm PT', '1 月 3 日 16:00')).toEqual([]));
+it.each(['2026.12.28', '截止12.28', 'December 28th', '28th December', 'December 21–28', '12 月 21 日至 28 日'])('date %s', (q) =>
+  expect(listing(q, '福利', '2026-12-28')).toEqual([]),
+);
+it('allows only official bare hosts', () => {
+  expect(listing(text, '打开 app.kiro.dev')).toEqual([]);
+  for (const link of ['https://kiro.dev', 'evil.dev', 'kiro.dev.evil.com'])
+    expect(listing(text, link)).toContainEqual(expect.stringMatching(/^public_text:.+/));
+});
+it('keeps normal login steps and dates but blocks solicitation', () => {
+  expect(listing(text, '2026-12-28 16:00', null, ['关注微信公众号', '用微信扫码登录', '输入兑换码'])).toEqual([]);
+  for (const word of ['加 QQ', 'QQ 12345', '进群', '兑换码 TEST123'])
+    expect(listing(text, word)).toContainEqual(expect.stringMatching(/^public_text:.+/));
+});
+it('normalizes official URL', () =>
+  expect(
+    check({
+      verdict: 'update',
+      officialUrl: url + '/#abc',
+      fields: { valueText: '10K' },
+      aspects: { ...aspects, amount: changed },
+    }),
+  ).toEqual([]));
+it('realistic Chinese listing', () =>
+  expect(
+    listing('100 million tokens until Jan 31, 2027', '1 亿 Token，1 月 31 日截止', '2027-01-31', ['用微信扫码登录']),
+  ).toEqual([]));
+it('Pixel 11 Pro gift lsc6 ignores age and clock, comparing only pay code', () => {
+  const old = { ...entry, terms: { ...terms, title: 'Pixel 11 Pro gift', requirements: ['pay:购买指定手机'] } };
+  const gift = {
+    title: 'Pixel 11 Pro gift',
+    text: '11:59 PM, 23:59:59，0 点到 24 时，18 岁，年满 18，18 years old，18+',
+    terms: { ...terms, requirements: ['pay:购买 Pixel 11 Pro、指定版本'] },
+  };
+  expect(check({}, gift, [old])).toEqual([]);
+  expect(check({}, gift)).toContain('new_facts:pay:购买 Pixel 11 Pro、指定版本');
+  expect(
+    check({}, { terms: { ...terms, requirements: ['member:Pro'] } }, [
+      { ...entry, terms: { ...terms, requirements: ['member:Plus'] } },
+    ]),
+  ).toContain('new_facts:member:Pro');
+});
+it('Higgsfield rbss keeps examples auditable, never lets one explanation clear another', () => {
+  const examples = ['GPT Image 2.6', 'Gemini 3.8 Flash'];
+  const gift = {
+    text: 'Higgsfield sign-up credits, examples GPT Image 2.6, Gemini 3.8 Flash and M2.5',
+    terms: { ...terms, models: examples },
+  };
+  const explained = examples.map((fact) => ({ fact, why: '文章举例使用，不属于免费清单' }));
+  expect(check({}, gift)).toEqual(examples.map((x) => 'new_facts:' + x));
+  expect(check({ explained }, gift)).toEqual([]);
+  expect(check({ explained: [explained[0], { fact: examples[1], why: '举例' }] }, gift)).toEqual(['new_facts:' + examples[1]]);
+  expect(check({ explained }, { ...gift, text: '20K credits' })).toEqual(['new_facts:20000']);
+});
+it('compares dates separately from counts, including when only the year changes', () => {
+  const old = { ...entry, terms: { ...terms, claimEnd: '2026-12-15', valueText: '10K credits plus 12 and 16' } };
+  for (const date of ['15 December', '2026-12-15', '12 月 15 日']) expect(check({}, { text: date }, [old] as any)).toEqual([]);
+  for (const date of ['2027-12-15', 'December 16, 2026', '12 月 16 日'])
+    expect(check({}, { text: date }, [old] as any)).toContainEqual(expect.stringMatching(/^new_facts:/));
+  expect(
+    check({}, { text: '12 月 16 日' }, [{ ...entry, terms: { ...terms, valueText: '10K credits until December 16' } }]),
+  ).toEqual([]);
+});
+it('Baichuan yf7p drops an unsupported same quote', () => {
+  const a = { ...same, aspects: { ...aspects, available: { state: 'same', quote: 'not found on page', now: null } } };
+  expect(checkAnswer({ item, answer: a, entries: [entry], pages: [], today: '2026-12-27' } as any)).toEqual([]);
+  expect(a.aspects.available.quote).toBeNull();
+});
+it('does not accept a changed now supported only on a media page', () => {
+  const a = { ...same, verdict: 'update', fields: { valueText: '10K' }, aspects: { ...aspects, amount: changed } };
+  expect(
+    checkAnswer({ item, answer: a, entries: [entry], pages: [{ url, text, official: false }], today: '2026-12-27' } as any),
+  ).toContain('quote_not_on_page:amount');
+});
+it('checks step and description amounts against the whole official page', () => {
+  const a = { ...same, verdict: 'new', entryId: null, fields: { ...terms, models: [], steps: ['第 37 步登录'] } };
+  const verify = () =>
+    checkAnswer({
+      item,
+      answer: a,
+      entries: [],
+      pages: [{ url, text: text + ' Step 37', official: true }],
+      today: '2026-12-27',
+    } as any);
+  expect(verify()).toEqual([]);
+  a.fields.valueText = '37 credits';
+  expect(verify()).toEqual([]);
+  a.fields.steps = ['38 次'];
+  expect(verify()).toContain('value_not_quoted:38');
+});
+it.each([
+  ['UTC', [], null, 'UTC'],
+  ['', ['Europe/London', 'UTC', 'Europe/London'], null, 'Europe/London'],
+  ['', [], 'https://abc.cn', 'Asia/Shanghai'],
+  ['', [], null, 'America/Los_Angeles'],
+])('fills missing time zone %s %j %s', (sourceTz, zones, site, want) => {
+  const a = { ...same, verdict: 'new', entryId: null, fields: { ...terms, sourceTz: null, models: [] } };
+  const entries = zones.map((z, i) => ({
+    ...entry,
+    id: String(i),
+    url: null,
+    terms: { ...terms, title: 'unrelated', valueText: 'nothing', sourceTz: z },
+  }));
+  expect(
+    checkAnswer({
+      item: { ...item, terms: { ...terms, sourceTz } },
+      answer: a,
+      entries,
+      site,
+      pages: [{ url, text, official: true }],
+      today: '2026-12-27',
+    } as any),
+  ).toEqual([]);
+  expect(a.fields.sourceTz).toBe(want);
+});
+it('strips versions from benefit checks without clearing a real amount', () => {
+  expect(listing('10 credits for all', 'GPT Image 2.6，Gemini 3.8 Flash，M2.5，10 credits')).toEqual([]);
+  expect(listing('10 credits for all', 'GPT Image 2.6，20 credits')).toContain('value_not_quoted:20');
+  expect(check({}, { terms: { ...terms, models: ['Other-X9.3'] }, text: 'Other-X9.3' })).toEqual(['new_facts:Other-X9.3']);
+});
+it('rejects unlabelled explanations at the wire boundary', () => {
+  expect(dutyAnswer.safeParse({ ...same, explained: undefined }).success).toBe(false);
+});
+it.each(['ended', 'update'])('cannot %s a pending draft', (verdict) => {
+  expect(check({ verdict }, {}, [{ ...entry, status: 'pending' }])).toContain('entry_unknown');
+});
+it('distinguishes a new deadline from one already in the draft', () => {
+  expect(check({}, { deadline: '2026-12-31' })).toContain('new_facts:2026-12-31');
+});
+it('only a full matching host on an official page can authorize a bare name', () => {
+  const a = { ...same, verdict: 'new', fields: { ...terms, models: [], steps: ['打开 one.google.com'] } };
+  const verify = (extra: string, official: boolean) =>
+    checkAnswer({
+      item,
+      answer: a,
+      entries: [],
+      pages: [
+        { url, text, official: true },
+        { url, text: extra, official },
+      ],
+      today: '2026-12-27',
+    } as any);
+  expect(verify('one.google.com', false)).toContainEqual(expect.stringMatching(/^public_text:.+/));
+  expect(verify('one.google.com.bad.test', true)).toContainEqual(expect.stringMatching(/^public_text:.+/));
+  expect(verify('visit one.google.com', true)).toEqual([]);
+});
+it('retains a change from points, not just credits, and compares explicit calendar years', () => {
+  expect(check({}, { text: '注册送 20 点积分' })).toContain('new_facts:20');
+  const old = { ...entry, terms: { ...terms, claimEnd: '2026-12-15' } };
+  expect(check({}, { text: '12/15/2027' }, [old] as any)).toContain('new_facts:2027-12-15');
+});
+it('uses mainland service clues when the vendor site has no country suffix', () => {
+  const a = { ...same, verdict: 'new', entryId: null, fields: { ...terms, sourceTz: null, models: [] } };
+  expect(
+    checkAnswer({
+      item: { ...item, text: '仅限中国大陆用户', terms: null },
+      answer: a,
+      entries: [],
+      site: 'https://example.com',
+      pages: [{ url, text, official: true }],
+      today: '2026-12-27',
+    } as any),
+  ).toEqual([]);
+  expect(a.fields.sourceTz).toBe('Asia/Shanghai');
+});
+function sparse(patch = {}, site = 'https://vendor.example') {
+  const page = '新用户可免费体验 Genkai 视频转动漫。还可使用 Aurora 模型，活动截止 2027 年 1 月 15 日。';
+  const a = {
+    ...same,
+    entryId: null,
+    verdict: 'new',
+    snippets: ['新用户可免费体验 Genkai 视频转动漫'],
+    fields: { title: 'Genkai 视频转动漫', valueText: '免费体验，次数官方未写明', type: 'trial', ...patch },
+  };
+  const errors = checkAnswer({
+    item: { ...item, terms: null },
+    answer: a,
+    pages: [{ url, text: page, official: true }],
+    site,
+    entries: [],
+    today: '2026-12-27',
+  } as any);
+  return { errors, fields: a.fields as any };
+}
+it('accepts a named free feature without quantity and fills every missing optional field', async () => {
+  const { blocking, checkOffer } = await import('../src/shared/spec');
+  const { errors, fields } = sparse();
+  expect(errors).toEqual([]);
+  expect(fields).toMatchObject({
+    modalities: ['text'],
+    models: [],
+    tags: [],
+    steps: [],
+    audience: 'unclear',
+    claimMethod: 'signup',
+    requirements: ['net'],
+    sourceTz: 'America/Los_Angeles',
+    claimStart: null,
+    claimEnd: null,
+    endKind: 'unknown',
+    creditValidity: null,
+  });
+  expect(
+    blocking(checkOffer({ ...fields, evidence: { tier: 'site', excerpts: { benefit: '新用户可免费体验 Genkai 视频转动漫' } } })),
+  ).toEqual([]);
+  expect(sparse({ requirements: ['unknown'] }, 'https://vendor.cn').fields.requirements).toEqual(['none']);
+  expect(sparse({ requirements: ['student', 'unknown'] }).fields.requirements).toEqual(['student', 'net']);
+});
+it('drops only unsupported structured facts, never invented prose', () => {
+  const r = sparse({
+    models: ['Aurora', 'Invented'],
+    claimStart: '2026-12-02',
+    claimEnd: '2027-01-19',
+    creditValidity: '90 天',
+    endKind: 'date',
+  });
+  expect(r.errors).toEqual([]);
+  expect(r.fields).toMatchObject({
+    models: ['Aurora'],
+    claimStart: null,
+    claimEnd: null,
+    creditValidity: null,
+    endKind: 'unknown',
+  });
+  expect(sparse({ claimEnd: '2027-01-15', endKind: 'date' }).fields.claimEnd).toBe('2027-01-15');
+  expect(sparse({ valueText: '领取 900 积分' }).errors).toContain('value_not_quoted:900');
+  expect(sparse({ title: '12 月 23 日免费体验' }).errors).toContain('date_not_quoted:12-23');
+  expect(sparse({ steps: ['打开 bad.example.com'] }).errors).toContain('public_text:bad.example.com');
+});
+it('accepts new amounts and deadlines in verified snippets but not the rest of the page', () => {
+  const pageText = 'Free 20 credits. Until January 15, 2027. Free 30 credits. Until January 16, 2027.';
+  const a = {
+    ...same,
+    verdict: 'update',
+    snippets: [pageText],
+    fields: { valueText: '30 credits', claimEnd: '2027-01-16' },
+    aspects: {
+      ...aspects,
+      amount: { ...changed, now: '30 credits', quote: 'Free 20 credits' },
+      deadline: { ...changed, now: '2027-01-16', quote: 'Until January 15, 2027' },
+    },
+  };
+  const validate = () =>
+    checkAnswer({
+      item,
+      answer: a,
+      entries: [entry],
+      pages: [{ url, text: pageText, official: true }],
+      today: '2026-12-27',
+    } as any);
+  expect(validate()).toEqual([]);
+  a.snippets = ['Free 20 credits', 'invented offer of 30 credits until January 16, 2027'];
+  const errors = validate();
+  expect(errors).toContain('value_not_quoted:30');
+  expect(errors).toContain('date_not_quoted:2027-01-16');
+});
+it('reports the missing host', () =>
+  expect(check({ verdict: 'new', officialUrl: 'https://research.meta.ai/free' })).toContain(
+    'official_page_missing:research.meta.ai',
+  ));
+it('accepts omitted optional listing keys at the wire boundary without allowing extra fields', () => {
+  const a = { ...same, verdict: 'new', fields: { title: '体验', type: 'trial', valueText: '免费体验视频转动漫' } };
+  expect(dutyAnswer.safeParse(a).success).toBe(true);
+  expect(dutyAnswer.safeParse({ ...a, fields: { ...a.fields, usdEstimate: 123 } }).success).toBe(false);
+});
+it('does not let an invented model label launder an unsupported count', () => {
+  expect(sparse({ models: ['900 credits'], valueText: '900 credits' }).errors).toContain('value_not_quoted:900');
+});
+it('does not accept a changed deadline from another part of the page even if the amount is correct', () => {
+  const a = {
+    ...same,
+    entryId: entry.id,
+    verdict: 'update',
+    aspects: {
+      ...aspects,
+      available: { state: 'changed', quote: 'This benefit has ended', now: '已结束' },
+      deadline: { state: 'changed', quote: 'Ended in December', now: '2026-12-15' },
+    },
+    fields: { endKind: 'date', claimEnd: '2026-12-15' },
+    snippets: ['This benefit has ended'],
+  };
+  expect(
+    checkAnswer({
+      item,
+      answer: a,
+      entries: [entry],
+      pages: [{ url, text: 'This benefit has ended. Ended in December. Other plan until December 15, 2026.', official: true }],
+      today: '2026-12-27',
+    } as any),
+  ).toContain('date_not_quoted:2026-12-15');
+});
+it('uses verification day for ended when an invented date has no evidence, never without proof', () => {
+  const a = {
+    ...same,
+    verdict: 'ended',
+    aspects: { ...aspects, available: { state: 'changed', quote: text, now: '已结束' } },
+    fields: { claimEnd: '2025-01-01', endKind: 'date' },
+  };
+  expect(
+    checkAnswer({ item, answer: a, entries: [entry], pages: [{ url, text, official: true }], today: '2026-12-27' } as any),
+  ).toEqual([]);
+  expect(a.fields.claimEnd).toBe('2026-12-27');
+  expect(check({ ...a, aspects: { ...aspects, available: { ...changed, quote: 'not on this page' } } })).toContain(
+    'ended_without_proof',
+  );
+});
+it('keeps the own draft out of the shortlist and new listing check', () => {
+  const draft = { ...entry, status: 'pending' };
+  expect(shortlist({ ...item, ownDraftId: entry.id } as any, [draft] as any)).toEqual([]);
+  expect(check({ verdict: 'new', fields: terms }, { ownDraftId: entry.id }, [draft])).not.toContain(
+    'similar_unexplained:' + entry.id,
+  );
+});
+it('uses English number words only on the evidence side, without partial matches', () => {
+  expect(listing('up to five Standard seats', '最多 5 个席位')).toEqual([]);
+  expect(listing('up to five Standard seats', '最多 15 个席位')).toContain('value_not_quoted:15');
+  expect(listing('up to fifteen seats', '最多 5 个席位')).toContain('value_not_quoted:5');
+  for (const [word, n] of [
+    ['one', 1],
+    ['eight', 8],
+    ['twelve', 12],
+    ['twenty', 20],
+    ['thirty', 30],
+    ['fifty', 50],
+    ['hundred', 100],
+  ])
+    expect(listing('up to ' + word + ' seats', n + ' 个席位')).toEqual([]);
+});
+it('breaks shared official address ties by current vendor, mentioned vendor, then longest prefix', async () => {
+  const { leadVendor } = await import('../src/shared/duty');
+  const platform = (id: string, site: string) => ({ id, name: id, site, xHandles: [], staffHandles: [], sources: [] });
+  const choices = [
+    platform('shortvendor', 'https://example.com'),
+    platform('longvendor', 'https://docs.example.com/help'),
+    platform('other', 'https://other.example'),
+  ];
+  const address = 'https://docs.example.com/help/books';
+  expect(leadVendor({ ...item, title: 'longvendor' } as any, address, 'shortvendor', choices)).toBe('shortvendor');
+  expect(leadVendor({ ...item, title: 'shortvendor' } as any, address, 'other', choices)).toBe('shortvendor');
+  expect(leadVendor(item as any, address, null, choices)).toBe('longvendor');
+  expect(leadVendor(item as any, 'https://forum.example.com/community', null, choices)).toBeNull();
+});
+it('accepts a spelled-out seat count in the changed amount quote', () => {
+  const quote = 'Your plan now covers up to five Standard seats.';
+  const a = {
+    ...same,
+    verdict: 'update',
+    fields: { valueText: '最多 5 个席位' },
+    aspects: { ...aspects, amount: { ...changed, quote, now: '5 个席位' } },
+    snippets: [quote],
+  };
+  const validate = () =>
+    checkAnswer({ item, answer: a, entries: [entry], pages: [{ url, text: quote, official: true }], today: '2026-12-27' } as any);
+  expect(validate()).toEqual([]);
+  a.fields.valueText = '最多 15 个席位';
+  expect(validate()).toContain('value_not_quoted:15');
+});

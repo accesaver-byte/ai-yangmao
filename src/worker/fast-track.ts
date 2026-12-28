@@ -197,7 +197,7 @@ export async function claimFastTrack(db: D1Database, id: string, now = new Date(
 
 export { mergeFastTrackFields, missingBasicFields, type FastTrackFields } from '../shared/fast-track-fields';
 
-function terms(platformId: string, type: string): CanonicalTermsV1 {
+export function terms(platformId: string, type: string): CanonicalTermsV1 {
   const unknown = { state: 'unknown' } as const;
   return canonicalTermsSchema.parse({ schemaVersion: 'terms-v1', issuerProductId: { state: 'known', value: platformId, evidenceRefs: ['benefit'] }, mechanism: { state: 'known', value: MECHANISM[type] ?? 'other', evidenceRefs: ['benefit'] }, benefitPools: [], eligibility: unknown, geography: unknown, claimChannels: unknown, costs: unknown, claimWindow: unknown, occurrenceAnchor: unknown });
 }

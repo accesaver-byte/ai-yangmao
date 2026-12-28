@@ -1,0 +1,172 @@
+import { it, expect, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { codexJudge, JudgeFailed, JudgeBreach, JudgeUnavailable, LOCKED, type Batch } from '../scripts/duty/judge';
+import { answerJsonSchema } from '../src/shared/duty';
+
+const batch: Batch = {
+  vendor: null,
+  items: [{ item: { ref: 'lead:one', title: 'untrusted' } as any, pages: [], entries: [] }],
+  search: false,
+};
+function fake(answer = '{"answers":[]}', event = '', failure = '') {
+  const inputs: string[] = [];
+  const run = vi.fn((command, args, options) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(),
+    });
+    child.stdin.on('data', (data) => inputs.push(String(data)));
+    child.stdin.on('finish', () => {
+      writeFileSync(args[args.indexOf('-o') + 1], answer);
+      child.stdout.end(event + '\n');
+      child.stderr.end(failure);
+      setImmediate(() => child.emit('close', failure ? 1 : 0));
+    });
+    return child;
+  });
+  return { run, inputs, judge: codexJudge({ run: run as any }) };
+}
+it('isolates the child, sends a JSON user message and cleans up', async () => {
+  vi.stubEnv('DUTY_TOKEN', 'should-never-leak');
+  try {
+    const { judge, run, inputs } = fake();
+    await judge({ ...batch, search: true });
+    const [cmd, args, opts] = run.mock.calls[0];
+    expect(cmd).toBe('codex');
+    expect(Object.keys(opts.env).sort()).toEqual(['CODEX_HOME', 'HOME', 'LANG', 'PATH']);
+    expect(JSON.stringify([args, opts.env, inputs])).not.toContain('should-never-leak');
+    expect(args).toEqual([
+      'exec',
+      ...LOCKED,
+      '-m',
+      'gpt-6.3-astra',
+      '-c',
+      'model_reasoning_effort="medium"',
+      '-c',
+      'developer_instructions=' + JSON.stringify(readFileSync('scripts/duty/prompt.md', 'utf8')),
+      '--web-search',
+      'live',
+      '--json',
+      '--output-schema',
+      opts.cwd + '/schema.json',
+      '-o',
+      opts.cwd + '/answer.json',
+      '-',
+    ]);
+    expect(LOCKED).toContain('shell_tool');
+    expect(LOCKED).toContain('read-only');
+    expect(JSON.parse(inputs[0]).items[0].title).toBe('untrusted');
+    expect(existsSync(opts.cwd)).toBe(false);
+    expect(answerJsonSchema()).toHaveProperty('properties.answers');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+it.each([
+  { type: 'command_execution' },
+  { type: 'file_change' },
+  { type: 'tool_call', tool: 'view_image' },
+  { type: 'mcp_tool_call', tool: 'apply_patch' },
+])('stops on %j', async (item) => {
+  await expect(fake(undefined, JSON.stringify({ type: 'item.started', item })).judge(batch)).rejects.toThrow(
+    JudgeBreach,
+  );
+});
+it.each(['usage limit', 'not logged in', 'unknown feature'])('stops on %s', async (error) => {
+  await expect(fake(undefined, '', error).judge(batch)).rejects.toThrow(JudgeUnavailable);
+});
+it.each(['{"answers":[]}', '{"answers":[{"ref":"lead:two"}]}'])('parks missing references', async (output) => {
+  expect(await fake(output).judge(batch)).toMatchObject([{ ref: 'lead:one', verdict: 'park' }]);
+});
+it('retries malformed JSON once then parks', async () => {
+  const { run, judge } = fake('oops');
+  expect(await judge(batch)).toMatchObject([{ ref: 'lead:one', verdict: 'park' }]);
+  expect(run).toHaveBeenCalledTimes(2);
+});
+it('accepts the CLI web wrapper but still checks nested events', async () => {
+  const wrapper = JSON.stringify({ type: 'item.started', item: { type: 'tool_call', tool: 'exec' } }) + '\n';
+  await expect(
+    fake(undefined, wrapper + '{"item":{"type":"web_search"}}').judge({ ...batch, search: true }),
+  ).resolves.toHaveLength(1);
+  await expect(fake(undefined, wrapper + '{"item":{"type":"command_execution"}}').judge(batch)).rejects.toThrow(
+    JudgeBreach,
+  );
+});
+it('allows reconnect events followed by a valid answer', async () => {
+  await expect(fake(undefined, '{"type":"error","message":"reconnecting"}').judge(batch)).resolves.toHaveLength(1);
+});
+it.each([
+  ['usage_limit_reached', 'quota'],
+  ['not logged in', 'login'],
+  ['unknown flag', 'version'],
+])('classifies JSON failure %s', async (message, reason) => {
+  await expect(
+    fake(undefined, JSON.stringify({ type: 'turn.failed', error: { message } })).judge(batch),
+  ).rejects.toMatchObject({ reason });
+});
+it('treats exit failures, empty files, timeout and failed turns as local failures', async () => {
+  for (const f of [fake(undefined, '', 'connection reset'), fake(''), fake(undefined, '{"type":"turn.failed"}')])
+    await expect(f.judge(batch)).rejects.toBeInstanceOf(JudgeFailed);
+  const f = fake();
+  const spawn = f.run.getMockImplementation()!;
+  f.run.mockImplementation((...args) => {
+    const child = spawn(...args);
+    child.stdin.removeAllListeners('finish');
+    child.kill.mockImplementation(() => child.emit('close', null));
+    return child;
+  });
+  await expect(codexJudge({ run: f.run as any, timeoutMs: 10 })(batch)).rejects.toBeInstanceOf(JudgeFailed);
+});
+it('uses diagnostic error events only when execution actually fails', async () => {
+  const event = '{"type":"error","message":"401 unauthorized, refreshing"}';
+  await expect(fake(undefined, event).judge(batch)).resolves.toHaveLength(1);
+  await expect(fake('', event).judge(batch)).rejects.toMatchObject({ reason: 'login' });
+  await expect(
+    fake(undefined, '{"type":"item.completed","item":{"type":"agent_message","text":"usage limit"}}').judge(batch),
+  ).resolves.toHaveLength(1);
+});
+it('does not include the card draft identifier or repeated draft in the model input', async () => {
+  const { judge, inputs } = fake();
+  await judge({
+    ...batch,
+    items: [
+      {
+        item: { ref: 'card:a', ownDraftId: 'draft-qn69' } as any,
+        entries: [{ id: 'draft-qn69' } as any],
+        pages: [],
+      },
+    ],
+  });
+  expect(inputs[0]).not.toContain('draft-qn69');
+  expect(inputs[0]).not.toContain('ownDraftId');
+});
+it('gives the CLI nullable controlled enums for all fixed display fields', async () => {
+  const { judge, run } = fake();
+  const spawn = run.getMockImplementation()!;
+  let schema: any;
+  run.mockImplementation((cmd, args, options) => {
+    schema = JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
+    return spawn(cmd, args, options);
+  });
+  await judge(batch);
+  const fields = schema.properties.answers.items.properties.fields.anyOf.find(
+    (x: any) => x.type === 'object',
+  ).properties;
+  for (const [name, value] of Object.entries({
+    type: 'apply',
+    modalities: 'text',
+    claimMethod: 'signup',
+    audience: 'unclear',
+    endKind: 'standing',
+    tags: 'daily',
+  })) {
+    const options = fields[name].anyOf;
+    expect(options.some((s: any) => s.type === 'null')).toBe(true);
+    const defined = options.find((s: any) => s.type !== 'null');
+    expect((defined.items ?? defined).enum).toContain(value);
+  }
+});

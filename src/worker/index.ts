@@ -1,3 +1,4 @@
+import {duty} from './duty/routes';
 import {resetEnvelope,resetEventReport,type ResetEventReport} from '../shared/reset-ledger';
 import {recordResets} from './reset-notices';
 import {aiHotResetRoutes} from './aihot-resets';
@@ -52,6 +53,7 @@ import { feishuAdmin, runScheduled } from './feishu';
 import { fastTrackReviewInput, advanceFastTrack, claimFastTrack, FastTrackError, fastTrackQueue, submitFastTrackResult } from './fast-track';
 
 export interface Env {
+  DUTY_TOKEN?: string;
   RESET_NOTICE_PRODUCTS?: string;
   D1_DAILY_READ_LIMIT?: string;
   DB: D1Database;
@@ -849,6 +851,7 @@ ingest.post('/fast-track/:id/advance', async c => {
 });
 
 app.route('/api/ingest', ingest);
+app.route('/api/duty', duty);
 app.route('/api/admin', feishuAdmin); // 先于 admin 注册：/api/admin/feishu/*、/api/admin/collect/*
 app.route('/api/admin', admin);
 app.all('/api/*', c => c.json({ error: '没有这个接口' }, 404));

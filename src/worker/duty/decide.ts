@@ -1,0 +1,564 @@
+import { terms } from '../fast-track';
+import { withMembershipFacts } from '../../shared/identity/membership';
+import { membershipSchema } from '../../shared/membership';
+import { dutyStage } from './stage';
+import { settle } from './settle';
+import { z } from 'zod';
+import { drizzle } from 'drizzle-orm/d1';
+import { eq } from 'drizzle-orm';
+import { leads, offers } from '../../db/schema';
+import { leadVendor, checkAnswer, dutyAnswer, page, type DutyAnswer, type DutyEntry } from '../../shared/duty';
+import { sourceFetchSchema } from '../../shared/identity/fetch-evidence';
+import { pageContains } from '../../shared/identity/perk-anchors';
+import { stableJson } from '../../shared/identity/normalize';
+import { platformMentioned } from '../../shared/lead-scope';
+import { leadReviewVersion } from '../../shared/lead-review';
+import { reasonCodeForCategory } from '../../shared/screening/types';
+import { offerIn } from '../../shared/ingest';
+import { claimEndAt } from '../../shared/lifecycle';
+import { blocking, checkOffer } from '../../shared/spec';
+import { verifyDutyPage } from './provenance';
+import { IdentityService } from '../identity/service';
+
+import { IdentityError } from '../identity/store';
+import { entityOfferVersion } from '../identity/canonical';
+import { closeIdentityLead } from '../identity/lead-closure';
+import { prepareMembershipFields, readMembershipCatalog, MembershipError } from '../membership';
+import { vendor, vendors, work, rememberPassages, type Work } from './work';
+
+export const submission = z.object({
+  runId: z.string().min(1).max(100),
+  vendorId: z.string().nullable().optional(),
+  item: z.object({ ref: z.string().regex(/^(card|offer|lead):.+/), revision: z.string() }),
+  answer: dutyAnswer,
+  pages: z.array(z.object({ sourceText: z.string().max(250000), sourceFetch: sourceFetchSchema })).max(10),
+});
+type Input = z.infer<typeof submission>;
+export const actor = 'policy:duty-v1';
+type State = 'done' | 'waiting' | 'asked' | 'parked' | 'dropped' | 'refused';
+type Result = { state: State; problems: string[]; more?: true };
+const refuse = (...problems: string[]): Result => ({ state: 'refused', problems });
+const dropped: Result = { state: 'dropped', problems: [] };
+export type Detail = {
+  baseline?: string;
+  newVendorKey?: string;
+  answer: DutyAnswer;
+  source: Work;
+  target?: DutyEntry;
+
+  fields?: Record<string, unknown>;
+  previous?: Record<string, unknown>;
+  step?: 'close' | 'resolve' | 'fill';
+  sourceDecision?: string;
+  problems: string[];
+  linked?: string;
+  originalLead?: unknown;
+  reuse?: boolean;
+};
+type Row = {
+  id: string;
+  state: State;
+  detail_json: string;
+  offer_id: string | null;
+  task_id: string | null;
+  task_revision: number | null;
+  decision_id: string | null;
+  due_at: string | null;
+};
+export async function entity(db: D1Database, id: string) {
+  return db
+    .prepare(
+      "select e.id,e.business_revision,o.updated_at from benefit_entities e join offers o on o.id=e.canonical_offer_id where e.state='active' and o.id=?",
+    )
+    .bind(id)
+    .first<{ id: string; business_revision: number; updated_at: string }>();
+}
+async function close(db: D1Database, r: Row, d: Detail) {
+  const { source: w, answer: a, target } = d,
+    item = w.item,
+    id = item.ref.slice(5),
+    duplicate = a.verdict === 'reject' && a.rejectCategory === 'duplicate',
+    reject = a.verdict === 'reject' && (!duplicate || target?.status === 'rejected');
+  const reason = duplicate
+    ? '与 [' + target!.code + '] ' + target!.terms.title + ' 重复，未发现新条款。'
+    : reject
+      ? a.reason
+      : '与 [' + target!.code + '] ' + target!.terms.title + ' 重复，已并入原条目';
+  if (duplicate) a.reason = reason + ' ' + a.reason;
+  const reasonCode = reject ? reasonCodeForCategory(a.rejectCategory!) : 'duplicate';
+  if (item.kind === 'lead') {
+    const l = await drizzle(db)
+      .select()
+      .from(leads)
+      .where(eq(leads.id, Number(id)))
+      .get();
+    if (!l || l.status !== 'reviewing' || leadReviewVersion(l) !== item.revision) throw new IdentityError(409, 'changed');
+    d.originalLead = l.resolution;
+    const resolution = {
+      status: reject ? ('closed' as const) : ('linked' as const),
+      jobId: r.id,
+      attempts: 0,
+      inconclusive: 0,
+      checkedAt: new Date().toISOString(),
+      nextAttemptAt: null,
+      reason,
+      queries: l.resolution?.queries ?? [],
+      candidates: l.resolution?.candidates ?? [],
+      offerIds: reject ? [] : [target!.id],
+      originOfferIds: reject ? [] : [target!.id],
+    };
+    if (reject)
+      return (await closeIdentityLead(db, l, resolution, l.raw || l.title || reason, { actor, reasonCode }))?.decisionId;
+    const linked = await db
+      .prepare(
+        "update leads set status='linked',offer_id=?,resolution=? where id=? and status='reviewing' and json(resolution)=json(?) and title is ? and raw is ? and url=? and exists(select 1 from offers where id=? and review_state!='rejected')",
+      )
+      .bind(target!.id, JSON.stringify(resolution), l.id, JSON.stringify(l.resolution), l.title, l.raw, l.url, target!.id)
+      .run();
+    if (!linked.meta.changes) throw new IdentityError(409, 'changed');
+    d.linked = r.id;
+    return;
+  }
+  const decision = await new IdentityService(db).decideTask(
+    id,
+    {
+      requestId: r.id + ':close',
+      expectedRevision: Number(item.revision),
+      actor,
+      action: 'reject',
+      role: 'reviewer',
+      reason,
+      reasonCode,
+    },
+    !reject && target?.status === 'pending'
+      ? {
+          // Two concurrent same decisions must not both reject the other's target.
+          sql: "exists(select 1 from offers where id=? and platform_id=? and review_state='pending')",
+          args: [target.id, item.platformId],
+        }
+      : undefined,
+  );
+  return decision.decisionId;
+}
+async function save(db: D1Database, r: Row, d: Detail): Promise<Result> {
+  await db
+    .prepare(
+      "update duty_decisions set state=?,detail_json=?,offer_id=?,task_id=?,task_revision=?,decision_id=?,due_at=? where id=? and state<>'undone'",
+    )
+    .bind(r.state, JSON.stringify(d), r.offer_id, r.task_id, r.task_revision, r.decision_id, r.due_at, r.id)
+    .run();
+  return {
+    state: r.state,
+    problems: d.problems,
+    ...(d.step || (r.state === 'waiting' && r.due_at && r.due_at <= new Date().toISOString()) ? { more: true as const } : {}),
+  };
+}
+async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
+  const { answer: a, source: w, target } = d,
+    item = w.item,
+    service = new IdentityService(db),
+    id = item.ref.slice(5);
+  try {
+    if (d.step === 'close') {
+      if (
+        r.task_id &&
+        !(await db
+          .prepare("select 1 from review_tasks where id=? and revision=? and state in ('manual','open')")
+          .bind(r.task_id, r.task_revision)
+          .first())
+      )
+        throw new IdentityError(409, 'changed');
+      d.sourceDecision = await close(db, r, d);
+      if (!r.task_id) r.decision_id = d.sourceDecision ?? null;
+      delete d.step;
+    } else if (d.step === 'resolve') {
+      const base = terms(item.platformId!, String(d.fields!.type));
+      const membership = membershipSchema
+        .nullish()
+        .parse(Object.hasOwn(d.fields!, 'membershipRequirement') ? d.fields!.membershipRequirement : w.membership);
+      const facts = membership ? withMembershipFacts(base, membership, ['benefit']) : base;
+      const result = await service.resolveIdentityTask(id, {
+        facts,
+        requestId: r.id,
+        actor,
+        expectedRevision: Number(item.revision),
+        action: 'new',
+        candidateId: w.candidateId!,
+        reason: a.reason,
+      });
+      if (result.retryable) return save(db, r, d);
+      if (!result.taskId || !result.canonicalOfferId || result.outcome !== 'created_pending')
+        throw new IdentityError(400, 'not new');
+      r.offer_id = result.canonicalOfferId;
+      r.task_id = result.taskId;
+      r.task_revision = 0;
+      d.step = 'fill';
+    } else if (d.step === 'fill') {
+      const edit = await service.editManagedOffer(
+        r.offer_id!,
+        {
+          requestId: r.id + ':fill',
+          actor,
+          fields: d.fields!,
+          taskId: r.task_id!,
+          expectedTaskRevision: r.task_revision!,
+        },
+        {},
+      );
+      r.task_revision = edit.revision;
+      r.state = 'waiting';
+      delete d.step;
+    } else if (r.state === 'parked') {
+      if (item.kind === 'offer' && a.verdict === 'park' && a.snippets.length) {
+        if (!(await rememberPassages(db, w, a.officialUrl!, a.snippets))) throw new IdentityError(409, 'evidence changed');
+      }
+      if (a.verdict === 'new' && item.kind === 'lead' && item.platformId && a.officialUrl)
+        await db
+          .prepare("insert or ignore into leads(origin,url,title,raw) values('telegram',?,?,?)")
+          .bind(a.officialUrl, item.title, JSON.stringify({ note: a.reason, platformId: item.platformId }))
+          .run();
+    } else if (a.verdict === 'update' || a.verdict === 'ended') {
+      if (!d.reuse) {
+        const current = await entity(db, target!.id);
+        if (!current || (item.kind === 'offer' && current.updated_at !== item.revision)) throw new IdentityError(409, 'changed');
+        if (current.updated_at !== d.baseline) throw new IdentityError(409, 'changed');
+        const source =
+          item.kind === 'card'
+            ? {
+                sql: "exists(select 1 from review_tasks where id=? and revision=? and state in ('open','manual'))",
+                args: [id, Number(item.revision)],
+              }
+            : undefined;
+        const edit = await service.editManagedOffer(
+          target!.id,
+          { requestId: r.id, actor, fields: d.fields!, expectedOfferVersion: entityOfferVersion(current, current.updated_at) },
+          { source },
+        );
+        r.task_id = edit.taskId;
+        r.task_revision = edit.revision;
+      }
+      if (item.kind !== 'offer') d.step = 'close';
+    } else if (item.kind === 'offer') {
+      if (!(await rememberPassages(db, w, a.officialUrl!, a.snippets))) throw new IdentityError(409, 'evidence changed');
+    } else r.decision_id = (await close(db, r, d)) ?? null;
+    return save(db, r, d);
+  } catch (e) {
+    if (!(e instanceof IdentityError || e instanceof MembershipError || e instanceof z.ZodError)) throw e;
+    if (d.step === 'close' && r.task_id) {
+      d.problems = ['source_changed'];
+      delete d.step;
+      return save(db, r, d);
+    }
+    await db.prepare('delete from duty_decisions where id=?').bind(r.id).run();
+    return e instanceof IdentityError && e.status === 409 ? dropped : refuse('identity_guard');
+  }
+}
+export async function decide(db: D1Database, input: Input): Promise<Result> {
+  const {
+    item: { ref, revision },
+    answer: a,
+    runId,
+  } = input;
+  if (a.ref !== ref) return refuse('ref');
+  const prior = await db.prepare('select * from duty_decisions where run_id=? and ref=?').bind(runId, ref).first<Row>();
+  if (prior) {
+    const d: Detail = JSON.parse(prior.detail_json);
+    if (String(prior.state) === 'undone') return dropped;
+    if (!d.step && prior.state === 'waiting' && prior.due_at && prior.due_at <= new Date().toISOString()) {
+      const settled = await settle(db, runId, prior.id);
+      if (settled.published) return { state: 'done', problems: [] };
+      if (settled.dropped) {
+        const parked = await db.prepare("select 1 from duty_decisions where id=? and state='parked'").bind(prior.id).first();
+        return parked ? { state: 'parked', problems: ['approval_guard'] } : dropped;
+      }
+    }
+    if (!d.step) return { state: prior.state, problems: d.problems ?? [] };
+    if (!(await db.prepare('select 1 from duty_runs where id=? and finished_at is null').bind(runId).first())) return dropped;
+    return apply(db, prior, d);
+  }
+  const [w] = await work(db, ref.split(':')[0] as 'lead' | 'offer' | 'card', ref);
+  if (!w || w.item.revision !== revision) return dropped;
+  const i = w.item,
+    edit = ['update', 'ended'].includes(a.verdict),
+    fresh = a.verdict === 'new',
+    same = a.verdict === 'same';
+  if (i.kind === 'offer' && a.verdict !== 'park' && (!(edit || same) || a.entryId !== w.offerId)) return refuse('entry_unknown');
+  if (i.kind === 'lead' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform') return refuse('vendor_guess_wrong');
+  if (i.kind === 'lead' && a.verdict !== 'park') {
+    if (same && a.entryId) {
+      i.platformId = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
+    } else {
+      const catalog = await vendors(db);
+      const mentioned = catalog.filter((p) => platformMentioned(i.title + ' ' + i.text, p));
+      const guess = mentioned.length === 1 ? mentioned[0].id : null;
+      if (a.officialUrl)
+        i.platformId = leadVendor(i, a.officialUrl, input.vendorId === undefined ? guess : input.vendorId, catalog);
+      else if (a.entryId) {
+        const pid = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
+        i.platformId = mentioned.some((p) => p.id === pid) ? pid : guess;
+      } else i.platformId = guess;
+    }
+  }
+  const watchPark = i.kind === 'offer' && a.verdict === 'park';
+  const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId) : null;
+  const entries = v?.entries.filter((e) => !(w.offerId === e.id && e.status === 'pending')) ?? [],
+    target = entries.find((e) => e.id === a.entryId);
+  const approved = i.kind === 'offer' && (same || watchPark) ? entries.find((e) => e.id === w.offerId) : undefined;
+  const d: Detail = { answer: a, source: w, target, problems: [] };
+  let state: State = 'done',
+    due: string | null = null,
+    task: string | null = null,
+    rev: number | null = null;
+  const now = new Date().toISOString();
+  const admission = fresh && i.kind === 'lead' && !v && !!a.officialUrl;
+  if (fresh && !v && !admission) {
+    state = 'parked';
+    a.reason = '需要先登记厂商';
+    i.platformId = null;
+  } else if (a.verdict === 'park') {
+    state = 'parked';
+    const verified: string[] = [];
+    if (watchPark && v) {
+      for (const { sourceText: text, sourceFetch: p } of input.pages) {
+        if (page(p.originalUrl) !== page(a.officialUrl ?? i.sourceUrl)) continue;
+        const proof = await verifyDutyPage(p, p.originalUrl, text, v, approved);
+        if (proof.official) verified.push(...a.snippets.filter((q) => pageContains(text, q)));
+      }
+      a.officialUrl ??= i.sourceUrl;
+    }
+    a.snippets = [...new Set(verified)];
+  } else {
+    const checked = [];
+    for (const { sourceText: text, sourceFetch: p } of input.pages) {
+      const candidate = admission && page(p.originalUrl) === page(a.officialUrl);
+      const proof = await verifyDutyPage(p, p.originalUrl, text, v, approved, candidate);
+      if (!proof.valid) return refuse('invalid_hash');
+      checked.push({ url: p.originalUrl, text, official: proof.official, tier: proof.tier });
+    }
+    // Keep the plain-language restriction when the draft has no mappable catalog selection.
+    const own = membershipSchema.safeParse(w.membership);
+    const unlisted = fresh && !a.membership && own.success && own.data.status === 'needs_review';
+    if (unlisted && a.fields?.valueText) {
+      const names = [
+        ...new Set([
+          ...(own.data.legacyText ?? []),
+          ...(i.terms?.requirements ?? []).filter((x) => x.startsWith('member:')).map((x) => x.slice(7)),
+        ]),
+      ];
+      const missing = names.filter((x) => x && !a.fields!.valueText!.includes(x));
+      if (missing.length) {
+        const suffix = '（需' + missing.join('、') + '）';
+        if (a.fields.valueText.length + suffix.length <= 200) a.fields.valueText += suffix;
+        else a.fields.steps = [suffix, ...(a.fields.steps ?? i.terms?.steps ?? [])].slice(0, 10);
+      }
+    }
+    const problems = checkAnswer({
+      item: i,
+      answer: a,
+      entries,
+      pages: checked,
+      site: v?.platform.site,
+      vendor: v,
+      today: new Date(now).toLocaleDateString('sv-SE', { timeZone: target?.terms.sourceTz || 'UTC' }),
+    });
+    if (problems.length) return refuse(...problems);
+    const evidence = checked.find((p) => p.official && page(p.url) === page(a.officialUrl));
+    a.snippets = a.snippets.filter((s) => evidence && pageContains(evidence.text, s));
+    if (evidence) a.officialUrl = evidence.url;
+    if (admission && evidence) {
+      state = 'parked';
+      d.problems = ['new_vendor'];
+      d.newVendorKey = page(evidence.url)!;
+      a.reason = '新厂商，等你决定收不收。' + a.reason;
+    }
+    if ((edit || fresh) && evidence && v) {
+      if (a.fields?.tags?.includes('reset')) return refuse('reset');
+      const changes: Record<string, unknown> = Object.fromEntries(
+        Object.entries(a.fields ?? {}).filter(([, val]) => fresh || val != null),
+      );
+      if (edit && !Object.keys(changes).length && !a.membership) return refuse('nothing_changed');
+      if (a.membership) {
+        const { productId, planIds, anyPaid } = a.membership;
+        changes.membershipRequirement = {
+          schemaVersion: 'membership-v1',
+          status: 'confirmed',
+          catalogRevision: (await readMembershipCatalog(db)).revision,
+          anyOf: [{ allOf: [{ productId, planIds, scope: anyPaid ? 'any_paid' : 'plans', excludePlanIds: [] }] }],
+          evidenceUrls: [evidence.url],
+        };
+      }
+      const base = edit ? target?.terms : i.terms;
+      if (fresh || ['type', 'endKind', 'claimEnd'].some((k) => Object.hasOwn(changes, k))) {
+        const type = changes.type ?? base?.type;
+        const permanent = type === 'standing' || type === 'apply';
+        const end = Object.hasOwn(changes, 'claimEnd') ? changes.claimEnd : base?.claimEnd;
+        const endKind = changes.endKind ?? base?.endKind;
+        if (end && (endKind === 'date' || changes.claimEnd)) {
+          if (permanent) changes.type = 'free';
+          if (endKind !== 'date') changes.endKind = 'date';
+        } else if (!end) {
+          const expected = permanent ? 'standing' : 'unknown';
+          if (endKind !== expected) changes.endKind = expected;
+        }
+        if (edit) for (const k of ['type', 'endKind', 'claimEnd'] as const) if (changes[k] === base?.[k]) delete changes[k];
+      }
+      if (unlisted) {
+        const requirements = (a.fields?.requirements ?? []).filter((x) => !x.startsWith('member:'));
+        changes.requirements = requirements.length ? requirements : ['none'];
+      }
+      try {
+        d.fields = unlisted
+          ? { ...changes, membershipRequirement: null }
+          : await prepareMembershipFields(db, { requirements: base?.requirements ?? [] }, changes);
+      } catch {
+        return refuse('membership');
+      }
+      const excerpts = {
+        benefit: a.aspects.amount.quote || a.aspects.models.quote || a.snippets[0],
+        eligibility: a.aspects.audience.quote ?? undefined,
+        claim: a.aspects.claim.quote ?? undefined,
+        validity: a.aspects.deadline.quote ?? a.aspects.available.quote ?? undefined,
+      };
+      d.fields.evidence = { url: evidence.url, tier: evidence.tier, capturedAt: now, excerpts };
+      const old = edit && target ? await drizzle(db).select().from(offers).where(eq(offers.id, target.id)).get() : null;
+      const money = old ? { usdEstimate: old.usdEstimate, usdMax: old.usdMax, valuation: old.valuation } : w.money;
+      const preview = () => offerIn.safeParse({ ...base, ...money, ...d.fields, id: 'duty-preview', platformId: v.platform.id });
+      let parsed = preview();
+      const moneyFields = ['valuation', 'usdEstimate', 'usdMax'];
+      const badMoney = parsed.success
+        ? blocking(checkOffer(parsed.data)).some((b) => moneyFields.includes(b.field))
+        : parsed.error.issues.some((issue) => moneyFields.includes(String(issue.path[0])));
+      if (badMoney) {
+        Object.assign(d.fields, { usdEstimate: null, usdMax: null, valuation: null });
+        parsed = preview();
+      }
+      if (!parsed.success) {
+        const issues = new Map<string, string>();
+        for (const issue of parsed.error.issues) {
+          const key = String(issue.path[0] ?? 'fields');
+          if (!issues.has(key)) issues.set(key, 'invalid_fields:' + key + ' ' + issue.message);
+        }
+        return refuse(...issues.values());
+      }
+      if (fresh) {
+        const blocks = blocking(checkOffer(parsed.data));
+        if (blocks.length) return refuse(...blocks.map((b) => 'block:' + b.field));
+        if (i.kind === 'lead') state = 'parked';
+        else {
+          state = 'waiting';
+          const end = claimEndAt({
+            ...parsed.data,
+            claimStart: parsed.data.claimStart ?? null,
+            claimEnd: parsed.data.claimEnd ?? null,
+            lastVerifiedAt: null,
+          });
+          due =
+            (await dutyStage(db)).newWaitHours === 0 || (end && +end <= Date.now() + 48 * 3600000)
+              ? now
+              : new Date(Date.now() + 72000000).toISOString();
+          if (w.taskKind === 'initial') {
+            task = ref.slice(5);
+            rev = Number(revision);
+            d.step = 'fill';
+          } else d.step = 'resolve';
+        }
+      } else {
+        if (!target || target.status === 'pending') return refuse('entry_unknown');
+        if (!old || old.updatedAt !== (i.kind === 'offer' ? i.revision : old.updatedAt)) return dropped;
+        if (
+          !Object.keys(d.fields).some(
+            (k) => k !== 'evidence' && stableJson(Reflect.get(old, k) ?? null) !== stableJson(d.fields![k]),
+          )
+        )
+          return refuse('nothing_changed');
+        d.baseline = old.updatedAt;
+        d.previous = Object.fromEntries(Object.keys(d.fields).map((k) => [k, Reflect.get(old, k) ?? null]));
+        const open = await db
+          .prepare(
+            `select t.id,t.revision,d.detail_json from review_tasks t join benefit_entities e on e.id=t.entity_id left join duty_decisions d on d.task_id=t.id and d.task_revision=t.revision and d.state in ('asked','waiting') where e.canonical_offer_id=? and t.state in ('manual','open','checking') and t.kind in ('terms_change','evidence_reopen') limit 1`,
+          )
+          .bind(target.id)
+          .first<{ id: string; revision: number; detail_json: string | null }>();
+        const restricted = await db
+          .prepare(
+            `select 1 from benefit_entities e join benefit_versions v on v.id=e.current_approved_version_id where e.canonical_offer_id=? and
+        (json_array_length(facts_json,'$.benefitPools')>0 or json_extract(facts_json,'$.eligibility.state')!='unknown' or json_extract(facts_json,'$.claimWindow.state')!='unknown' or json_extract(facts_json,'$.claimChannels.state')!='unknown')`,
+          )
+          .bind(target.id)
+          .first();
+        const refused = await db
+          .prepare(
+            `select json_extract(d.detail_json,'$.fields') fields from duty_decisions d left join review_tasks t on t.id=d.task_id left join review_decisions r on r.id=t.decision_id where d.offer_id=? and d.verdict in ('update','ended') and (d.state='undone' or r.action='reject')`,
+          )
+          .bind(target.id)
+          .all<{ fields: string }>();
+        const comparable = ({ evidence, ...rest }: Record<string, unknown>) => stableJson(rest);
+        state = 'asked';
+        if (restricted) {
+          state = 'parked';
+          d.problems = ['facts'];
+        } else if (refused.results.some((row) => row.fields && comparable(JSON.parse(row.fields)) === comparable(d.fields!)))
+          state = 'parked';
+        else if (open) {
+          const priorFields = JSON.parse(open.detail_json ?? '{}').fields;
+
+          if (!priorFields || comparable(priorFields) !== comparable(d.fields)) state = 'parked';
+          else {
+            d.reuse = true;
+            task = open.id;
+            rev = open.revision;
+          }
+        }
+      }
+    }
+  }
+  if (state === 'asked' && !d.reuse && (await dutyStage(db)).updates === 'wait') {
+    state = 'waiting';
+    due = new Date(Date.now() + 72000000).toISOString();
+  }
+  const lane = state === 'parked' ? null : fresh ? 'new' : edit ? 'update' : 'close';
+  const id = crypto.randomUUID(),
+    offerId = fresh ? (w.offerId ?? null) : (target?.id ?? w.offerId ?? null);
+  const line = target ? '[' + target.code + '] ' + target.terms.title : i.title;
+  const cap = lane === 'close' ? 60 : 15;
+  const inserted = await db
+    .prepare(
+      `insert or ignore into duty_decisions(id,run_id,ref,revision,verdict,offer_id,line_zh,detail_json,state,created_at)
+ select ?,?,?,?,?,?,?,?,'dropped',? where exists(select 1 from duty_runs where id=? and finished_at is null and started_at>?) and
+ (? is null or (select count(*) from duty_decisions where run_id=? and state!='parked' and case verdict when 'new' then 'new' when 'update' then 'update' when 'ended' then 'update' else 'close' end=?)<?)`,
+    )
+    .bind(
+      id,
+      runId,
+      ref,
+      revision,
+      a.verdict,
+      offerId,
+      line,
+      JSON.stringify({ ...d, step: undefined }),
+      now,
+      runId,
+      new Date(Date.now() - 5400000).toISOString(),
+      lane,
+      runId,
+      lane,
+      cap,
+    )
+    .run();
+  if (!inserted.meta.changes) return refuse('cap:' + (lane ?? 'run'));
+  const r: Row = {
+    id,
+    state,
+    detail_json: '',
+    offer_id: offerId,
+    task_id: task,
+    task_revision: rev,
+    decision_id: null,
+    due_at: due,
+  };
+  if (d.step === 'resolve') {
+    r.state = 'dropped';
+    return save(db, r, d);
+  }
+  return apply(db, r, d);
+}

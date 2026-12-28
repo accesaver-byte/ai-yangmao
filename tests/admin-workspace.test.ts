@@ -106,3 +106,19 @@ describe('review workspace navigation',()=>{
  });
 
 });
+it('escapes duty titles, quotes and reasons in spot checks',async()=>{
+ const f=fixture(()=>({items:[],cards:[],refusals:[],updates:[],decisions:[{id:'one',state:'done',verdict:'same',line:'<img src=x>',quotes:['<script>x</script>'],reason:'<svg onload=x>',officialUrl:'javascript:alert(1)'}]}));
+ await f.run("loadSpotCheck(document.querySelector('#admBody'))");
+ const box=f.document.querySelector('[data-spot-duty]')!;
+ expect(box.textContent).toContain('<img src=x>');expect(box.textContent).toContain('<script>x</script>');
+ expect(box.querySelector('script,img,svg,[href^="javascript:"]')).toBeNull();
+});
+it('groups duty decisions and collapses quotes and routine closures',async()=>{
+ const decisions=['park','same','reject','new','ended','update'].map(verdict=>({id:verdict,state:'done',line:'标题',reason:'说明',quotes:['证据'],verdict}));
+ const f=fixture(()=>({items:[],cards:[],refusals:[],updates:[],decisions}));
+ await f.run("loadSpotCheck(document.querySelector('#admBody'))");
+ const groups=[...f.document.querySelectorAll('[data-duty-group]')];
+ expect(groups.map(el=>el.getAttribute('data-duty-group'))).toEqual(['update','new','reject','same','park']);
+ expect(groups.map(el=>el.hasAttribute('open'))).toEqual([true,true,false,false,false]);
+ expect(f.document.querySelectorAll('[data-duty-id] details:not([open])')).toHaveLength(6);
+});

@@ -416,3 +416,14 @@ screeningAdminRoutes.post('/spot-check/:id/wrong', async c => {
     throw error;
   }
 });
+
+import {listDuty,undoDuty} from '../duty/owner';
+screeningAdminRoutes.get('/spot-check/duty',async c=>{
+ if(c.get('role')!=='admin')return c.json({error:'仅管理员可抽查'},403);
+ return c.json({decisions:await listDuty(c.env.DB,Math.min(30,Math.max(1,Number(c.req.query('days'))||7)))});
+});
+screeningAdminRoutes.post('/spot-check/duty/:id/undo',async c=>{
+ if(c.get('role')!=='admin')return c.json({error:'仅管理员可撤销'},403);
+ try{return c.json(await undoDuty(c.env.DB,c.req.param('id'),c.get('who')))}
+ catch(e){if(e instanceof IdentityError)return c.json({error:e.message},e.status);throw e}
+});

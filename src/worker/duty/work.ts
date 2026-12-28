@@ -1,0 +1,326 @@
+import { drizzle } from 'drizzle-orm/d1';
+import { eq, and, sql } from 'drizzle-orm';
+import { offers, platforms, leads, sources, type Evidence } from '../../db/schema';
+import type { DutyItem, DutyEntry, DutyTerms } from '../../shared/duty';
+import { liveStatus } from '../../shared/lifecycle';
+import { AIHOT_RESET_PROFILES } from '../../shared/aihot-reset';
+import { leadReviewVersion } from '../../shared/lead-review';
+import { shortCode } from '../admin';
+import { readMembershipCatalog } from '../membership';
+export const resetSources = new Set(Object.values(AIHOT_RESET_PROFILES).map((x) => x.source));
+type Money = { usdEstimate?: number | null; usdMax?: number | null; valuation?: unknown };
+type Display = Partial<DutyTerms> &
+  Money & {
+    membershipRequirement?: unknown;
+    platformId?: string;
+    evidence?: Evidence;
+    sourceId?: string | null;
+  };
+function terms(o: Display): DutyTerms {
+  return {
+    title: o.title ?? '',
+    type: o.type ?? '',
+    modalities: o.modalities ?? [],
+    models: o.models ?? [],
+    claimMethod: o.claimMethod ?? '',
+    requirements: o.requirements ?? [],
+    audience: o.audience ?? '',
+    valueText: o.valueText ?? '',
+    creditValidity: o.creditValidity ?? null,
+    claimStart: o.claimStart ?? null,
+    claimEnd: o.claimEnd ?? null,
+    endKind: o.endKind ?? 'unknown',
+    sourceTz: o.sourceTz ?? '',
+    steps: o.steps ?? [],
+    tags: o.tags ?? [],
+  };
+}
+const quotes = (o: Display) => Object.values(o.evidence?.excerpts ?? {}).filter(Boolean);
+export async function vendors(db: D1Database) {
+  const d = drizzle(db);
+  const directory = await d
+    .select({
+      id: platforms.id,
+      name: platforms.name,
+      aliases: platforms.aliases,
+      site: platforms.site,
+      xHandles: platforms.xHandles,
+      staffHandles: platforms.staffHandles,
+      wechat: platforms.wechat,
+    })
+    .from(platforms)
+    .where(eq(platforms.status, 'approved'));
+  const addresses = await d
+    .select({ id: sources.platformId, url: sources.url, tier: sources.tier })
+    .from(sources)
+    .where(sql`tier in ('site','docs','official','staff')`);
+  const byVendor = new Map<string, { url: string; tier: string }[]>();
+  for (const { id, url, tier } of addresses)
+    if (id) {
+      if (!byVendor.has(id)) byVendor.set(id, []);
+      byVendor.get(id)!.push({ url, tier });
+    }
+  return directory.map((p) => ({ ...p, sources: byVendor.get(p.id) ?? [] }));
+}
+export async function vendor(db: D1Database, id: string) {
+  const d = drizzle(db);
+  const platform = await d
+    .select({
+      id: platforms.id,
+      name: platforms.name,
+      aliases: platforms.aliases,
+      site: platforms.site,
+      xHandles: platforms.xHandles,
+      staffHandles: platforms.staffHandles,
+      wechat: platforms.wechat,
+    })
+    .from(platforms)
+    .where(and(eq(platforms.id, id), eq(platforms.status, 'approved')))
+    .get();
+  if (!platform) return null;
+  const rows = await d.select().from(offers).where(eq(offers.platformId, id));
+  const entries: DutyEntry[] = rows
+    .filter((o) => !o.tags.includes('reset') && !resetSources.has(o.sourceId ?? ''))
+    .map((o) => ({
+      id: o.id,
+      code: shortCode(o.id),
+      status: o.reviewState !== 'approved' ? o.reviewState : o.withdrawnAt || liveStatus(o) === 'ended' ? 'ended' : 'live',
+      url: o.evidence.url,
+      evidenceTier:o.reviewState==='approved'?o.evidence.tier:null,
+      terms: terms(o),
+      quotes: quotes(o),
+    }));
+  const catalog = await readMembershipCatalog(db);
+  return {
+    platform,
+    entries,
+    products: catalog.products
+      .filter((p) => p.id === id || p.platformIds?.includes(id))
+      .map((p) => ({ ...p, plans: catalog.plans.filter((x) => x.productId === p.id) })),
+    profile:
+      (await db
+        .prepare('select profile_json from platform_profiles where platform_id=?')
+        .bind(id)
+        .first<string>('profile_json')) ?? '',
+    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(eq(sources.platformId, id)),
+  };
+}
+export type Work = {
+  evidenceUrl?: string;
+  money?: Money;
+  membership?: unknown;
+  item: DutyItem;
+  candidateId?: string;
+  taskKind?: string;
+  offerId?: string;
+  entityId?: string;
+};
+type Card = {
+  id: string;
+  revision: number;
+  kind: string;
+  candidate: string;
+  raw: string;
+  display: string;
+  source: string;
+  offer: string;
+  entity: string;
+  url: string;
+};
+async function cards(db: D1Database, id?: string): Promise<Work[]> {
+  const rows = await db
+    .prepare(
+      `select t.id,t.revision,t.kind,t.entity_id entity,e.canonical_offer_id offer,c.id candidate,c.raw_candidate_json raw,v.display_candidate_json display,json_extract(o.trust_json,'$.sourceId') source,o.final_url url
+ from review_tasks t left join benefit_entities e on e.id=t.entity_id left join benefit_versions v on v.id=t.version_id
+ left join task_candidates tc on tc.task_id=t.id left join intake_candidates c on c.id=tc.candidate_id left join source_observations o on o.id=c.observation_id
+ where not exists(select 1 from task_candidates old join review_decisions r on r.candidate_id=old.candidate_id where old.task_id=t.id and r.actor='policy:duty-v1' and exists(select 1 from review_decisions n where n.supersedes_id=r.id))
+ and not exists(select 1 from task_candidates orig join task_candidates reopened on reopened.candidate_id=orig.candidate_id join duty_decisions d on d.ref='card:'||orig.task_id where reopened.task_id=t.id and d.state='undone')
+ and t.kind in ('identity','initial','evidence_reopen') and t.state in ('open','manual') and (? is null or t.id=?) order by t.id,c.id`,
+    )
+    .bind(id ?? null, id ?? null)
+    .all<Card>();
+  const result = new Map<string, Work>(),
+    skip = new Set<string>();
+  for (const r of rows.results) {
+    const raw = JSON.parse(r.raw ?? '{}'),
+      o: Display = JSON.parse(r.display ?? 'null') ?? raw.candidate ?? {};
+    if (o.tags?.includes('reset') || resetSources.has(r.source) || resetSources.has(o.sourceId ?? '')) skip.add(r.id);
+    const q: string[] = raw.quotes?.map((x: { quote: string }) => x.quote) ?? [];
+    const previous = result.get(r.id);
+    if (previous) {
+      previous.item.quotes.push(...q);
+      continue;
+    }
+    result.set(r.id, {
+      membership: o.membershipRequirement,
+      money: { usdEstimate: o.usdEstimate, usdMax: o.usdMax, valuation: o.valuation },
+      candidateId: r.candidate,
+      taskKind: r.kind,
+      offerId: r.offer,
+      entityId: r.entity,
+      item: {
+        ...(r.kind === 'initial' && r.offer ? { ownDraftId: r.offer } : {}),
+        ref: 'card:' + r.id,
+        kind: 'card',
+        revision: String(r.revision),
+        platformId: o.platformId ?? null,
+        title: o.title ?? '',
+        text: o.valueText ?? '',
+        sourceUrl: o.evidence?.url ?? r.url ?? null,
+        terms: terms(o),
+        deadline: o.claimEnd ?? null,
+        quotes: [...quotes(o), ...q],
+        snippets: null,
+      },
+    });
+  }
+  return [...result].filter(([key]) => !skip.has(key)).map(([, v]) => v);
+}
+async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promise<Work[]> {
+  const d = drizzle(db);
+  if (kind === 'card') return cards(db, id);
+  if (kind === 'lead') {
+    const rows = await d
+      .select()
+      .from(leads)
+      .where(
+        and(
+          id ? eq(leads.id, Number(id)) : undefined,
+          eq(leads.status, 'reviewing'),
+          sql`json_extract(resolution,'$.status')='manual' and not exists(select 1 from lead_candidate_links l join task_candidates tc on tc.candidate_id=l.candidate_id join review_tasks t on t.id=tc.task_id where l.lead_id=leads.id and t.state in ('open','manual','checking'))`,
+        ),
+      );
+    return rows
+      .filter(
+        (l) =>
+          !l.resolution?.identityTaskIds?.length &&
+          !resetSources.has(l.origin) &&
+          !Object.values(AIHOT_RESET_PROFILES).some((p) => p.url === l.url),
+      )
+      .map((l) => ({
+        item: {
+          ref: 'lead:' + l.id,
+          kind,
+          revision: leadReviewVersion(l),
+          platformId: null,
+          title: l.title ?? '',
+          text: l.raw ?? '',
+          sourceUrl: l.url,
+          terms: null,
+          deadline: null,
+          quotes: [],
+          snippets: null,
+        },
+      }));
+  }
+  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }),
+    today = day.format(new Date());
+  const passages = new Map(
+    (
+      await db
+        .prepare('select * from offer_passages where ? is null or offer_id=?')
+        .bind(id ?? null, id ?? null)
+        .all<{ offer_id: string; url: string; snippets_json: string; fails: number; checked_at: string }>()
+    ).results.map((p) => [p.offer_id, p]),
+  );
+  const rows = await d
+    .select()
+    .from(offers)
+    .where(and(id ? eq(offers.id, id) : undefined, eq(offers.reviewState, 'approved')));
+  return rows
+    .filter(
+      (o) =>
+        !o.withdrawnAt &&
+        liveStatus(o) !== 'ended' &&
+        !o.tags.includes('reset') &&
+        !resetSources.has(o.sourceId ?? '') &&
+        /^https?:\/\//i.test(o.evidence.url) &&
+        !/(^|\.)(x\.com|twitter\.com|weixin\.qq\.com|wechat\.com)$/i.test(new URL(o.evidence.url).hostname),
+    )
+    .map((o) => {
+      const p = passages.get(o.id);
+
+      return {
+        offerId: o.id,
+        evidenceUrl: o.evidence.url,
+        item: {
+          ref: 'offer:' + o.id,
+          kind,
+          revision: o.updatedAt,
+          platformId: o.platformId,
+          title: o.title,
+          text: o.valueText,
+          terms: terms(o),
+          sourceUrl: p?.url ?? o.evidence.url,
+          previouslyUnreadable: !!p && p.fails > 0 && day.format(new Date(p.checked_at)) < today,
+          quotes: quotes(o),
+          deadline: o.claimEnd,
+          snippets: p ? JSON.parse(p.snippets_json) : null,
+        },
+      };
+    });
+}
+export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string) {
+  const excluded = await db
+    .prepare(
+      `with exclusions as (
+        select ref,revision,state,created_at,1 attempts from duty_decisions d
+        where not (state='parked' and ref like 'offer:%' and json_extract(detail_json,'$.source.evidenceUrl') is not null and not exists(select 1 from offers o where o.id=substr(d.ref,7) and json_extract(o.evidence,'$.url')=json_extract(d.detail_json,'$.source.evidenceUrl')))
+        and ((state='undone' and ref not like 'offer:%') or state='parked' or
+         (state in ('waiting','asked') and (task_id is null or exists(select 1 from review_tasks t where t.id=d.task_id and t.state in ('open','manual','checking')))))
+         and not (coalesce(json_extract(detail_json,'$.step'),'')='close' or json_extract(detail_json,'$.problems[0]') is 'source_changed')
+        union all
+        -- Resolving an identity card can create a different initial task. The guard failed on that draft, at its post-edit revision.
+        select 'card:'||task_id,cast(max(task_revision) as text),state,max(created_at),count(*) from duty_decisions
+         where state='parked' and json_extract(detail_json,'$.problems[0]')='approval_guard' and verdict='new' group by task_id,state
+      ) select ref,revision,state,sum(attempts) n,max(created_at) last from exclusions where (? is null or ref=?) group by ref,revision,state`,
+    )
+    .bind(ref ?? null, ref ?? null)
+    .all<{ ref: string; revision: string; state: string; n: number; last: string }>();
+  return (await load(db, kind, ref?.slice(kind.length + 1))).filter(
+    ({ item: i }) =>
+      (!ref || ref === i.ref) &&
+      !excluded.results.some(
+        (x) =>
+          x.ref === i.ref &&
+          (x.state !== 'parked' ||
+            (!(i.kind === 'offer' && i.snippets?.length) &&
+              x.revision === i.revision &&
+              (x.n >= 3 || Date.parse(x.last) > Date.now() - 259200000))),
+      ),
+  );
+}
+export async function pages(
+  db: D1Database,
+  checks: { offerId: string; url: string; state: 'same' | 'unreadable'; snippets?: string[] }[],
+) {
+  const watched = await load(db, 'offer');
+  const valid = checks.flatMap((c) => {
+    const w = watched.find((w) => w.offerId === c.offerId && w.item.sourceUrl === c.url);
+    return w ? [{ ...c, evidenceUrl: w.evidenceUrl }] : [];
+  });
+  if (!valid.length) return;
+  await db
+    .prepare(
+      `insert into offer_passages(offer_id,url,snippets_json,checked_at,fails)
+ select json_extract(value,'$.offerId'),json_extract(value,'$.url'),coalesce(json_extract(value,'$.snippets'),'[]'),?,json_extract(value,'$.state')='unreadable' from json_each(?) where exists(select 1 from offers o where o.id=json_extract(value,'$.offerId') and json_extract(o.evidence,'$.url')=json_extract(value,'$.evidenceUrl'))
+ on conflict(offer_id) do update set url=excluded.url,checked_at=excluded.checked_at,
+ snippets_json=case when excluded.snippets_json='[]' and url=excluded.url then snippets_json else excluded.snippets_json end,
+ fails=case when excluded.fails=0 then 0 when url<>excluded.url then 1 else fails+(date(checked_at)<>date(excluded.checked_at)) end`,
+    )
+    .bind(new Date().toISOString(), JSON.stringify(valid))
+    .run();
+}
+
+// Only the decision path may move a watch, after proof and both official addresses have been verified.
+export async function rememberPassages(db: D1Database, w: Work, url: string, snippets: string[]) {
+  const result = await db
+    .prepare(
+      `insert into offer_passages(offer_id,url,snippets_json,checked_at,fails)
+ select id,?,?,?,0 from offers where id=? and updated_at=? and json_extract(evidence,'$.url')=? and review_state='approved' and withdrawn_at is null
+ on conflict(offer_id) do update set url=excluded.url,snippets_json=excluded.snippets_json,checked_at=excluded.checked_at,fails=0`,
+    )
+    .bind(url, JSON.stringify(snippets), new Date().toISOString(), w.offerId!, w.item.revision, w.evidenceUrl!)
+    .run();
+  return result.meta.changes > 0;
+}

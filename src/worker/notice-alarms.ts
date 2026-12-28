@@ -29,8 +29,10 @@ export async function noticeAlarms(env:Env,now:Date){
   add('reset_lane','重置异常：'+[...reasons.values()].join('；'),new Date(Math.min(...failed.results.map(r=>Date.parse(r.since)+r.hours*hour))).toISOString());
  }
  const recent=await db.prepare(`SELECT
+ (SELECT coalesce(max(CASE WHEN ok=1 THEN finished_at END),min(finished_at)) FROM duty_runs) duty,
  (SELECT finished_at FROM runs WHERE kind='collect' AND ok=1 ORDER BY finished_at DESC LIMIT 1) lastOk,
- (SELECT updated_at FROM deliveries WHERE channel='telegram' AND kind='digest' AND status='sent' ORDER BY updated_at DESC LIMIT 1) digest`).first<{lastOk:string|null;digest:string|null}>();
+ (SELECT updated_at FROM deliveries WHERE channel='telegram' AND kind='digest' AND status='sent' ORDER BY updated_at DESC LIMIT 1) digest`).first<{duty:string|null;lastOk:string|null;digest:string|null}>();
+ if(recent?.duty&&+now-Date.parse(recent.duty)>26*hour)add('duty_missing','值班编辑超过 26 小时未成功完成',new Date(Date.parse(recent.duty)+26*hour).toISOString());
  const lastOk=recent?.lastOk,digest=recent?.digest;
  if(!digest||+now-Date.parse(digest)>26*hour)add('digest_missing','管理员日报超过 26 小时未确认送达',digest?new Date(Date.parse(digest)+26*hour).toISOString():iso);
  const stats=await db.prepare(`SELECT count(*) n,sum(EXISTS(SELECT 1 FROM json_each(downgrade_json) WHERE value='model_output_invalid')) invalid,

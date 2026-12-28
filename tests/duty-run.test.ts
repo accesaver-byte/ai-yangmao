@@ -1,0 +1,488 @@
+import { it, expect, vi } from 'vitest';
+import { runDuty } from '../scripts/duty/run';
+import { DutyHttpError } from '../scripts/duty/api';
+import { JudgeFailed, JudgeUnavailable, parked, type Batch } from '../scripts/duty/judge';
+import { pageReader } from '../scripts/duty/pages';
+import type { DutyItem } from '../src/shared/duty';
+
+const opts = { minutes: 75, maxCalls: 60, backfill: 40 };
+function item(kind: DutyItem['kind'], id: string): DutyItem {
+  return {
+    ref: kind + ':' + id,
+    kind,
+    revision: 'v',
+    platformId: 'vendor',
+    title: 'PRIVATE TITLE',
+    text: 'secret post',
+    sourceUrl: 'https://example.org/' + id,
+    terms: null,
+    deadline: null,
+    quotes: [],
+    snippets: ['old passage'],
+  };
+}
+function fixture(items: DutyItem[]) {
+  let time = Date.parse('2026-12-27T12:00Z');
+  const requests: string[] = [],
+    log = vi.fn(),
+    decisions: any[] = [],
+    reports: any[] = [];
+  const decide = vi.fn((body: any) => ({
+    state: body.answer.verdict === 'park' ? 'parked' : 'done',
+    problems: [] as string[],
+  }));
+  const api = vi.fn(async (path: string, body: any) => {
+    requests.push(path);
+    if (path === '/runs')
+      return { stage: { newWaitHours: 20, updates: 'confirm' }, caps: { new: 15, update: 15, close: 60 } };
+    if (path === '/settle') return { more: requests.length === 2, published: 0, dropped: 0 };
+    if (path.startsWith('/work?')) {
+      const params = new URL(path, 'https://local.test').searchParams;
+      const kind = params.get('kind') as DutyItem['kind'],
+        cursor = params.get('cursor') ?? '';
+      const limit = { card: 20, lead: 50, offer: 100 }[kind];
+      const rows = items
+        .filter((i) => i.kind === kind && i.ref > cursor)
+        .sort((a, b) => (a.ref < b.ref ? -1 : 1));
+      return { items: rows.slice(0, limit), nextCursor: rows.length > limit ? rows[limit - 1].ref : null };
+    }
+    if (path === '/pages') {
+      reports.push(...body.checks);
+      return { ok: true };
+    }
+    if (path === '/vendors') return { platforms: [] };
+    if (path === '/vendors/vendor')
+      return {
+        platform: {
+          id: 'vendor',
+          name: 'Vendor',
+          site: 'https://example.org',
+          aliases: [],
+          xHandles: [],
+          staffHandles: [],
+          wechat: null,
+        },
+        entries: [],
+        sources: [],
+        products: [],
+        profile: '',
+      };
+    if (path === '/decisions') {
+      decisions.push(body);
+      return decide(body);
+    }
+    if (path.endsWith('/finish')) return { ok: true };
+    throw Error('bad path');
+  });
+  const read = pageReader(async (url) => {
+    requests.push('read ' + url);
+    if (url.endsWith('bad')) throw Error();
+    return {
+      text: (url.endsWith('same') ? 'old passage' : 'new passage').repeat(30),
+      via: 'direct',
+      originalUrl: url,
+      finalUrl: url,
+      fetchedUrl: url,
+      sourceVerified: true,
+    };
+  });
+  const judge = vi.fn(async (b: Batch) =>
+    b.items.map(({ item: i }) => ({
+      ...parked(i.ref),
+      officialUrl: i.sourceUrl,
+      snippets: ['new passage'],
+    })),
+  );
+  const run = (options = opts) => runDuty({ api: api as any, read, judge, now: () => time, log }, options);
+  return {
+    run,
+    judge,
+    api,
+    log,
+    requests,
+    reports,
+    decisions,
+    decide,
+    expire: () => {
+      time += 80 * 60000;
+    },
+  };
+}
+it('settles, checks pages, prioritizes work, fetches named sources and finishes without logging titles', async () => {
+  const f = fixture([
+    item('offer', 'same'),
+    item('offer', 'bad'),
+    item('offer', 'changed'),
+    { ...item('offer', 'base'), snippets: null },
+    item('card', 'card'),
+    item('lead', 'lead'),
+    { ...item('lead', 'urgent'), deadline: '2026-12-28' },
+  ]);
+  f.judge.mockImplementationOnce(async () => [
+    { ...parked('lead:urgent'), officialUrl: 'https://example.org/named' },
+  ]);
+  const result = await f.run();
+  expect(result).toMatchObject({
+    ok: true,
+    stats: { checked: 4, changed: 1, unreadable: 1, parked: 5, left: 0 },
+  });
+  expect(f.requests.slice(0, 3)).toEqual(['/runs', '/settle', '/settle']);
+  expect(f.requests.at(-1)).toMatch(/finish$/);
+  expect(f.reports.map((p) => p.state)).toEqual(['unreadable', 'same']);
+  expect(f.requests).toContain('read https://example.org/named');
+  expect(f.judge.mock.calls[1][0].problems).toEqual({
+    'lead:urgent': ['page_added:https://example.org/named'],
+  });
+  expect(f.requests.indexOf('read https://example.org/named')).toBeLessThan(f.requests.indexOf('/decisions'));
+  expect(f.judge.mock.calls.flatMap(([b]) => b.items.map((i) => i.item.ref))).toEqual([
+    'lead:urgent',
+    'lead:urgent',
+    'card:card',
+    'offer:changed',
+    'lead:lead',
+    'offer:base',
+  ]);
+  expect(JSON.stringify(f.log.mock.calls)).not.toContain('PRIVATE TITLE');
+});
+it('keeps submitted work and reports a model outage', async () => {
+  const f = fixture(Array.from({ length: 16 }, (_, i) => item('card', String(i))));
+  f.judge.mockImplementation(async (b) => {
+    if (f.decisions.length) throw new JudgeUnavailable('quota');
+    return b.items.map(({ item }) => parked(item.ref));
+  });
+  const result = await f.run();
+  expect(result.ok).toBe(false);
+  expect(result.note).toMatch(/[一-龥]/);
+  expect(f.decisions.length).toBeGreaterThan(0);
+  expect(f.requests.at(-1)).toMatch(/finish$/);
+});
+it('counts items left by the clock and budget', async () => {
+  const f = fixture(Array.from({ length: 9 }, (_, i) => item('card', String(i))));
+  f.judge.mockImplementation(async () => {
+    f.expire();
+    return [];
+  });
+  expect((await f.run()).stats.left).toBe(9);
+  expect((await fixture([item('card', 'one')]).run({ ...opts, maxCalls: 0 })).stats.left).toBe(1);
+});
+it('returns refusal codes twice then parks', async () => {
+  const f = fixture([item('card', 'one')]);
+  f.judge.mockImplementation(async () => [
+    { ...parked('card:one'), verdict: 'reject', rejectCategory: 'non_ai' },
+  ]);
+  f.decide
+    .mockReturnValueOnce({ state: 'refused', problems: ['guard'] })
+    .mockReturnValueOnce({ state: 'refused', problems: ['guard'] })
+    .mockReturnValueOnce({ state: 'refused', problems: ['guard'] });
+  expect((await f.run()).stats.parked).toBe(1);
+  expect(f.judge).toHaveBeenCalledTimes(3);
+  expect(f.judge.mock.calls[1][0].problems).toEqual({ 'card:one': ['guard'] });
+  expect(f.judge.mock.calls[2][0].problems).toEqual({ 'card:one': ['guard'] });
+  expect(f.decisions.at(-1).answer.verdict).toBe('park');
+});
+it('never retries a changed revision', async () => {
+  const f = fixture([item('card', 'one')]);
+  f.decide.mockReturnValue({ state: 'dropped', problems: [] });
+  expect((await f.run()).stats.dropped).toBe(1);
+  expect(f.judge).toHaveBeenCalledTimes(1);
+});
+it('returns local validation problems and leaves a capped lane for tomorrow', async () => {
+  const f = fixture([item('card', 'one')]);
+  f.judge.mockImplementationOnce(async () => [{ ...parked('card:one'), verdict: 'same' }]);
+  f.decide.mockReturnValue({ state: 'refused', problems: ['cap:close'] });
+  expect((await f.run()).stats).toMatchObject({ calls: 2, left: 1, refused: 2 });
+  expect(f.judge.mock.calls[1][0].problems).toEqual({ 'card:one': ['entry_unknown'] });
+  expect(f.decisions).toHaveLength(1);
+});
+it('keeps reset work out and batches only three per vendor with shared pages together', async () => {
+  const rows = Array.from({ length: 5 }, (_, i) => item('card', String(i)));
+  rows[4].sourceUrl = rows[0].sourceUrl;
+  rows[3].terms = { tags: ['reset'] } as any;
+  const f = fixture(rows);
+  expect((await f.run()).stats).toMatchObject({ seen: 4, calls: 2 });
+  const calls = f.judge.mock.calls.map(([b]) => b);
+  expect(calls.every((b) => !b.search && b.items.length <= 3)).toBe(true);
+  expect(
+    calls.find((b) => b.items.some((i) => i.item.ref === 'card:0'))?.items.map((i) => i.item.ref),
+  ).toContain('card:4');
+});
+it('reports at most fifty per page request and respects backfill', async () => {
+  const rows = Array.from({ length: 51 }, (_, i) => ({ ...item('offer', 'same'), ref: 'offer:' + i }));
+  const f = fixture([...rows, { ...item('offer', 'blank'), snippets: null }]);
+  expect((await f.run({ ...opts, backfill: 0 })).stats).toMatchObject({ checked: 52, left: 1, calls: 0 });
+  expect(
+    f.api.mock.calls.filter(([path]) => path === '/pages').map(([, body]) => body.checks.length),
+  ).toEqual([50, 1]);
+});
+it('finishes only after acquiring the run lock', async () => {
+  const f = fixture([]);
+  f.api.mockRejectedValueOnce(new Error('409'));
+  await expect(f.run()).rejects.toThrow('409');
+  expect(f.api).toHaveBeenCalledTimes(1);
+});
+it('resolves a single vendor, sends ambiguous candidates, and searches for unknown vendors', async () => {
+  const rows = ['Vendor', 'Vendor and Other', 'Nothing'].map((title, i) => ({
+    ...item('lead', String(i)),
+    title,
+    platformId: null,
+  }));
+  const f = fixture(rows);
+  const base = f.api.getMockImplementation()!;
+  f.api.mockImplementation(async (path, body) =>
+    path === '/vendors'
+      ? {
+          platforms: [
+            { id: 'vendor', name: 'Vendor' },
+            { id: 'other', name: 'Other' },
+          ],
+        }
+      : base(path, body),
+  );
+  await f.run();
+  const calls = f.judge.mock.calls.map(([b]) => b);
+  expect(calls.find((b) => b.items[0].item.ref === 'lead:0')?.vendor?.platform.id).toBe('vendor');
+  expect(calls.find((b) => b.items[0].item.ref === 'lead:1')?.items[0].candidates).toHaveLength(2);
+  expect(calls.find((b) => b.items[0].item.ref === 'lead:2')).toMatchObject({ vendor: null, search: true });
+});
+it('submits a community rejection to the Worker without official evidence', async () => {
+  const f = fixture([{ ...item('card', 'one'), sourceUrl: 'https://media.example/article' }]);
+  f.judge.mockImplementation(async () => [
+    { ...parked('card:one'), verdict: 'reject', rejectCategory: 'non_ai' },
+  ]);
+  expect((await f.run()).stats.done).toBe(1);
+  expect(f.judge.mock.calls[0][0].search).toBe(true);
+  expect(f.decisions.map((d) => d.answer.verdict)).toEqual(['reject']);
+});
+it('continues after a bad group and logs only safe identifiers', async () => {
+  const f = fixture([item('card', 'one'), item('lead', 'two')]);
+  f.decide.mockImplementationOnce(() => {
+    throw new DutyHttpError(500);
+  });
+  expect(await f.run()).toMatchObject({
+    ok: true,
+    note: expect.stringContaining('接口返回 500'),
+    stats: { left: 1, parked: 1 },
+  });
+  expect(f.log.mock.calls[0][0]).toMatch(/card:one/);
+  expect(f.log.mock.calls[0][0]).toContain('DutyHttpError');
+  expect(JSON.stringify(f.log.mock.calls)).not.toMatch(/PRIVATE TITLE|secret post/);
+});
+it('stops after three consecutive failed groups, resetting on success', async () => {
+  const f = fixture(Array.from({ length: 27 }, (_, i) => item('card', String(i))));
+  let n = 0;
+  f.judge.mockImplementation(async (b) => {
+    if (++n !== 3) throw new JudgeFailed('PRIVATE TITLE');
+    return b.items.map(({ item }) => parked(item.ref));
+  });
+  expect(await f.run()).toMatchObject({
+    ok: false,
+    note: expect.stringContaining('连续三组失败'),
+    stats: { left: 24, parked: 3 },
+  });
+  expect(n).toBeGreaterThanOrEqual(6);
+  expect(n).toBeLessThan(9);
+  expect(JSON.stringify(f.log.mock.calls)).not.toContain('PRIVATE TITLE');
+});
+it.each([
+  ['quota', '额度用完'],
+  ['login', '没有登录'],
+  ['version', '命令行版本不支持'],
+] as const)('names a fatal %s error', async (reason, note) => {
+  const f = fixture([item('card', 'one'), item('lead', 'two')]);
+  f.judge.mockRejectedValue(new JudgeUnavailable(reason));
+  expect(await f.run()).toMatchObject({
+    ok: false,
+    note: expect.stringContaining(note),
+    stats: { calls: 1, left: 2 },
+  });
+});
+it('enables search for mixed batches including retries', async () => {
+  const f = fixture([item('card', 'one'), item('card', 'bad')]);
+  f.decide.mockReturnValue({ state: 'refused', problems: ['retry'] });
+  f.judge.mockImplementation(async (b) => b.items.map(({ item }) => parked(item.ref)));
+  await f.run();
+  expect(f.judge.mock.calls.map(([b]) => b.search)).toEqual([true, true, true]);
+});
+it('parks watched pages without inventing passages', async () => {
+  const f = fixture([item('offer', 'changed')]);
+  f.judge.mockImplementation(async () => [parked('offer:changed')]);
+  expect((await f.run()).stats.parked).toBe(1);
+  expect(f.decisions[0].answer.snippets).toEqual([]);
+});
+it('keeps only passages on the named official page', async () => {
+  const f = fixture([item('card', 'same')]);
+  f.judge.mockImplementation(async () => [
+    {
+      ...parked('card:same'),
+      verdict: 'reject',
+      rejectCategory: 'non_ai',
+      officialUrl: 'https://example.org/named',
+      snippets: ['old passage', 'new passage', 'invented'],
+    },
+  ]);
+  await f.run();
+  expect(f.decisions[0].answer.snippets).toEqual(['new passage']);
+});
+it('repeats the exact same body up to three rounds, counting only completion', async () => {
+  for (const more of [false, true]) {
+    const f = fixture([item('card', 'one')]);
+    let n = 0;
+    f.decide.mockImplementation(() => ({ state: 'parked', problems: [], more: ++n < 3 || more }));
+    expect((await f.run()).stats).toMatchObject({ calls: 1, parked: more ? 0 : 1, left: more ? 1 : 0 });
+    expect(f.decisions).toEqual(Array(3).fill(f.decisions[0]));
+  }
+});
+it('does not drop earlier submissions in a partially failed batch', async () => {
+  const f = fixture([item('card', 'a'), item('card', 'b'), item('card', 'c'), item('lead', 'after')]);
+  f.decide.mockImplementation((body) => {
+    if (body.item.ref === 'card:b') throw new TypeError('secret post');
+    return { state: 'done', problems: [] };
+  });
+  expect(await f.run()).toMatchObject({ ok: true, stats: { left: 2, done: 2 } });
+  expect(f.decisions.map((d) => d.item.ref)).toEqual(['card:a', 'card:b', 'lead:after']);
+  expect(JSON.stringify(f.log.mock.calls)).not.toContain('secret post');
+});
+it('does not cache failed vendor lookups for the rest of the day', async () => {
+  const f = fixture([item('card', 'a'), item('lead', 'after')]);
+  const base = f.api.getMockImplementation()!;
+  let attempts = 0;
+  f.api.mockImplementation(async (path, body) => {
+    if (path === '/vendors/vendor' && ++attempts === 1) throw new DutyHttpError(500);
+    return base(path, body);
+  });
+  expect(await f.run()).toMatchObject({ ok: true, stats: { left: 1, parked: 1 } });
+  expect(attempts).toBe(2);
+});
+it('paginates by the last ref and consumes each card once', async () => {
+  const rows = Array.from({ length: 41 }, (_, i) => item('card', String(i)));
+  const f = fixture(rows);
+  expect((await f.run()).stats).toMatchObject({ seen: 41, parked: 41, left: 0 });
+  expect(f.requests.filter((p) => p.startsWith('/work?kind=card'))).toHaveLength(3);
+  expect(new Set(f.decisions.map((d) => d.item.ref))).toEqual(new Set(rows.map((i) => i.ref)));
+});
+it('matches the shared official URL normalization when filtering passages', async () => {
+  const f = fixture([item('card', 'same')]);
+  f.judge.mockImplementation(async () => [
+    {
+      ...parked('card:same'),
+      verdict: 'reject',
+      rejectCategory: 'non_ai',
+      officialUrl: 'https://example.org/same?utm_source=report',
+      snippets: ['old passage', 'invented'],
+    },
+  ]);
+  await f.run();
+  expect(f.decisions[0].answer.snippets).toEqual(['old passage']);
+});
+it.each([1, 2])(
+  'logs the original error before finish and preserves it through %i failed finishes',
+  async (failures) => {
+    const f = fixture([]);
+    const base = f.api.getMockImplementation()!;
+    const events: string[] = [];
+    f.log.mockImplementation((line) => events.push(line));
+    f.api.mockImplementation(async (path, body) => {
+      if (path === '/settle') throw new DutyHttpError(503);
+      if (path.endsWith('/finish')) {
+        events.push('finish');
+        if (failures-- > 0) throw new DutyHttpError(502);
+      }
+      return base(path, body);
+    });
+    expect(await f.run()).toMatchObject({ ok: false, note: '接口返回 503' });
+    expect(events[0]).toContain('DutyHttpError_503');
+    expect(events.filter((e) => e === 'finish')).toHaveLength(2);
+    expect(events.join(' ')).toContain('DutyHttpError_502');
+  },
+);
+it('reports an unrecorded successful run if both finish attempts fail', async () => {
+  const f = fixture([]);
+  const base = f.api.getMockImplementation()!;
+  f.api.mockImplementation(async (path, body) => {
+    if (path.endsWith('/finish')) throw new Error('private failure');
+    return base(path, body);
+  });
+  expect(await f.run()).toMatchObject({ ok: false, note: expect.stringContaining('收尾') });
+  expect(JSON.stringify(f.log.mock.calls)).not.toContain('private failure');
+});
+it('parks with a readable reason and logs the final refusal codes', async () => {
+  const f = fixture([item('card', 'one')]);
+  f.judge.mockImplementation(async () => [
+    { ...parked('card:one'), verdict: 'reject', rejectCategory: 'non_ai' },
+  ]);
+  const refused = ['new_facts:50', 'quote_missing:amount', 'unknown_code'];
+  f.decide
+    .mockReturnValueOnce({ state: 'refused', problems: ['first'] })
+    .mockReturnValueOnce({ state: 'refused', problems: ['second'] })
+    .mockReturnValueOnce({ state: 'refused', problems: refused });
+  await f.run();
+  expect(f.decisions.at(-1).answer.reason).toMatch(/^核对未通过：.*50.*额度.*unknown_code/);
+  expect(f.log).toHaveBeenCalledWith(JSON.stringify({ ref: 'card:one', refused }));
+});
+it('accepts the third answer once a fabricated number is removed', async () => {
+  const f = fixture([item('card', 'one')]);
+  f.judge.mockImplementation(async () => [
+    {
+      ...parked('card:one'),
+      verdict: 'new',
+      officialUrl: 'https://example.org/one',
+      snippets: ['new passage'],
+      fields: {
+        title: '试用',
+        type: 'trial',
+        valueText: f.judge.mock.calls.length === 3 ? '免费体验' : '免费体验 200 次',
+      } as any,
+    },
+  ]);
+  expect((await f.run()).stats).toMatchObject({ calls: 3, done: 1, refused: 2, parked: 0 });
+  expect(f.judge.mock.calls[2][0].problems).toEqual({ 'card:one': ['value_not_quoted:200'] });
+  expect(f.decisions[0].answer.fields.valueText).toBe('免费体验');
+});
+it('searches when no anchors remain or the previous day was unreadable within the shared cap', async () => {
+  const f = fixture([
+    item('offer', 'changed'),
+    { ...item('offer', 'bad'), previouslyUnreadable: true },
+    { ...item('offer', 'no-baseline'), snippets: null },
+  ]);
+  expect((await f.run({ ...opts, backfill: 1 })).stats).toMatchObject({ checked: 3, unreadable: 1, left: 1 });
+  expect(f.judge.mock.calls.map(([b]) => [b.items[0].item.ref, b.search])).toEqual([
+    ['offer:changed', true],
+    ['offer:bad', true],
+  ]);
+});
+it('avoids search when an approved quote still occurs on the changed page', async () => {
+  const f = fixture([{ ...item('offer', 'changed'), quotes: ['new passage'] }]);
+  await f.run();
+  expect(f.judge.mock.calls[0][0].search).toBe(false);
+});
+it('offers a lead one extra page at most, inside the ordinary budget', async () => {
+  const f = fixture([item('lead', 'one')]);
+  f.judge.mockImplementation(async () => [
+    { ...parked('lead:one'), officialUrl: 'https://example.org/page-' + f.judge.mock.calls.length },
+  ]);
+  expect((await f.run()).stats).toMatchObject({ calls: 2, parked: 1 });
+  expect(f.decisions).toHaveLength(1);
+  expect(f.judge.mock.calls[1][0].problems).toEqual({
+    'lead:one': ['page_added:https://example.org/page-1'],
+  });
+});
+it('distinguishes registered unreadable addresses from community and unfamiliar hosts', async () => {
+  for (const [address, code] of [
+    ['https://example.org/bad', 'official_page_unreadable:https://example.org/bad'],
+    ['https://forum.example.org/post', 'official_page_missing:forum.example.org'],
+    ['https://external.example/post', 'official_page_missing:external.example'],
+  ]) {
+    const f = fixture([item('card', 'one')]);
+    f.judge.mockImplementationOnce(async () => [
+      {
+        ...parked('card:one'),
+        verdict: 'new',
+        officialUrl: address,
+        snippets: ['new passage'],
+        fields: { title: '新福利', valueText: '免费体验', type: 'new' } as any,
+      },
+    ]);
+    await f.run();
+    expect(f.judge.mock.calls[1][0].problems?.['card:one']).toContain(code);
+  }
+});
