@@ -99,7 +99,7 @@ release() {
     fail '本地主线与远端存在依赖文件之外的差异'
   umask 077
   logs=$(mktemp -d)
-  echo "主线 $tag，日志 $logs"
+  echo "主线 ${tag}，日志 $logs"
   npm ci --no-audit --no-fund >"$logs/install.log" 2>&1 || fail '安装依赖失败'
   preflight
   npx wrangler deployments list --json </dev/null >"$logs/versions.json" 2>"$logs/versions.err" || fail '读取版本失败'
