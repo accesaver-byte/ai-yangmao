@@ -65,12 +65,13 @@ describe('首屏并行查询', () => {
     await Promise.resolve();
     await expect(f.load()).rejects.toThrow('/api/offers');
   });
-  it('构建产物先执行预取，再执行图表库', () => {
+  it('构建产物先预取再加载图表库，静态文件与 Worker 路由互不冲突', () => {
     // 干净检出与 CI 没有 public/，直接运行测试也应验证真实构建结果。
     execFileSync('bash', ['web/build.sh'], { timeout: 30_000 });
+    execFileSync(process.execPath, ['scripts/check-public-assets.mjs']);
     const html = readFileSync('public/index.html', 'utf8');
     expect(html.indexOf('src="/initial-data.js"')).toBeGreaterThan(0);
-    expect(html.indexOf('src="/initial-data.js"')).toBeLessThan(html.indexOf('src="/vendor/echarts.min.js"'));
+    expect(html.indexOf('src="/initial-data.js"')).toBeLessThan(html.indexOf('src="/lib/echarts.min.js"'));
   });
   it('会员目录和覆盖率悬而未决时首屏可完成，目录先到可独立生效', async () => {
     const f = fixture();
