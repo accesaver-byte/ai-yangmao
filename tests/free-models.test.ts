@@ -136,14 +136,14 @@ it('interrupts confirmation on errors, empty lists and a 50% drop, alerts only a
     const obs = feed(...copy.models, 'Delta'),
       original = f.read();
     await reconcile(f.db, obs, at(0));
-    expect(await reconcile(f.db, feed('Alpha', 'Beta'), at(6))).toContain('一半');
+    expect(await reconcile(f.db, feed('Alpha', 'Beta'), at(6))).toBe('pending');
     expect(await reconcile(f.db, feed(), at(12))).toContain('为空');
     expect(await reconcile(f.db, { provider: 'opencode', rows: null }, at(18))).toContain('错误');
     const alarms = async (h: number) => (await noticeAlarms({ DB: f.db } as Env, at(h))).alarms.map((a) => a.key);
-    expect(await alarms(53)).not.toContain('free_models_opencode');
-    expect(await alarms(54)).toContain('free_models_opencode');
-    expect(await reconcile(f.db, obs, at(55))).toBe('pending');
-    expect(await alarms(56)).not.toContain('free_models_opencode');
+    expect(await alarms(59)).not.toContain('free_models_opencode');
+    expect(await alarms(60)).toContain('free_models_opencode');
+    expect(await reconcile(f.db, obs, at(61))).toBe('pending');
+    expect(await alarms(62)).not.toContain('free_models_opencode');
     expect(f.read()).toEqual(original);
   } finally {
     f.sqlite.close();
@@ -237,6 +237,32 @@ it('refuses an intervening revision between staging and approval', async () => {
     await expect(finishModels(f.db, result.resume)).rejects.toThrow();
     expect(f.read()).toEqual(before);
     expect(await listAutoTermUpdates(f.db)).toEqual([]);
+  } finally {
+    f.sqlite.close();
+  }
+});
+
+it('restarts the 48-hour drop window on a different set and adopts a matching manual baseline immediately', async () => {
+  const f = await setup();
+  try {
+    const count = () => f.sqlite.prepare('select last_count from free_model_sync').get()?.last_count;
+    const reduced = feed('Alpha', 'Gamma');
+    await reconcile(f.db, feed(...copy.models, 'Delta'), at(0));
+    expect(await reconcile(f.db, feed('Alpha', 'Beta'), at(6))).toBe('pending');
+    expect(await reconcile(f.db, reduced, at(48))).toBe('pending');
+    expect(await reconcile(f.db, reduced, at(95))).toBe('pending');
+    expect(count()).toBe(4);
+    const { alarms } = await noticeAlarms({ DB: f.db } as Env, at(96));
+    expect(alarms.map((a) => a.key)).not.toContain('free_models_opencode');
+    expect(await reconcile(f.db, feed('Gamma', 'Alpha'), at(96))).toBe('applied');
+    expect(count()).toBe(2);
+    expect(f.read().models).toBe('["Alpha","Gamma"]');
+    expect(await listAutoTermUpdates(f.db)).toHaveLength(1);
+    await reconcile(f.db, feed('Alpha'), at(102));
+    f.sqlite.exec(`update offers set models='["Alpha"]'`);
+    expect(await reconcile(f.db, feed('Alpha'), at(108))).toBe('unchanged');
+    expect(count()).toBe(1);
+    expect(await listAutoTermUpdates(f.db)).toHaveLength(1);
   } finally {
     f.sqlite.close();
   }

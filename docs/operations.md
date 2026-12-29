@@ -53,7 +53,7 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 
 **自动条款更新（2026-11-24管理员授权）**：同页重读命中已批准条目时，`src/shared/identity/auto-update.ts` 判定延期、提前结束或模型减少并写入 `auto_term_updates` 排队；Worker 每小时（`CRON.leads`）取最多 3 条，经 `editManagedOffer` + `decideTask` 以 `policy:auto-update-v1` 发布。列表与撤销：`GET /api/admin/screening/spot-check/updates`、`POST …/updates/:id/undo`（恢复原条款并停止该条目的自动更新）。
 
-**免费名单对账（2026-12-28 管理员授权）** 每 6 小时全量采集读 OpenRouter（`:free`）、Kilo（`isFree`，两家均排除别名和免费路由）、OpenCode Zen（全部价格为零）与 Vercel AI Gateway（输入输出均为零）。先应用 `0058_free_model_sync.sql`。Worker 在 `/api/ingest/free-models` 连续两次相隔至少 5 小时确认后，仅更新前三家指定总条目的 models 和完全匹配的文字名单、模型数。文字不符、名单消失或 Vercel 转收费交值班编辑，Vercel 新模型建人工线索。错误、空名单、数量减半或更多不发布，连续 48 小时告警。抽查撤销或手改后跳过同一份名单。编辑和批准分两次请求，采集器与抽查页面自动续办，批准失败留待审。Worker 变量 `FREE_MODEL_SYNC=off` 停止接收、批准和告警，删除变量恢复。只读预览用 `npx tsx pipeline/free-models.ts --dry`。
+**免费名单对账（2026-12-28 管理员授权）** 每 6 小时全量采集读 OpenRouter（`:free`）、Kilo（`isFree`，两家均排除别名和免费路由）、OpenCode Zen（全部价格为零）与 Vercel AI Gateway（输入输出均为零）。先应用 `0058_free_model_sync.sql`。Worker 在 `/api/ingest/free-models` 连续两次相隔至少 5 小时确认后，仅更新前三家指定总条目的 models 和完全匹配的文字名单、模型数。文字不符、名单消失或 Vercel 转收费交值班编辑，Vercel 新模型建人工线索。数量减少至少一半时保留旧基线，同一名单持续 48 小时才按正常流程处理，名单变化重新计时，条目已匹配时立即更新基线。只有接口错误、空名单、超过字段上限连续 48 小时才告警。值班编辑更新前三条时忽略 models。抽查撤销或手改后跳过同一份名单。编辑和批准分两次请求，采集器与抽查页面自动续办，批准失败留待审。Worker 变量 `FREE_MODEL_SYNC=off` 停止接收、批准和告警，删除变量恢复。只读预览用 `npx tsx pipeline/free-models.ts --dry`。
 
 **AIHOT Codex reset（2026-10-18管理员授权）**：`aihot-resets` 可启用专用自动上架，采集器使用 AIHOT 提供的 X 员工原帖链接作证据，跳过模型研判排队并走既有身份去重与版本化批准；其他线索源仍按原规则。2026-10-22 起是否重置及日期以 AIHOT 事件类型、状态、时间与中文备注判定，原帖只核对作者、ID 与时间。主公告上下文修复、开关、续传及发布凭证见 [专项说明](aihot-reset-auto-publish-2026-10-18.md)。
 

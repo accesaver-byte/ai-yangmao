@@ -194,11 +194,9 @@ export async function reconcile(db: D1Database, obs: Observation, clock = new Da
     ? '接口错误'
     : !count
       ? '免费名单为空'
-      : count * 2 <= baseline
-        ? '免费数减少至少一半'
-        : count > 80
-          ? '名单超过字段上限'
-          : null;
+      : count > 80
+        ? '名单超过字段上限'
+        : null;
   const plan = provider === 'vercel' ? vercelPlan(current, data) : null;
   const local = entry ? signature(entry.models) : null;
   const blocked: string[] = JSON.parse(state?.blocked ?? '[]');
@@ -211,6 +209,10 @@ export async function reconcile(db: D1Database, obs: Observation, clock = new Da
     ? null
     : JSON.stringify([target, local, entity?.current_approved_version_id, plan?.recheck.sort()]);
   const first = state && pending && pending === state.pending ? state.first_seen : now;
+  // A large drop must stay stable against the pre-drop count for the whole window.
+  // A matching live entry (including a manual correction) establishes the baseline immediately.
+  const largeDrop = target !== local && count * 2 <= baseline;
+  const waiting = +clock - Date.parse(first) < (largeDrop ? 48 : 5) * hour;
   const saved = await db
     .prepare(
       `INSERT INTO free_model_sync
@@ -223,7 +225,7 @@ export async function reconcile(db: D1Database, obs: Observation, clock = new Da
     .bind(
       provider,
       revision,
-      anomaly ? baseline : count,
+      anomaly || (largeDrop && waiting) ? baseline : count,
       pending,
       first,
       anomaly ? (state?.anomaly_since ?? now) : null,
@@ -239,14 +241,15 @@ export async function reconcile(db: D1Database, obs: Observation, clock = new Da
     if (entry && obs.rows && !count) await check(db, entry.id, '免费名单为空，请复核，不自动下架', 'empty', now).run();
     return anomaly;
   }
-  if (+clock - Date.parse(first) < 5 * hour) return 'pending';
-  if (entry)
+  if (entry && state?.anomaly_since)
     await db.prepare("DELETE FROM free_model_checks WHERE offer_id=? AND fingerprint='empty'").bind(entry.id).run();
+  if (target === local) return 'unchanged';
+  if (waiting) return 'pending';
   if (plan) {
     await routeVercel(db, plan, now);
     return 'review';
   }
-  if (!entry || !entity?.current_approved_version_id || target === local) return 'unchanged';
+  if (!entry || !entity?.current_approved_version_id) return 'unchanged';
   if (blocked.includes(target)) return 'blocked';
   const undone = await db
     .prepare(

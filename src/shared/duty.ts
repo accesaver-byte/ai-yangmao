@@ -1,3 +1,4 @@
+import { targets } from './free-models';
 import { parseCampaignDuration, personalPeriod } from './campaign-deadline';
 import { normalizeMembership, type MembershipRequirement } from './membership';
 import { normalizeModelNames } from './model-names';
@@ -830,6 +831,8 @@ export function checkAnswer({
   if (edit) {
     if (a.fields) {
       a.fields = { ...a.fields };
+      // A documentation page can lag the price API. Keep other verified edits, including copy.
+      if (entry && Object.values(targets).includes(entry.id)) a.fields.models = null;
       for (const k of fields.keyof().options) {
         if (ending && k === 'claimStart') {
           if (entry?.terms.claimStart) a.fields.claimStart = null;
