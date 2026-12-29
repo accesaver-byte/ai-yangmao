@@ -4,7 +4,8 @@
 import { readFileSync } from 'node:fs';
 import { feed, reddit, type Source } from './collectors';
 import { chromeReddit } from './reddit-local';
-import { api, LEAD_POST_CHUNK, sleep } from './lib';
+import { recordRelay, type RelayResult } from './relay-result';
+import { api, sleep } from './lib';
 
 if (process.argv.length > 2 && (process.argv.length !== 3 || process.argv[2] !== '--check-reddit'))
   throw new Error('用法：tsx pipeline/reddit-relay.ts [--check-reddit]');
@@ -26,15 +27,17 @@ async function relaySources(): Promise<Source[]> {
 const mine = await relaySources();
 if (check && !mine.length) throw new Error('种子配置中找不到 Reddit 中继信源');
 let lastChrome = 0;
-async function collect(src: Source) {
-  if (src.kind === 'feed') return feed(src);
+async function collect(src: Source): Promise<RelayResult> {
+  if (src.kind === 'feed') return { leads: await feed(src) };
   if (src.kind !== 'reddit') throw new Error('未知中继信源类型');
-  if (!check && process.env.REDDIT_CLIENT_ID && process.env.REDDIT_CLIENT_SECRET) return reddit(src);
+  if (!check && process.env.REDDIT_CLIENT_ID && process.env.REDDIT_CLIENT_SECRET) return { leads: await reddit(src) };
   if (lastChrome) await sleep(Math.max(0, lastChrome + 10000 - Date.now()));
   try {
-    const { posts, leads } = await chromeReddit(src.url);
-    console.log(new Date().toISOString(), src.id, 'Chrome', posts, '帖，命中', leads.length, '条');
-    return leads;
+    const result = await chromeReddit(src.url);
+    const { ageHours, mainPosts, posts, leads } = result;
+    const age = ageHours === null ? '时间未知' : `${ageHours.toFixed(2)} 小时前`;
+    console.log(new Date().toISOString(), src.id, `Chrome 主列表 ${mainPosts} 帖，最新帖 ${age}，去重后 ${posts} 帖，命中 ${leads.length} 条`);
+    return result;
   } finally {
     lastChrome = Date.now();
   }
@@ -43,18 +46,19 @@ let created = 0, failed = 0;
 for (const src of mine) {
   try {
     // LINUX DO 前面的 Cloudflare 会按频率间歇性返回 403：等 1 分钟重试，最多 2 次（2026-10-01 连续两轮 403）
-    let leads: Awaited<ReturnType<typeof collect>>;
+    let result: RelayResult;
     for (let attempt = 0; ; attempt++) {
-      try { leads = await collect(src); break; } catch (e) {
+      try { result = await collect(src); break; } catch (e) {
         if (attempt >= 2 || !/HTTP (403|429)/.test(String(e))) throw e;
         console.log(new Date().toISOString(), src.id, `被拦截，60 秒后第 ${attempt + 1} 次重试`);
         await new Promise(r => setTimeout(r, 60_000));
       }
     }
-    if (check) continue;
-    for (let i = 0; i < leads.length; i += LEAD_POST_CHUNK) created += (await api<{ created: number }>('/leads', leads.slice(i, i + LEAD_POST_CHUNK))).created;
-    await api('/snapshots', { sourceId: src.id, url: src.url, ok: true });
-    console.log(new Date().toISOString(), src.id, `线索 ${leads.length} 条`);
+    if (!check) created += await recordRelay(src, result).catch(() => { throw new Error('中继线索或快照写入失败'); });
+    if (result.error) {
+      failed++;
+      console.log(new Date().toISOString(), src.id, '失败', result.error);
+    } else if (!check) console.log(new Date().toISOString(), src.id, `线索 ${result.leads.length} 条`);
   } catch (e) {
     failed++;
     console.log(new Date().toISOString(), src.id, '失败', String(e).slice(0, 200));

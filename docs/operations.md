@@ -355,9 +355,13 @@ Worker 的规则比较器在入库时已自动结案约 95% 候选（重复已�
 
 线索关键词（`pipeline/lib.ts` 的 LEAD）覆盖服务故障补偿/消耗返还和只写“全局重置/Day N Reset”的员工公告，也识别 `Day 13/ Le limit reset` 这种带简短修饰词的写法。AIHOT 动态按标题与摘要一起判断；重置接口每个事件只出一条线索，用最早的主公告并附全部回帖与事件时间。若主公告只在 `posts[].context`，仅补同作者、ID/网址一致、含福利语义的 `reply` 上文，规范化 `/i/status/` 为作者地址；不将 `quote` 旧事件或其他作者上下文选作本轮主帖。正文优先 `fullOriginalText/fullText`，同一推文去重；上下文仍只是线索，官方证据须单独读取（2026-10-18 Day 13 回归修复，发布状态见[排查凭证](codex-reset-missed-2026-10-18.md)）。社区 feed 的 `config.filter`：`all` 整版收录，`ai` 只收标题涉及 AI 产品/模型且不是中转站、号池、倍率推广的帖子（综合福利版块用），缺省按 LEAD。中继信源的代码由 Mac 主检出运行，合并并拉取后再切换配置。
 
-Reddit 匿名 RSS 返回 404。Mac 每 6 小时读取 `relay=mac` 的 Reddit 新帖。已配置 `REDDIT_CLIENT_ID` 和 `REDDIT_CLIENT_SECRET` 时仍优先用官方 API，否则通过本机 OpenCLI 的 Chrome 扩展（实测 CLI 2.2.0）后台读每版最近 50 帖。保留 Chrome 的 Reddit 登录，运行 `opencli doctor` 确认扩展已连接。少于 25 帖时在同版补搜近一天的福利关键词，按帖子 ID 去重，仍用 `isStrictLead` 筛标题。补搜失败只记录警告，主列表为空、版块不符或连接失败则报错。Reddit 帖子只作线索。
+Reddit 匿名 RSS 返回 404。Mac 每 6 小时读取 `relay=mac` 的 Reddit 新帖。配置了 `REDDIT_CLIENT_ID` 和 `REDDIT_CLIENT_SECRET` 时优先用官方 API，否则通过本机 OpenCLI 的 Chrome 扩展（实测 CLI 2.2.0）后台读取。保留 Chrome 的 Reddit 登录，运行 `opencli doctor` 确认扩展已连接。
 
-运行 `npx tsx pipeline/reddit-relay.ts --check-reddit` 可对种子配置的三个版块做 Chrome 只读验收，不读生产密钥、不写入网站。检查每版读取数和命中数，读取成功但零命中正常。正式任务日志在 `~/Library/Logs/ai-yangmao-reddit-relay.log`。
+- 主列表按最新排序，只读 25 帖。滚动凑够 50 帖时页面可能已卸载最新的 25 帖。每次主列表读取成功后都在同版补搜过去 24 小时的福利关键词，按帖子 ID 去重，用 `isStrictLead` 筛标题。帖子只作线索。格式、版块或链接不符的行直接跳过，整批不合格或主列表为空时报错。
+- 只用主列表中有效的 `created_utc`（Unix 秒）计算最新帖年龄。2026-12-29 各抽取最近 25 帖，ClaudeAI、LocalLLaMA、singularity 相邻帖最长间隔约 0.35、1.11、1.86 小时。为冷清时段预留至少三倍间隔，分别超过 2、4、6 小时才报过旧，其他版块默认 6 小时。缺失、非正数或未来时间不参与计算，主列表没有可用时间时记失败。补搜不收时间无效或超过 24 小时的帖子。
+- 主列表不足 25 帖且补搜失败时，记录实际读取数并记失败。满 25 帖时补搜失败只告警。新鲜度或覆盖不足时仍提交有效线索，快照记失败，进程以非零状态退出。
+
+运行 `npx tsx pipeline/reddit-relay.ts --check-reddit` 可对种子配置的三个版块做 Chrome 只读验收，不读生产密钥、不写入网站。检查每版主列表数量、最新帖年龄、合并去重数和命中数，读取成功但零命中正常。正式任务日志在 `~/Library/Logs/ai-yangmao-reddit-relay.log`。
 
 官方出处搜索：配置了 Actions secret `EXA_API_KEY`（2026-10-15 已配置）时调用 Exa REST `POST https://api.exa.ai/search`（`type:auto` + `objective`，不取正文，只要结果网址），调用方以 `site:` 写的登记官方站点与 X 账号转成 `includeDomains`；未配置密钥时用 Exa 匿名 MCP 端点。两者限流或出错时改用 OpenRouter 联网搜索插件（免费模型，约 $0.007/次），按次预留并入账到同一月度付费上限，每轮最多 `OPENROUTER_SEARCH_PER_RUN`（默认 6）次。线索研判只附线索提到的平台的已有条目；`MODEL_OUTPUT_LIMIT` 为 8192，给推理型模型留出输出余量。
 
