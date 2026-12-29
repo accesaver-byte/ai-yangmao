@@ -144,7 +144,7 @@ it.each(['terms-v1', 'terms-v2'] as const)(
               steps: ['注册领取'],
               valueText: '注册赠送 30 美元额度',
             };
-            a.differs = vendor!.entries.map((e) => ({ entryId: e.id, aspect: 'claim', why: '应用与 API 的额度独立' }));
+            a.differs = vendor!.entries.map((e) => ({ entryId: e.id, aspect: 'claim', why: '本项仅限应用领取，与旧条目的 API 额度独立' }));
           } else {
             const card = item.ref === 'card:' + update.taskId;
             const key = card ? 'models' : 'amount';
@@ -855,6 +855,35 @@ it.each([2, 3, 4])('keeps one pending listing for %i cards sharing an official p
     expect(f.sqlite.prepare("select ref from duty_decisions where verdict='same' and state='done'").all()).toHaveLength(
       count - 1,
     );
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});
+
+it('compares a WorkBuddy lead under its registered alias and parks unsupported news instead of proposing a vendor', async () => {
+  const f = fixture();
+  try {
+    f.sqlite.exec(`update platforms set aliases='["WorkBuddy"]' where id='vendor'`);
+    const seen: string[] = [];
+    const result = await leadRehearsal(f, 'WorkBuddy international account bonus', async (batch) => {
+      seen.push(batch.vendor?.platform.id ?? 'none');
+      const { item } = batch.items[0];
+      return [
+        dutyAnswer.parse({
+          ...parked(item.ref),
+          verdict: 'new',
+          officialUrl: 'https://news.qq.com/rain/a/example',
+          fields: { title: 'WorkBuddy 新用户赠额', type: 'new', valueText: '注册即送积分' },
+          snippets: ['OpenCode free access.'],
+        }),
+      ];
+    });
+    expect(new Set(seen)).toEqual(new Set(['vendor']));
+    expect(result.stats.parked).toBe(1);
+    const row = f.sqlite.prepare("select state,detail_json from duty_decisions where ref='lead:1'").get()!;
+    expect(row.state).toBe('parked');
+    expect(row.detail_json).not.toContain('new_vendor');
   } finally {
     vi.unstubAllGlobals();
     f.sqlite.close();

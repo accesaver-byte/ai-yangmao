@@ -88,9 +88,11 @@ it('checks requirements and all entries including beyond five', () => {
   expect(check({}, { terms: { ...terms, requirements: ['card'] } })).toContain('new_facts:card');
   expect(
     check(
-      { verdict: 'new', differs: [{ entryId: '6', why: ' ' }] },
+      { verdict: 'new', fields: terms, differs: [{ entryId: '6', why: ' ' }] },
       { sourceUrl: null },
-      Array.from({ length: 7 }, (_, i) => ({ ...entry, id: String(i) })),
+      Array.from({ length: 7 }, (_, i) => ({
+        ...entry, id: String(i), terms: i===6 ? terms : {...terms,title:'其他权益',valueText:'另一种赠额',models:[]},
+      })),
     ),
   ).toContain('similar_unexplained:6');
 });

@@ -7,6 +7,8 @@ import {
   appendedRestriction,
   checkAnswer,
   leadVendor,
+  mentionedVendors,
+  type OtherVendorMatch,
   type DutyPlatform,
   dutyOfficialTier,
   type DutyEntry,
@@ -16,7 +18,6 @@ import {
   type DutyItem,
   type DutyAnswer,
 } from '../../src/shared/duty';
-import { platformMentioned } from '../../src/shared/lead-scope';
 import { verifyDutyPage } from '../../src/worker/duty/provenance';
 import {
   JudgeBreach,
@@ -47,6 +48,7 @@ type Decision = {
   state: 'done' | 'waiting' | 'asked' | 'parked' | 'refused' | 'dropped';
   problems: string[];
   more?: boolean;
+  otherVendors?: OtherVendorMatch[];
 };
 type Work = { item: DutyItem; priority: number; vendorId: string | null; candidates?: Candidate[] };
 type Source = Extract<ReadPage, { sourceText: string }>;
@@ -62,6 +64,7 @@ const problemNames: Record<string, string> = {
   date_not_quoted: '原文未证明该日期',
   ended_without_proof: '缺少结束依据',
   incomplete: '缺少必填字段',
+  entry_details: '请先核对完整条款',
   similar_unexplained: '未说明与相似条目的区别',
   official_page_missing: '未找到官方页面',
   official_page_unreadable: '已登记的官方页面读不到',
@@ -312,7 +315,8 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
   function loadVendor(id: string) {
     const cached = vendors.get(id);
     if (cached) return cached;
-    const request = api<VendorView>('/vendors/' + encodeURIComponent(id)).catch((error) => {
+    const history = isCloudReset(id, ['reset']) ? '?history=all' : '';
+    const request = api<VendorView>('/vendors/' + encodeURIComponent(id) + history).catch((error) => {
       if (vendors.get(id) === request) vendors.delete(id);
       throw error;
     });
@@ -416,6 +420,8 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
         directory = undefined;
         throw error;
       }));
+  const otherVendors = new Map<string, OtherVendorMatch[]>();
+  const expanded = new Map<string, Set<string>>();
   const originalCards = new Map<string, string | null>();
   const breaches: string[] = [];
   const reminded = new Set<string>();
@@ -433,10 +439,15 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
     if (closeFull) group = group.filter(({item}) => item.kind === 'offer');
     if (!group.length) return;
     const id = group[0].vendorId;
-    const named = (ref: string) =>
-      (issues?.[ref] ?? [])
-        .filter((p) => p.startsWith('similar_unexplained:'))
-        .map((p) => p.slice('similar_unexplained:'.length));
+    function named(ref: string) {
+      const keys = expanded.get(ref) ?? new Set<string>();
+      for (const code of issues?.[ref] ?? []) {
+        const match = /^(?:similar_unexplained|entry_details):(.+)$/.exec(code);
+        if (match && !otherVendors.get(ref)?.some(e => e.id === match[1])) keys.add(match[1]);
+      }
+      expanded.set(ref, keys);
+      return [...keys];
+    }
     let vendor = id ? await loadVendor(id) : null;
     if (
       id &&
@@ -480,6 +491,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
             text: pageForModel(p.text, [...(item.snippets ?? []), ...item.quotes]),
           })),
           entries: shown,
+          otherVendors: otherVendors.get(item.ref),
         };
       }),
     );
@@ -508,7 +520,11 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
       try {
         const visible = new Set(input.items.flatMap((i) => i.entries.map((e) => e.id)));
         const replies = await judge(input);
-        return replies.map((a) => ({ ...a, differs: a.differs.filter((d) => visible.has(d.entryId)) }));
+        return replies.map((a) => ({
+          ...a,
+          differs: a.differs.filter((d) => visible.has(d.entryId) ||
+            input.items.find(i => i.item.ref === a.ref)?.otherVendors?.some(e => e.id === d.entryId)),
+        }));
       } catch (error) {
         if (!(error instanceof JudgeBreach)) throw error;
         const refs = input.items.map(({ item }) => safeRef(item));
@@ -522,6 +538,11 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
       }
     }
     async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false, original?: ReturnType<typeof auditAnswer>): Promise<string[]> {
+      // A directory row is only a pointer. Re-ask with the full record before acting on the selection.
+      if (answer.entryId && answer.verdict !== 'park' &&
+          entries.some(e => e.id === answer.entryId) && !items.some(i => i.entries.some(e => e.id === answer.entryId))) {
+        return ['entry_details:' + answer.entryId];
+      }
       const pages = sources.get(item.ref)!;
       const reassigned = item.kind === 'card' && (cleared.has(item.ref) || switched.has(item.ref));
       if (
@@ -745,6 +766,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
           stats.left--;
           return [];
         }
+        if (response.otherVendors?.length) otherVendors.set(ref, response.otherVendors);
         if (response.problems.includes('cap:close')) closeFull = true;
         return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
       });
@@ -855,8 +877,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
         3,
         item.platformId
           ? undefined
-          : platforms
-              .filter((p) => platformMentioned(item.title + ' ' + item.text, p))
+          : mentionedVendors(item, platforms)
               .map(({ id, name, aliases }) => ({ id, name, aliases })),
       );
     stats.left += work.length;

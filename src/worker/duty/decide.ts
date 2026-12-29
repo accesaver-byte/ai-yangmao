@@ -15,16 +15,17 @@ import {
   benefitFacts,
   lostHeadlineNumbers,
   leadVendor,
+  mentionedVendors,
   checkAnswer,
   dutyAnswer,
   page,
   type DutyAnswer,
+  type OtherVendorMatch,
   type DutyEntry,
 } from '../../shared/duty';
 import { sourceFetchSchema } from '../../shared/identity/fetch-evidence';
 import { pageContains } from '../../shared/identity/perk-anchors';
 import { stableJson } from '../../shared/identity/normalize';
-import { platformMentioned } from '../../shared/lead-scope';
 import { leadReviewVersion } from '../../shared/lead-review';
 import { reasonCodeForCategory } from '../../shared/screening/types';
 import { offerIn, type OfferIn } from '../../shared/ingest';
@@ -55,7 +56,7 @@ export const submission = z.object({
 type Input = z.infer<typeof submission>;
 export const actor = 'policy:duty-v1';
 type State = 'done' | 'waiting' | 'asked' | 'parked' | 'dropped' | 'refused';
-type Result = { state: State; problems: string[]; more?: true };
+type Result = { state: State; problems: string[]; more?: true; otherVendors?: OtherVendorMatch[] };
 const refuse = (...problems: string[]): Result => ({ state: 'refused', problems });
 const dropped: Result = { state: 'dropped', problems: [] };
 export type Detail = {
@@ -369,7 +370,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       i.platformId = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
     } else {
       const catalog = await vendors(db);
-      const mentioned = catalog.filter((p) => platformMentioned(i.title + ' ' + i.text, p));
+      const mentioned = mentionedVendors(i,catalog,true);
       const guess = mentioned.length === 1 ? mentioned[0].id : null;
       if (a.officialUrl)
         i.platformId = leadVendor(i, a.officialUrl, input.vendorId === undefined ? guess : input.vendorId, catalog);
@@ -377,10 +378,11 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         const pid = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
         i.platformId = mentioned.some((p) => p.id === pid) ? pid : guess;
       } else i.platformId = guess;
+      if (fresh && !i.platformId && mentioned.length) return refuse('vendor_guess_wrong');
     }
   }
   const watchPark = i.kind === 'offer' && a.verdict === 'park';
-  const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId) : null;
+  const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId, fresh) : null;
   const entries = v?.entries.filter((e) => !(w.offerId === e.id && e.status === 'pending')) ?? [],
     target = entries.find((e) => e.id === a.entryId);
   if (target?.cloudReset && !same && a.verdict !== 'park' && !(a.verdict === 'reject' && a.rejectCategory === 'duplicate'))
@@ -460,7 +462,9 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         else a.fields.steps = [suffix, ...(a.fields.steps ?? i.terms?.steps ?? [])].slice(0, 10);
       }
     }
+    const otherVendors = fresh && official ? await matchingExcerpts(db,i.platformId,a,official.text) : [];
     const problems = checkAnswer({
+      otherVendors,
       item: reassigned && fresh && original !== i.platformId ? { ...i, terms: null } : i,
       answer: a,
       entries,
@@ -469,7 +473,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       vendor: v,
       today: new Date(now).toLocaleDateString('sv-SE', { timeZone: target?.terms.sourceTz || 'UTC' }),
     });
-    if (problems.length) return refuse(...problems);
+    if (problems.length) {
+      const matches = otherVendors.filter(e=>problems.includes('similar_unexplained:'+e.id));
+      return {...refuse(...problems), ...(matches.length ? {otherVendors:matches} : {})};
+    }
     const sourceTz = a.fields?.sourceTz || target?.terms.sourceTz || 'UTC';
     const end = dutyDeadline(a.fields?.claimEnd, sourceTz);
     if (fresh && end && +end < Date.now()) return refuse('ended_already');
@@ -787,4 +794,50 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     return save(db, r, d);
   }
   return apply(db, r, d);
+}
+
+// Match Unicode whitespace like JS /\s/u, without returning the entire catalog to the Worker.
+const whitespace = [
+  9,
+  10,
+  11,
+  12,
+  13,
+  32,
+  160,
+  5760,
+  ...Array.from({ length: 11 }, (_, i) => 8192 + i),
+  8232,
+  8233,
+  8239,
+  8287,
+  12288,
+  65279,
+];
+const compactExcerpt = whitespace.reduce((sql, code) => `replace(${sql},char(${code}),'')`, 'excerpt.value');
+
+// Match each verified quotation inside one excerpt. Never concatenate unrelated evidence.
+async function matchingExcerpts(db: D1Database, platformId: string | null, answer: DutyAnswer, official: string) {
+  const quotes = [...answer.snippets, ...Object.values(answer.aspects).map((a) => a.quote)];
+  const compact = [
+    ...new Set(
+      quotes.flatMap((q) => {
+        if (!q) return [];
+        const text = q.replace(/\s/gu, '');
+        return Array.from(text).length >= 40 && pageContains(official, q) ? [text] : [];
+      }),
+    ),
+  ];
+  if (!compact.length) return [];
+  const rows = await db
+    .prepare(
+      `SELECT o.id,o.title,p.name vendor FROM offers o JOIN platforms p ON p.id=o.platform_id
+    WHERE o.review_state='approved' AND p.status='approved' AND o.platform_id<>?
+    AND EXISTS (SELECT 1 FROM json_each(o.evidence,'$.excerpts') excerpt, json_each(?) quote
+      WHERE excerpt.type='text' AND instr(${compactExcerpt},quote.value)>0)
+    ORDER BY o.id LIMIT 5`,
+    )
+    .bind(platformId ?? '', JSON.stringify(compact))
+    .all<OtherVendorMatch>();
+  return rows.results;
 }

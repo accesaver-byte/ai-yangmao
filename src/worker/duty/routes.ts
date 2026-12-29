@@ -55,7 +55,7 @@ duty.post('/runs', async (c) => {
 });
 duty.get('/vendors', async (c) => c.json({ platforms: await vendors(c.env.DB) }));
 duty.get('/vendors/:id', async (c) => {
-  const v = await vendor(c.env.DB, c.req.param('id'));
+  const v = await vendor(c.env.DB, c.req.param('id'), c.req.query('history') === 'all');
   return v ? c.json(v) : c.json({ error: 'missing' }, 404);
 });
 duty.get('/work', async (c) => {

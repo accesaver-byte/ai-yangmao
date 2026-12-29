@@ -991,3 +991,46 @@ it.each([
   expect(result).toEqual({state:'asked',problems:[]});
   expect(JSON.parse(String(row('select detail_json from duty_decisions')?.detail_json)).answer.fields.claimEnd).toBe(expected);
 });
+
+it('keeps a WorkBuddy alias with its issuer even when the submitted evidence is a news article', async () => {
+  f.sqlite.exec(`update platforms set aliases='["WorkBuddy"]' where id='vendor';
+    update leads set title='WorkBuddy overseas free credits',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: 'WorkBuddy 赠送积分', type: 'new', valueText: '注册赠额' } },
+    'https://news.qq.com/rain/a/sample',
+  );
+  expect((await submit(f, r)).problems).toContain('official_page_missing:news.qq.com');
+  expect(row("select count(*) n from duty_decisions where detail_json like '%new_vendor%'")).toEqual({ n: 0 });
+});
+
+it('allows a device-holder gift extension to reopen the ended offer through normal update review', async () => {
+  const old = await f.seed('phone', 'live', {
+    title: '一加手机赠 Google AI Pro',
+    type: 'gift',
+    valueText: '赠送三个月会员',
+    requirements: ['pay:购买一加手机'],
+    claimStart: '2026-01-01',
+    claimEnd: '2026-08-01',
+    endKind: 'date',
+  });
+  f.sqlite.exec(`update leads set title='Vendor OnePlus Google AI Pro',resolution='{"status":"manual"}' where id=1`);
+  const text = 'Buy a OnePlus phone and get three months of Google AI Pro. Offer extended until November 1, 2027.';
+  const r = await request(f, 'lead', { verdict: 'update', entryId: old.canonicalOfferId, snippets: [text] });
+  r.pages[0].sourceText = text;
+  r.pages[0].sourceFetch.contentHash = await (await import('../src/shared/identity/normalize')).sha256(text);
+  r.answer.aspects.deadline = { state: 'changed', now: '2027-11-01', quote: text };
+  r.answer.fields = Object.fromEntries(
+    Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [
+      k,
+      k === 'claimEnd' ? '2027-11-01' : null,
+    ]),
+  );
+  expect((await submit(f, r)).state).toBe('asked');
+  expect(JSON.parse(String(row('select candidate from offer_proposals')?.candidate))).toMatchObject({
+    type: 'gift',
+    claimEnd: '2027-11-01',
+    requirements: ['pay:购买一加手机'],
+  });
+});
