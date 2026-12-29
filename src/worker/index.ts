@@ -1,3 +1,6 @@
+import { IdentityError } from './identity/store';
+import { observation } from '../shared/free-models';
+import { reconcile, finishModels } from './free-models';
 import {duty} from './duty/routes';
 import {resetEnvelope,resetEventReport,type ResetEventReport} from '../shared/reset-ledger';
 import {recordResets} from './reset-notices';
@@ -53,6 +56,7 @@ import { feishuAdmin, runScheduled } from './feishu';
 import { fastTrackReviewInput, advanceFastTrack, claimFastTrack, FastTrackError, fastTrackQueue, submitFastTrackResult } from './fast-track';
 
 export interface Env {
+  FREE_MODEL_SYNC?: string;
   DUTY_TOKEN?: string;
   RESET_NOTICE_PRODUCTS?: string;
   D1_DAILY_READ_LIMIT?: string;
@@ -248,6 +252,20 @@ ingest.use('*', async (c, next) => {
 });
 
 ingest.route('/', identityIngestRoutes);
+ingest.post('/free-models', async c => {
+  if (c.env.FREE_MODEL_SYNC === 'off') return c.json({status:'disabled'});
+  const parsed = observation.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({error:'invalid catalog'},400);
+  const result = await reconcile(c.env.DB, parsed.data);
+  return c.json(typeof result === 'string' ? {status:result} : result);
+});
+ingest.post('/free-models/:revision', async c => {
+  if (c.env.FREE_MODEL_SYNC === 'off') return c.json({status:'disabled'});
+  const revision=c.req.param('revision');
+  if (!/^[0-9a-f-]{36}$/.test(revision)) return c.json({error:'invalid revision'},400);
+  try { return c.json({status:await finishModels(c.env.DB,revision)}); }
+  catch (e) { if(e instanceof IdentityError) return c.json({error:e.message},e.status); throw e; }
+});
 ingest.route('/aihot-resets',aiHotResetRoutes);
 ingest.post('/reset-events',async c=>{
  // AIHOT 也提供精确到分钟的 ISO 时间；补零秒后仍由共享合同校验。

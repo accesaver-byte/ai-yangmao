@@ -361,7 +361,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
       }
       const rows = await Promise.all(
         offers.slice(offset, offset + 50).map(async (item) => {
-          if (firstSocial(item)) return { item, state: 'no_baseline' as const };
+          if (item.modelReview || firstSocial(item)) return { item, state: 'no_baseline' as const };
           const page = item.sourceUrl ? await read(item.sourceUrl) : { url: '', error: 'missing' };
           if (expired()) return { item, state: 'deferred' as const };
           return { item, state: pageState(page, item.snippets, item.quotes) };
@@ -374,7 +374,8 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
           continue;
         }
         stats.checked++;
-        if (state === 'changed') {
+        if (item.modelReview) enqueue(item, 2);
+        else if (state === 'changed') {
           stats.changed++;
           enqueue(item, 2);
         } else if (state === 'no_baseline') {

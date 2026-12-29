@@ -10,6 +10,8 @@ export const MODEL_NAME_GROUPS: readonly (readonly string[])[] = [
   ["Background Noise Removal"],
   ["Baichuan-M3 Plus"],
   ["Beam", "beam"],
+  ["Flint 1.1", "Flint v1.1"],
+  ["Raven 1", "raven-1"],
   ["Big Pickle"],
   ["Cat Jam", "Cat Jam Free"],
   ["Claude Fable 5"],

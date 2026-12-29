@@ -242,6 +242,9 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
   }
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }),
     today = day.format(new Date());
+  const checks = new Map((await db.prepare(`SELECT offer_id,reason FROM free_model_checks c WHERE requested_at<>''
+    AND NOT EXISTS(SELECT 1 FROM duty_decisions d WHERE d.ref='offer:'||c.offer_id AND d.created_at>=c.requested_at)`)
+    .all<{offer_id:string;reason:string}>()).results.map(c => [c.offer_id,c.reason]));
   const passages = new Map(
     (
       await db
@@ -274,7 +277,8 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
         evidenceUrl: o.evidence.url,
         item: {
           ...dates,
-          recheck: !!dates.backfillAt && !!snippets?.length && Date.parse(lastReview) <= Date.now() - 30 * 86400000,
+          modelReview: checks.get(o.id),
+          recheck: checks.has(o.id) || !!dates.backfillAt && !!snippets?.length && Date.parse(lastReview) <= Date.now() - 30 * 86400000,
           ref: 'offer:' + o.id,
           kind,
           revision: o.updatedAt,
@@ -321,7 +325,7 @@ export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string)
         (x) =>
           x.ref === i.ref &&
           (x.state !== 'parked' ||
-            (!(i.kind === 'offer' && i.snippets?.length) &&
+            (!(i.kind === 'offer' && (i.snippets?.length || i.modelReview)) &&
               x.revision === i.revision &&
               (x.n >= 3 || Date.parse(x.last) > Date.now() - 259200000))),
       ),
