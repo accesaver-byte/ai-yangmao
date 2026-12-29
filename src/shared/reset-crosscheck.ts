@@ -54,7 +54,7 @@ export function parsePeer(text:string,config:z.infer<typeof peerConfig>,unknown?
  }
  return recognized?events:invalid();
 }
-export const peerRequest=()=>({redirect:'error' as const,signal:AbortSignal.timeout(15000),headers:{'User-Agent':'FeedReader/1.0'}});
+export const peerRequest=()=>({redirect:'manual' as const,signal:AbortSignal.timeout(15000),headers:{'User-Agent':'FeedReader/1.0'}});
 export async function fetchPeer(input:unknown,unknown?:Set<string>){
  const {url,config}=peerSource.parse(input);
  const response=await fetch(url,peerRequest());

@@ -175,10 +175,13 @@ export function readAiHotReset(input:AiHotResetInput,peer?:PeerReading):{offer:O
  // Short confirmations need their verified author and publication time for context.
  let quote=peer&&body.length<12?input.sourceText:body,useBy:string|null=null,termsBenefit=false;
  if(banked&&(profile.product==='antigravity'||profile.product==='grok'))throw new AiHotResetReviewRequired(`${profile.label} 重置卡没有自动模板，保留常规审核`);
- if(banked&&profile.product==='claude'&&!peer){
+ if(banked&&profile.product==='claude'){
   const deadline=presentation?.redeemBefore;
   const dates=useByDays(body,eventDay);
-  if(deadline){
+  if(peer){
+   const unique=[...new Set(dates)];
+   if(unique.length===1&&unique[0]>=eventDay)useBy=unique[0];
+  }else if(deadline){
    for(const other of input.supportingPosts??[])dates.push(...useByDays(readPost(other,profile,input.aihotEvent).body,eventDay));
    const terms=dates.length?'':input.terms?.sourceText??'';
    dates.push(...useByDays(terms,eventDay));
@@ -190,7 +193,7 @@ export function readAiHotReset(input:AiHotResetInput,peer?:PeerReading):{offer:O
     quote=excerpt;termsBenefit=true;
    }
   }else useBy=dates[0]??null;
-  if(!dates.length)throw new AiHotResetReviewRequired('Claude 重置卡未写明使用期限，保留常规审核');
+  if(!peer&&!dates.length)throw new AiHotResetReviewRequired('Claude 重置卡未写明使用期限，保留常规审核');
  }
  const claimEnd=useBy??eventDay;
  const known=<T>(value:T)=>({state:'known' as const,value,evidenceRefs:['benefit']});
@@ -227,11 +230,12 @@ export function readAiHotReset(input:AiHotResetInput,peer?:PeerReading):{offer:O
  if(termsBenefit){
   common.sourceText=input.terms!.sourceText;common.sourceFetch=input.terms!.sourceFetch;
  }
+ const undatedPeerCard=peer&&banked&&!useBy;
  const who=termsBenefit?'Claude 官方':author==='claudedevs'?'Claude 官方':'Anthropic 员工 Lydia Hallie';
  return {offer:offerIn.parse({id:offerId,...common,audience,
-  title:peer&&banked?`Claude 免费重置卡发放（${monthDay(eventDay)}）`:useBy?`Claude 免费重置卡发放（${monthDay(useBy)}前使用）`:`Claude 用量限额重置（${monthDay(eventDay)}）`,
-  valueText:peer&&banked?`${who}宣布发放用量重置卡，适用账号和使用期限以账号用量页面为准。`:useBy?`${who}宣布发放一次可自选时间使用的用量重置，须在太平洋时间 ${monthDay(useBy)}截止前使用；适用套餐见资格要求，具体以 Claude 用量页面为准。${condition}`:`${who}宣布一次 Claude 用量限额重置；适用账号与恢复后可用量以 Claude 用量页面为准。`,
-  steps:peer&&banked?['登录 Claude，在 Settings → Usage 查看可用的重置和使用期限。']:useBy?['登录 Claude，在 Settings → Usage 查看可用的重置。',`在太平洋时间 ${monthDay(useBy)}截止前选择使用重置。`]:['登录 Claude，在 Settings → Usage 查看重置后的用量限额。'],
+  title:undatedPeerCard?`Claude 免费重置卡发放（${monthDay(eventDay)}）`:useBy?`Claude 免费重置卡发放（${monthDay(useBy)}前使用）`:`Claude 用量限额重置（${monthDay(eventDay)}）`,
+  valueText:undatedPeerCard?`${who}宣布发放用量重置卡，适用账号和使用期限以账号用量页面为准。`:useBy?`${who}宣布发放一次可自选时间使用的用量重置，须在太平洋时间 ${monthDay(useBy)}截止前使用；适用套餐见资格要求，具体以 Claude 用量页面为准。${condition}`:`${who}宣布一次 Claude 用量限额重置；适用账号与恢复后可用量以 Claude 用量页面为准。`,
+  steps:undatedPeerCard?['登录 Claude，在 Settings → Usage 查看可用的重置和使用期限。']:useBy?['登录 Claude，在 Settings → Usage 查看可用的重置。',`在太平洋时间 ${monthDay(useBy)}截止前选择使用重置。`]:['登录 Claude，在 Settings → Usage 查看重置后的用量限额。'],
   evidence:termsBenefit?{...evidence('official'),url:input.terms!.sourceFetch.finalUrl}:evidence(author==='claudedevs'?'official':'staff')}),...(scope?{scope}:{})};
 }
 export const buildAiHotReset=(input:AiHotResetInput):OfferIn=>readAiHotReset(input).offer;

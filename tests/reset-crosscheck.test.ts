@@ -8,7 +8,7 @@ import {claimNotice,ackDelivery} from '../src/worker/admin';
 import {prepareAiHotReset} from '../src/worker/aihot-resets';
 import {withIdentityQueryBudget} from '../src/worker/identity/budget';
 import {runScheduled,CRON} from '../src/worker/feishu';
-import {enrichPage,refreshEvents} from '../src/shared/reset-crosscheck';
+import {enrichPage,refreshEvents,fetchPeer,peerRequest} from '../src/shared/reset-crosscheck';
 import {resetEvidence} from '../src/shared/reset-evidence';
 import worker from '../src/worker/index';
 
@@ -334,4 +334,44 @@ it('holds a reset explicitly limited to unmapped paid tiers',async()=>{
  setup('antigravity','Usage reset for Pro users only.');await collect('antigravity');
  expect(f.sqlite.prepare('SELECT count(*) n FROM offers').get()?.n).toBe(0);
  expect(await alerts()).toHaveLength(1);
+});
+
+it('uses manual redirects supported by the Workers runtime',()=>{
+ expect(peerRequest().redirect).toBe('manual');
+});
+function redirectWithBody(body:string){
+ const get=vi.fn(async()=>new Response(body,{status:302,headers:{Location:'https://redirect.example/elsewhere'}}));
+ vi.stubGlobal('fetch',get);
+ return get;
+}
+it('rejects a redirected feed even if its body parses',async()=>{
+ const get=redirectWithBody(rss());
+ await expect(fetchPeer({url:rssUrl,config:rssConfig})).rejects.toThrow();
+ expect(get).toHaveBeenCalledExactlyOnceWith(rssUrl,expect.objectContaining({redirect:'manual'}));
+});
+it('does not take official links from a redirected supplementary page',async()=>{
+ const page='https://feed.example/calendar';
+ const e:ResetEvent={...event(at),link:page+'#sample-2026-12-01'};
+ const get=redirectWithBody(`<div id="sample-2026-12-01">https://x.com/thsottiaux/status/${id}</div>`);
+ await enrichPage([{url:rssUrl,events:[e]}],[e]);
+ expect(e.urls).toBeUndefined();
+ expect(get).toHaveBeenCalledExactlyOnceWith(page,expect.objectContaining({redirect:'manual'}));
+});
+it('does not accept even a matching embed returned with a redirect',async()=>{
+ const url='https://x.com/thsottiaux/status/'+id;
+ const get=redirectWithBody(JSON.stringify({url,author_url:'https://x.com/thsottiaux',html:`<blockquote class="twitter-tweet"><p>Quota reset is complete.</p><a href="${url}">December 27, 2026</a></blockquote>`}));
+ expect(await resetEvidence({...event(at),url},now)).toHaveProperty('reason');
+ expect(get).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('https://publish.x.com/oembed?'),expect.objectContaining({redirect:'manual'}));
+});
+it.each([
+ ['Use it by January 8.','2027-01-08','1 月 8 日前使用'],
+ ['Apply it by January 8. Use it before Jan 8.','2027-01-08','1 月 8 日前使用'],
+ ['','2026-12-26','12 月 26 日'],
+ ['Use it by January 5. Apply it by January 8.','2026-12-26','12 月 26 日'],
+])('uses only a unique official deadline for a recovered Claude card: %s',async (terms,end,label)=>{
+ setup('claude','Your free reset is available. '+terms,true);
+ await collect('claude');
+ expect(f.sqlite.prepare('SELECT title,claim_start,claim_end,review_state FROM offers').get()).toEqual({
+  title:`Claude 免费重置卡发放（${label}）`,claim_start:'2026-12-26',claim_end:end,review_state:'approved',
+ });
 });

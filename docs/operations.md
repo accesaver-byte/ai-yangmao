@@ -61,7 +61,7 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 
 **外部重置记录（2026-12-28 授权）**。管理员分别向 `POST /api/admin/sources` 提交 `{"kind":"reset_peer","tier":"lead","url":"<HTTPS 地址>","config":{"format":"json","product":"codex"}}` 和相同结构的 RSS 配置，分类按实际分类名填写，后者将 `config` 换成 `{"format":"rss","products":{"ChatGPT & Codex":"codex","Google Antigravity":"antigravity","Claude":"claude","<实际分类名>":"grok"}}`。JSON 的 `regular` 为直接重置，其余为重置卡，可用 `creditTypes` 数组限定卡类型。存好返回的 ID，停用时向 `POST /api/admin/sources/:id/enabled` 提交 `{"on":false,"reason":"暂停对账"}`。只读验收用 `npx tsx scripts/reset-crosscheck.ts --dry <config.json> [--hours 72]`，配置文件为上述请求体数组，放在仓库外。
 
-Worker 每小时 :27 各读一次（15 秒超时），缓存最近 72 小时的事件。满 60 分钟按产品和太平洋事件日匹配领取开始日，次选原帖相差 12 小时内且开始日为空或更早的条目，一对一优先配全。同帖不代表同轮。漏收时最多补读一次同主机页面（2 MB），核实登记原帖（提前 36 小时至晚 12 小时），原帖提到重置或两份记录互证才可补录，起止用事件日。为守住单次 50 条查询上限，每轮最多创建一个候选，尝试创建时跳过自动条款更新，由随后触发的快速采集续传。:07 加急提醒重查宽限期与上架状态，`reset_mismatch` 按事件提醒一次，补上后恢复。空列表、格式异常或读取失败连续 48 小时才告警。
+Worker 每小时 :27 各读一次（15 秒超时），缓存最近 72 小时的事件。满 60 分钟按产品和太平洋事件日匹配领取开始日，次选原帖相差 12 小时内且开始日为空或更早的条目，一对一优先配全。同帖不代表同轮。漏收时最多补读一次同主机页面（2 MB），核实登记原帖（提前 36 小时至晚 12 小时），原帖提到重置或两份记录互证才可补录，起止用事件日，Claude 重置卡原帖写明唯一有效使用期限时按该日截止。为守住单次 50 条查询上限，每轮最多创建一个候选，尝试创建时跳过自动条款更新，由随后触发的快速采集续传。:07 加急提醒重查宽限期与上架状态，`reset_mismatch` 按事件提醒一次，补上后恢复。空列表、格式异常或读取失败连续 48 小时才告警。
 
 | 执行方 | 时间基准与调度 | 工作 |
 |---|---|---|
