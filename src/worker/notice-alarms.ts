@@ -47,6 +47,11 @@ export async function noticeAlarms(env:Env,now:Date){
  if(stats&&stats.n>=10&&stats.invalid*2>=stats.n)add('screening_invalid',`过去 24 小时筛选输出无效 ${stats.invalid}/${stats.n}，请检查模型`);
  if(stats&&stats.cards>=10&&!stats.decisions)add('no_auto_decisions',`过去 24 小时新增 ${stats.cards} 张审核卡，自动决策为零`);
  if(!lastOk||+now-Date.parse(lastOk)>8*hour)add('collect_stale',lastOk?'完整采集已超过 8 小时未成功':'完整采集从未成功',lastOk?new Date(Date.parse(lastOk)+8*hour).toISOString():iso);
+ if(env.FREE_MODEL_SYNC!=='off'){
+  const anomalies=await db.prepare('SELECT provider,anomaly,anomaly_since FROM free_model_sync WHERE anomaly_since<=?')
+    .bind(new Date(+now-48*hour).toISOString()).all<{provider:string;anomaly:string;anomaly_since:string}>();
+  for(const r of anomalies.results)add('free_models_'+r.provider,r.provider+' 免费模型对账连续异常至少 48 小时：'+r.anomaly,r.anomaly_since);
+ }
  const alarmAlerts=alarms.filter(a=>{
   const old=previous.get(a.key);
   if(a.key.startsWith('reset_mismatch:'))return !old;

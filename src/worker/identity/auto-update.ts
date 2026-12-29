@@ -1,3 +1,5 @@
+import { targets } from '../../shared/free-models';
+import { stageModels, finishModels } from '../free-models';
 /**
  * Automatic term updates of approved perks (2026-11-24, admin: tiers 1 and 2, live). The same-page re-read queues a
  * qualifying change (shared/identity/auto-update.ts); this sweep applies it through the ordinary identity edit and
@@ -19,8 +21,10 @@ export async function queueAutoTermUpdate(db: D1Database, reviewed: ReviewedLega
   if (!next.success || !approved.success) return null;
   const update = classifyTermsUpdate(approved.data, next.data, page);
   if (!update) return null;
+  // A partial page extraction must not replace a programmatically maintained directory.
+  if (update.fields.models && Object.values(targets).includes(reviewed.offerId)) return null;
   // After the owner undid one automatic update of this perk, its changes go back to the owner.
-  if (await db.prepare("SELECT 1 FROM auto_term_updates WHERE entity_id=? AND state IN ('undone','queued') LIMIT 1").bind(reviewed.entityId).first()) return null;
+  if (await db.prepare("SELECT 1 FROM auto_term_updates WHERE entity_id=? AND candidate_id IS NOT NULL AND state IN ('undone','queued') LIMIT 1").bind(reviewed.entityId).first()) return null;
   const previous = Object.fromEntries(Object.keys(update.fields).map(key => [key, (approved.data as Record<string, unknown>)[key] ?? null]));
   return { id: crypto.randomUUID(), entity_id: reviewed.entityId, offer_id: reviewed.offerId, candidate_id: candidateId, base_version_id: reviewed.versionId,
     kinds_json: JSON.stringify(update.kinds), fields_json: JSON.stringify(update.fields), previous_json: JSON.stringify(previous) };
@@ -81,6 +85,18 @@ export async function undoAutoTermUpdate(db: D1Database, id: string, actor: stri
   const current = await db.prepare('SELECT v.id FROM benefit_entities e JOIN review_decisions d ON d.id=? AND d.version_id=e.current_approved_version_id JOIN benefit_versions v ON v.id=e.current_approved_version_id WHERE e.id=?').bind(row.decision_id, row.entity_id).first();
   if (!current) throw new IdentityError(409, '该条目在自动更新后已有新的批准版本，请在条目页手动处理');
   const previous = JSON.parse(row.previous_json) as Partial<OfferIn>;
+  if (JSON.parse(row.kinds_json).includes('free_models')) {
+    const base = await db.prepare(`SELECT e.id,e.business_revision,o.updated_at FROM benefit_entities e
+      JOIN offers o ON o.id=e.canonical_offer_id JOIN review_decisions d ON d.version_id=e.current_approved_version_id
+      WHERE e.id=? AND d.id=? AND o.id=? AND o.review_state='approved'`).bind(row.entity_id,row.decision_id,row.offer_id)
+      .first<{id:string;business_revision:number;updated_at:string}>();
+    if (!base) throw new IdentityError(409, '名单版本已变化');
+    const requestId='undo:'+id;
+    if (!await db.prepare('SELECT 1 FROM free_model_edits WHERE request_id=?').bind('models:'+requestId).first())
+      return stageModels(db,row.offer_id,entityOfferVersion(base,base.updated_at),{id,fields:previous},actor);
+    await finishModels(db,requestId,actor);
+    return { undone:true };
+  }
   await publish(db, row.offer_id, row.entity_id, previous, 'auto-update-undo:' + row.id, actor, 'admin', '管理员撤销自动条款更新，恢复原批准条款');
   await db.prepare("UPDATE auto_term_updates SET state='undone', owner_actor=?, owner_at=? WHERE id=?").bind(actor, new Date().toISOString(), id).run();
   return { undone: true };
