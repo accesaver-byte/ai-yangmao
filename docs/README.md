@@ -1,6 +1,6 @@
 # 文档索引
 
-当前文档校对：2026-12-28。按下面的职责找现役答案；带日期的记录仅证明当次操作与快照，不能据此批准活动或推断当前数量。
+当前文档校对：2026-12-29。按下面的职责找现役答案；带日期的记录仅证明当次操作与快照，不能据此批准活动或推断当前数量。
 
 ## 现役文档
 
@@ -10,6 +10,8 @@
 | 收不收、如何分类、如何估值 | [通用规则](../pipeline/learned-rules.md)；由实际抽取请求加载 |
 | 某个平台的官方渠道、资格、特殊口径 | D1 平台画像 `platform_profiles`，[读写接口](operations.md#模型预算与回归)；[平台要点](../pipeline/platform-notes.md)是冻结的历史快照，只在没有画像时回退 |
 | 值班编辑、等待期、抽查与撤销 | [运行说明](duty-editor.md) · [服务端运维](operations.md#值班编辑) |
+| 搜索收录开关、网页地址与站点地图 | [公开网页与搜索收录](operations.md#公开网页与搜索收录) |
+| 访客按厂商订阅、密钥与停发 | [按厂商订阅](operations.md#按厂商订阅) |
 | 系统组件、状态和整体数据流 | [架构](design.md) |
 | 社区稿如何自动寻找官方出处 | [自动官方复核](official-review-workflow.md) |
 | 命令、调度、故障、发布与回滚 | [运维说明](operations.md) |
@@ -53,7 +55,7 @@
 - [OpenRouter 官方模型证据与审核恢复](openrouter-evidence-recovery-2026-10-18.md)：官方短帖补证、误关恢复、负面学习纠正与平台要点。
 
 - [AIHOT Codex reset 自动上架](aihot-reset-auto-publish-2026-10-18.md)：管理员授权范围、员工原帖证据、持久续传及发布凭证；2026-10-22 起以 AIHOT 事件与中文备注判定。
-- [SEO、搜索平台与统计分工交接](seo-analytics-handoff-2026-11-03.md)：Google / 百度验证、DNS 与发布负责人、SEO / GA4 实现与上线顺序（尚未实现）。
+- [SEO、搜索平台与统计分工交接](seo-analytics-handoff-2026-11-03.md)：Google / 百度验证、DNS 与发布负责人、SEO / GA4 实现与上线顺序。独立网址、站点地图和搜索收录已于 2026-12-29 前上线；GA4 尚未接入，站长平台验证状态未核实。
 - [AIHOT Antigravity / Claude / Grok Bot reset 自动上架](aihot-reset-antigravity-claude-2026-11-22.md)：2026-11-22/23 授权沿用 Codex 流程，记录各产品信源、登记账号、署名与差异。
 - [首屏加载修复与本地验收](first-load-audit-2026-10-17.md)：预取复用、可选数据独立补齐、图表失败降级及验证边界。
 

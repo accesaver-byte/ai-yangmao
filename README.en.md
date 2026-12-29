@@ -159,6 +159,7 @@ Keys for the user conditions in `profile`: `phone` overseas phone number, `card`
 
 ## Other ways to follow
 
+- **Follow by vendor**: pick vendors on the [subscribe page](https://ai-yangmao.com/#subscribe) and get new offers, closing deadlines and quota resets through a Feishu, WeCom, DingTalk, Discord or Slack group bot, or add them to your calendar.
 - **RSS**: [ai-yangmao.com/rss.xml](https://ai-yangmao.com/rss.xml), every offer you can claim right now.
 - **llms.txt**: [ai-yangmao.com/llms.txt](https://ai-yangmao.com/llms.txt), the site entry point for language models.
 
