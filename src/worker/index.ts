@@ -1,3 +1,6 @@
+import {subscriptions} from './subscriptions/routes';
+import {subscriptionCron,deliverSubscriptions} from './subscriptions/deliver';
+import {warmFeeds,feedOffers,calendar} from './subscriptions/feeds';
 import { IdentityError } from './identity/store';
 import { observation } from '../shared/free-models';
 import { reconcile, finishModels } from './free-models';
@@ -9,6 +12,7 @@ import {recordResets} from './reset-notices';
 import {aiHotResetRoutes} from './aihot-resets';
 import { sourceUnhealthy } from '../shared/source-health';
 import {readCollectionStatus} from './collection-status';
+import { voteRoutes } from './votes';
 import { commentRoutes } from './comments';
 import {publicationError} from './publication';
 import {agentRoutes,handleAgentMcp} from './agent';
@@ -58,6 +62,7 @@ import { feishuAdmin, runScheduled } from './feishu';
 import { fastTrackReviewInput, advanceFastTrack, claimFastTrack, FastTrackError, fastTrackQueue, submitFastTrackResult } from './fast-track';
 
 export interface Env {
+  SUBSCRIPTION_KEY?:string;
   FREE_MODEL_SYNC?: string;
   DUTY_TOKEN?: string;
   RESET_NOTICE_PRODUCTS?: string;
@@ -135,10 +140,11 @@ app.use('/api/*', async (c, next) => {
 // 公开的羊毛和平台列表在 Cloudflare 边缘缓存 5 分钟：访客再多，数据库每 5 分钟每个地址只查一次（D1 免费版每天限读 500 万行）。
 // 审核通过后最多 5 分钟出现在网站上。
 const EDGE_TTL = 300;
-for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage']) app.use(path, async (c, next) => {
+for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage', '/api/votes']) app.use(path, async (c, next) => {
   if (c.req.method !== 'GET' || typeof caches === 'undefined') return next();
   // Schema changes must not serve a cached pre-valuation response to the new UI.
   const cacheUrl = new URL(c.req.url);
+  if (path === '/api/votes') cacheUrl.search = '';
   cacheUrl.searchParams.delete('fresh');
   cacheUrl.searchParams.set('__response_schema', 'valuation-v2-public-inputs');
   if(path==='/api/meta'||path==='/api/coverage')cacheUrl.searchParams.set('__collection_schema','partial-fetch-v1');
@@ -149,15 +155,17 @@ for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage
   const hit = await edgeCache.match(key);
   if (hit) return new Response(hit.body, hit);
   await next();
-  if (c.res.status !== 200) return;
+  if (c.res.status !== 200 || c.res.headers.get('Cache-Control') === 'no-store') return;
   const res = new Response(c.res.clone().body, c.res);
-  res.headers.set('Cache-Control', `public, max-age=60, s-maxage=${EDGE_TTL}`);
+  res.headers.set('Cache-Control', `public, max-age=60, s-maxage=${path === '/api/votes' ? 60 : EDGE_TTL}`);
   c.executionCtx.waitUntil(edgeCache.put(key, res));
 });
 
 // 公开接口不输出内部核验记录
 app.route('/api/agent',agentRoutes);
 app.route('/api', commentRoutes);
+app.route('/api', voteRoutes);
+app.route('/api/subscriptions',subscriptions);
 app.all('/api/mcp',c=>{let ctx:Pick<ExecutionContext,'waitUntil'>|undefined;try{ctx=c.executionCtx;}catch{}return handleAgentMcp(c.req.raw,c.env,ctx);});
 
 const withStatus = (o: OfferRow, now: Date) => {
@@ -203,11 +211,17 @@ app.get('/api/offers', async c => {
   const { view, type, modality, platform, on, tz } = q.data;
   const now = new Date();
   const d = db(c.env);
-  const approvedPlatforms = new Set((await d.select({ id: s.platforms.id }).from(s.platforms).where(eq(s.platforms.status, 'approved'))).map(p => p.id));
+  const vendors=await d.select({id:s.platforms.id,name:s.platforms.name}).from(s.platforms).where(eq(s.platforms.status,'approved'));
+  const approvedPlatforms=new Set(vendors.map(p=>p.id));
   const conds = [eq(s.offers.reviewState, 'approved'),canonicalOffers];
   if (type) conds.push(eq(s.offers.type, type as OfferRow['type']));
   if (platform) conds.push(eq(s.offers.platformId, platform));
-  let rows = (await d.select().from(s.offers).where(and(...conds))).filter(o => approvedPlatforms.has(o.platformId)).map(o => withStatus(o, now));
+  const raw=await d.select().from(s.offers).where(and(...conds));
+  if(!type&&!platform){
+    const pending=warmFeeds(c.env,raw,vendors);
+    if(pending)c.executionCtx.waitUntil(pending);
+  }
+  let rows = raw.filter(o => approvedPlatforms.has(o.platformId)).map(o => withStatus(o, now));
   if (modality) rows = rows.filter(o => o.modalities.includes(modality));
   if (on) rows = rows.filter(o => o.status !== 'stale' && activeOnDate(o, on, tz));
   else if (view === 'claimable') rows = rows.filter(o => isClaimable(o.status));
@@ -240,12 +254,14 @@ app.get('/api/platforms/:id', async c => {
 });
 
 const xml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]!);
+app.get('/calendar.ics',async c=>{
+ const now=new Date();
+ const list=await feedOffers(c.env,new URL(c.req.url).searchParams,now,false);
+ return c.body(calendar(list,now),200,{'Content-Type':'text/calendar; charset=utf-8','Cache-Control':'no-cache','X-Robots-Tag':'noindex'});
+});
 app.get('/rss.xml', async c => {
-  const now = new Date();
-  const approvedPlatforms = new Set((await db(c.env).select({ id: s.platforms.id }).from(s.platforms).where(eq(s.platforms.status, 'approved'))).map(p => p.id));
-  const offers = (await db(c.env).select().from(s.offers).where(and(eq(s.offers.reviewState, 'approved'),canonicalOffers)).orderBy(desc(s.offers.discoveredAt)).limit(100))
-    .filter(offer => approvedPlatforms.has(offer.platformId) && !offer.withdrawnAt && isClaimable(liveStatus(offer, now)));
-  const items = offers.map(offer => `<item><title>${xml(offer.title)}</title><link>${xml(offerUrl(offer.id))}</link><guid isPermaLink="false">${xml(offer.id)}</guid><pubDate>${new Date(offer.discoveredAt).toUTCString()}</pubDate><description>${xml(`${offer.valueText}；领取证据：${offer.evidence.url}`)}</description></item>`).join('');
+  const offers = await feedOffers(c.env,new URL(c.req.url).searchParams,new Date(),true);
+  const items = offers.map(offer => `<item><title>${xml(offer.title)}</title><link>${xml(offerUrl(offer.id))}</link><guid isPermaLink="false">${xml(offer.id)}</guid><pubDate>${new Date(offer.discoveredAt).toUTCString()}</pubDate><description>${xml(`${offer.valueText}；领取证据：${offer.url}`)}</description></item>`).join('');
   return c.body(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>AI 羊毛牧场 · 当前可领</title><link>https://ai-yangmao.com/</link><description>经过审核且仍可领取的 AI 额度与权益</description>${items}</channel></rss>`, 200, { 'Content-Type': 'application/rss+xml; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Robots-Tag': 'noindex' });
 });
 
@@ -558,6 +574,7 @@ ingest.post('/offers', async c => {
     // Retaining approved fields can make an individually valid extraction invalid after merge.
     const merged = offerIn.safeParse({...row,sourceId:row.sourceId ?? undefined,firstChannel:row.firstChannel ?? undefined});
     if (!merged.success) { results.push({id:o.id,error:'合并已审核字段后未通过完整校验：'+merged.error.issues.map(x=>x.message).join('；')});continue; }
+    row.endKind = merged.data.endKind;
     const diff: {field:string;from:unknown;to:unknown}[] = reviewChanges(prev, row);
     const baseCurrent=sql`EXISTS (SELECT 1 FROM offers WHERE id=${o.id} AND updated_at=${prev.updatedAt} AND review_state=${prev.reviewState})`;
     const jobCurrent=o.officialReviewJobId?sql`json_extract(${s.offers.officialReview},'$.jobId')=${o.officialReviewJobId} AND json_extract(${s.offers.officialReview},'$.status')='checking'`:undefined;
@@ -887,5 +904,15 @@ app.all('/api/*', c => c.json({ error: '没有这个接口' }, 404));
 export default {
   fetch: (req, env, ctx) => app.fetch(req, env, ctx),
   // 定时任务：飞书日报（东京 09:00）、每小时加急检查、每 6 小时触发采集
-  scheduled: (controller, env, ctx) => { if(snapshotActive(env.D1_PUBLIC_SNAPSHOT_UNTIL)||quotaCircuitOpen())return;ctx.waitUntil((async()=>{if(env.D1_REPAIR_RELATED_INDEXES==='1')await ensureRelatedReadIndexes(env.DB);await runScheduled(controller.cron, env);})()); },
+  scheduled: (controller, env, ctx) => {
+    if (snapshotActive(env.D1_PUBLIC_SNAPSHOT_UNTIL) || quotaCircuitOpen()) return;
+    if (controller.cron === subscriptionCron) {
+      ctx.waitUntil(deliverSubscriptions(env, new Date(controller.scheduledTime || Date.now())));
+      return;
+    }
+    ctx.waitUntil((async () => {
+      if (env.D1_REPAIR_RELATED_INDEXES === '1') await ensureRelatedReadIndexes(env.DB);
+      await runScheduled(controller.cron, env);
+    })());
+  },
 } satisfies ExportedHandler<Env>;

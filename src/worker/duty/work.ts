@@ -246,8 +246,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
   }
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }),
     today = day.format(new Date());
-  const checks = new Map((await db.prepare(`SELECT offer_id,reason FROM free_model_checks c WHERE requested_at<>''
-    AND NOT EXISTS(SELECT 1 FROM duty_decisions d WHERE d.ref='offer:'||c.offer_id AND d.created_at>=c.requested_at)`)
+  const checks = new Map((await db.prepare(`SELECT offer_id,reason FROM pending_duty_checks WHERE kind='models'`)
     .all<{offer_id:string;reason:string}>()).results.map(c => [c.offer_id,c.reason]));
   const passages = new Map(
     (
@@ -299,7 +298,67 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
       };
     });
 }
+type VoteCheck = {
+  offer_id: string;
+  reason: string;
+  requested_at: string;
+  parks: number;
+  last_park: string | null;
+  run_id: string | null;
+  selection: string | null;
+};
+const queueKey = (c: VoteCheck) => c.offer_id + ':' + c.requested_at;
+
+async function voteChecks(db: D1Database) {
+  const rows = await db
+    .prepare(
+      `SELECT q.*, r.id run_id,r.vote_checks_json selection
+    FROM vote_check_queue q LEFT JOIN duty_runs r ON r.id=(
+      SELECT id FROM duty_runs WHERE finished_at IS NULL AND started_at>? ORDER BY started_at DESC LIMIT 1)
+    ORDER BY q.requested_at,q.offer_id`,
+    )
+    .bind(new Date(Date.now() - 90 * 60_000).toISOString())
+    .all<VoteCheck>();
+  return new Map(rows.results.map((c) => [c.offer_id, c]));
+}
+
+async function limitVoteChecks(db: D1Database, rows: Work[], checks: Map<string, VoteCheck>) {
+  const eligible = new Set(rows.map((w) => w.offerId));
+  const cutoff = Date.now() - 3 * 86400_000;
+  const ready = (c: VoteCheck) => c.parks < 3 && (!c.last_park || Date.parse(c.last_park) <= cutoff);
+  const first = [...checks.values()]
+    .filter((c) => eligible.has(c.offer_id) && ready(c))
+    .slice(0, 10)
+    .map(queueKey);
+  // Pin one FIFO batch on the first list read. A status preview outside a run never writes.
+  const run = checks.values().next().value!;
+  const active =
+    run.selection ??
+    (run.run_id &&
+      (await db
+        .prepare(
+          `UPDATE duty_runs
+    SET vote_checks_json=coalesce(vote_checks_json,?) WHERE id=? AND finished_at IS NULL RETURNING vote_checks_json`,
+        )
+        .bind(JSON.stringify(first), run.run_id)
+        .first<string>('vote_checks_json')));
+  const selected = new Set<string>(active ? JSON.parse(active) : first);
+  return rows.filter(({ offerId, item }) => {
+    const c = checks.get(offerId!);
+    if (!c) return true;
+    // Never turn a deferred report into a normal page-change/backfill call. Independent catalog checks still run.
+    if (!selected.has(queueKey(c)) || !ready(c)) return !!item.modelReview;
+    item.voteReviewAt = c.requested_at;
+    item.modelReview = [item.modelReview, c.reason].filter(Boolean).join('。');
+    item.recheck = true;
+    return true;
+  });
+}
+
 export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string) {
+  const checks = kind === 'offer' ? await voteChecks(db) : new Map<string, VoteCheck>();
+  // A direct decision can arrive before the first list read. It cannot select itself ahead of older reports.
+  const scope = checks.size && !checks.values().next().value?.selection ? undefined : ref;
   const excluded = await db
     .prepare(
       `with exclusions as (
@@ -320,20 +379,21 @@ export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string)
          where state='parked' and json_extract(detail_json,'$.problems[0]')='approval_guard' and verdict='new' group by task_id,state
       ) select ref,revision,state,sum(attempts) n,max(created_at) last from exclusions where (? is null or ref=?) group by ref,revision,state`,
     )
-    .bind(ref ?? null, ref ?? null)
+    .bind(scope ?? null, scope ?? null)
     .all<{ ref: string; revision: string; state: string; n: number; last: string }>();
-  return (await load(db, kind, ref?.slice(kind.length + 1))).filter(
-    ({ item: i }) =>
-      (!ref || ref === i.ref) &&
+  const rows = (await load(db, kind, scope?.slice(kind.length + 1))).filter(
+    ({ item: i, offerId }) =>
       !excluded.results.some(
         (x) =>
           x.ref === i.ref &&
           (x.state !== 'parked' ||
-            (!(i.kind === 'offer' && (i.snippets?.length || i.modelReview)) &&
+            (!(i.kind === 'offer' && (i.snippets?.length || i.modelReview || checks.has(offerId!))) &&
               x.revision === i.revision &&
               (x.n >= 3 || Date.parse(x.last) > Date.now() - 259200000))),
       ),
   );
+  const selected = checks.size ? await limitVoteChecks(db,rows,checks) : rows;
+  return ref ? selected.filter(w => w.item.ref === ref) : selected;
 }
 export async function pages(
   db: D1Database,

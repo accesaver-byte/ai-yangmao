@@ -37,6 +37,7 @@ export function formatNotice(kind:Kind,r:any,discord=!!process.env.YM_HERMES_DIS
   if(duty.stageChange)lines.push(duty.stageChange);
   if(duty.week)lines.push(`上周查到条款更新 ${duty.week.updates} 处，判错 ${duty.week.wrong} 条，你处理了 ${duty.week.ownerActions} 次`);
  }
+ if(kind==='digest'&&r.voteChecks)lines.push(`👎 访客反映失效 ${r.voteChecks} 条，已排队核对`);
  for(const a of r.alarmAlerts??[])lines.push((a.active?'🚨 ':'✅ ')+a.textZh);
  if(r.unseenDuty)lines.push(`值班编辑还有 ${r.unseenDuty} 条没看`);
  if(r.reviewAlerts?.length){

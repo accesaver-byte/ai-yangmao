@@ -1,3 +1,4 @@
+import {voteCheckCounts} from './votes';
 import {TYPE_L} from '../shared/offer-labels';
 import {dutyDigest} from './duty/owner';
 import {resetPreview,claimReset} from './reset-notices';
@@ -35,7 +36,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import * as s from '../db/schema';
 import { claimDeadline, claimEndAt, isClaimable, liveStatus, missingEvidence } from '../shared/lifecycle';
-import { offerIn } from '../shared/ingest';
+import { offerIn, normalizeDeadline } from '../shared/ingest';
 import { SECTIONS, blocking, checkOffer } from '../shared/spec';
 import { haoScore } from '../shared/score';
 import { officialTier, officialReviewDue } from '../shared/official-review';
@@ -354,7 +355,7 @@ admin.post('/offers/:ref/:action{approve|reject}', async c => {
   const [proposal] = await d.select().from(s.offerProposals).where(eq(s.offerProposals.offerId, o.id));
   if (body.expectedReviewVersion && body.expectedReviewVersion !== (proposal?.updatedAt ?? o.updatedAt)) return c.json({ error: '内容已更新，请刷新这条活动后再审核' }, 409);
   if (o.reviewState !== 'pending' && !proposal) return c.json({ error: '这条活动目前没有待审核内容' }, 409);
-  const candidate = proposal ? proposalOffer(o, proposal.candidate) : o;
+  const candidate = normalizeDeadline(proposal ? proposalOffer(o, proposal.candidate) : o);
   const catalog = action==='approve' && candidate.membershipRequirement ? await readMembershipCatalog(c.env.DB) : undefined;
   if (action === 'approve') {
     const issue = await publicationError(c.env, candidate,{original:o,catalog});
@@ -393,7 +394,7 @@ admin.post('/offers/:ref/:action{approve|reject}', async c => {
       await d.delete(s.offerProposals).where(and(eq(s.offerProposals.offerId,o.id),eq(s.offerProposals.updatedAt,proposal.updatedAt)));
     }
   } else {
-    const changed = await d.update(s.offers).set({ reviewState: action === 'approve' ? 'approved' : 'rejected', ...(action === 'approve' ? { lastVerifiedAt: nowIso, verifyResult: '审核员确认官方证据' } : {}), updatedAt: nowIso }).where(and(eq(s.offers.id, o.id), eq(s.offers.reviewState, 'pending'), eq(s.offers.updatedAt,o.updatedAt),membershipGuard)).returning({id:s.offers.id});
+    const changed = await d.update(s.offers).set({ reviewState: action === 'approve' ? 'approved' : 'rejected', ...(action === 'approve' ? { endKind: candidate.endKind, lastVerifiedAt: nowIso, verifyResult: '审核员确认官方证据' } : {}), updatedAt: nowIso }).where(and(eq(s.offers.id, o.id), eq(s.offers.reviewState, 'pending'), eq(s.offers.updatedAt,o.updatedAt),membershipGuard)).returning({id:s.offers.id});
     if (!changed.length) return c.json({error:'这条活动已被更新或处理，请刷新后重试'},409);
   }
   // Proposal rejection already wrote its audit in the same transaction as memory and deletion.
@@ -458,7 +459,8 @@ admin.post('/offers/:ref/edit', async c => {
   const [proposal] = await d.select().from(s.offerProposals).where(eq(s.offerProposals.offerId, o.id));
   if (body?.expectedReviewVersion && body.expectedReviewVersion !== (proposal?.updatedAt ?? o.updatedAt)) return c.json({ error: '内容已更新，请刷新这条活动后再审核' }, 409);
   const base = proposal ? proposalOffer(o, proposal.candidate) : o;
-  const candidate = { ...base, ...patch.data } as OfferRow;
+  const candidate = normalizeDeadline({ ...base, ...patch.data } as OfferRow);
+  if (candidate.endKind !== base.endKind) patch.data.endKind = candidate.endKind;
   const catalog=body?.approve&&candidate.membershipRequirement?await readMembershipCatalog(c.env.DB):undefined;
   const membershipGuard=membershipCatalogGuard(Object.hasOwn(patch.data,'membershipRequirement')?candidate.membershipRequirement?.catalogRevision:catalog?.revision);
   const valid = validateStoredOffer(candidate);
@@ -888,7 +890,8 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   type ReviewAlert = { key: string; title: string; state: string; url: string; deadline?:string|null; priority?: number;eventId?:string;taskId?:string;materialRevision?:number };
   let reviewAlerts: ReviewAlert[] = [];
   let leadBacklog = 0, reviewCount=0, unseenDuty=0;
-  const duty=channel==='telegram'&&kind==='digest'?await dutyDigest(env.DB,now):null;
+  const {queued:voteChecks,held}=channel==='telegram'&&kind==='digest'?await voteCheckCounts(env.DB):{queued:0,held:[]};
+  const duty=channel==='telegram'&&kind==='digest'?await dutyDigest(env.DB,now,held):null;
   if (channel === 'telegram') {
     const announced = new Set(inFlight.flatMap(r => ((r.payload as { reviewAlerts?: ReviewAlert[] }).reviewAlerts ?? []).map(a=>a.key)));
     const awaiting = await d.select().from(s.offers).where(and(eq(s.offers.reviewState, 'pending'),window,sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offers.id)`)).orderBy(s.offers.discoveredAt);
@@ -959,7 +962,7 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const itemIds=new Set(Object.values(out).flat().map(o=>o.id));const identityGuards=[...identities.values()].filter(e=>itemIds.has(e.canonical_offer_id)).map(identityGuard);
   const noChanges = !alarmAlerts.length && !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
   const empty=noChanges&&!(kind==='digest'&&channel==='telegram');
-  return { kind, channel, duty, unseenDuty, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
+  return { kind, channel, duty, voteChecks, unseenDuty, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
 }
 
 const wechatHandoff=(l:{resolution?:{status?:string;reason?:string}|null})=>l.resolution?.status==='manual'&&!!l.resolution.reason?.startsWith(WECHAT_FAST_TRACK_REASON);

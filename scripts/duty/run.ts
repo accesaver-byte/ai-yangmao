@@ -363,7 +363,8 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
   async function watch() {
     const offers = await workQueue(api, 'offer');
     const first = (i: DutyItem) => !i.snippets?.length && i.backfillAt ? Date.parse(i.backfillAt) : Infinity;
-    offers.sort((a,b) => first(a) - first(b));
+    const queued = (i: DutyItem) => i.voteReviewAt ? Date.parse(i.voteReviewAt) : Infinity;
+    offers.sort((a,b) => queued(a) - queued(b) || first(a) - first(b));
     const periodic: DutyItem[] = [];
     let backfilled = 0;
     for (let offset = 0; offset < offers.length; offset += 50) {
