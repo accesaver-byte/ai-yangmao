@@ -67,6 +67,7 @@ export function parsePeer(text: string, c: PeerConfig) {
   });
 }
 type Info = {
+  promo: import('../../src/shared/promo').PromoDirectory;
   sources: { kind: 'peer'; id: string; url: string; config: string }[];
   platforms: DutyPlatform[];
   active: { url: string; end: string | null }[];
@@ -103,7 +104,8 @@ const providers: Record<NonNullable<SourceInput['kind']>, Provider> = {
         drop('重置');
         continue;
       }
-      const gift = /免费|限免|赠|送|试用|白嫖|加量|翻倍|提额|不限量|\b(free|bonus|trial|giveaway|gift|extra|double|unlimited)\b/i;
+      const gift =
+        /免费|限免|赠|送|试用|白嫖|加量|翻倍|提额|不限量|\b(free|bonus|trial|giveaway|gift|extra|double|unlimited)\b/i;
       if (!gift.test(r.title) && /折|买断|[%％]\s*off|discount|半价|特价/i.test(offer)) {
         drop('仅折扣');
         continue;
@@ -198,43 +200,55 @@ async function readSource(url: string, signal: AbortSignal) {
     text += decoder.decode(part.value, { stream: true });
   }
 }
-export async function scout(api: ReturnType<typeof dutyApi>, dry: boolean, log: (line: string) => void, read = readSource) {
-  const signal = AbortSignal.timeout(180000);
+export async function scout(
+  api: ReturnType<typeof dutyApi>,
+  dry: boolean,
+  log: (line: string) => void,
+  read = readSource,
+  watch?: typeof import('./promo').watchPromos,
+) {
+  const signal = AbortSignal.timeout(dry ? 87000 : 300000);
   // Reserve time to submit successfully parsed lists even if other hosts time out.
-  const reads = AbortSignal.timeout(150000);
+  const reads = AbortSignal.timeout(dry ? 84000 : 270000);
   if (!dry) await api('/scout', { prune: true }, signal);
   const info = await api<Info>('/scout', undefined, signal);
-  const inputs: Parameters<typeof selectLeads>[1] = [];
-  let failures = 0;
-  const claimed = new Map<string, string>();
-  for (const s of info.sources) {
-    if (reads.aborted) {
-      failures++;
-      continue;
-    }
-    try {
-      if (!dry) {
-        const claim = await api<{ claimed: boolean; day: string }>('/scout', { sourceId: s.id }, reads);
-        if (!claim.claimed) continue;
-        claimed.set(s.id, claim.day);
+  const promo = watch?.(api, info, dry, log, signal, reads).catch(() => log('promo_failed'));
+  try {
+    const inputs: Parameters<typeof selectLeads>[1] = [];
+    let failures = 0;
+    const claimed = new Map<string, string>();
+    for (const s of info.sources) {
+      if (reads.aborted) {
+        failures++;
+        continue;
       }
-      const config = peerConfig.parse(JSON.parse(s.config));
-      inputs.push({ kind: s.kind, id: s.id, config, text: await read(s.url, reads) });
-    } catch {
-      failures++;
+      try {
+        if (!dry) {
+          const claim = await api<{ claimed: boolean; day: string }>('/scout', { sourceId: s.id }, reads);
+          if (!claim.claimed) continue;
+          claimed.set(s.id, claim.day);
+        }
+        const config = peerConfig.parse(JSON.parse(s.config));
+        inputs.push({ kind: s.kind, id: s.id, config, text: await read(s.url, reads) });
+      } catch {
+        failures++;
+      }
     }
+    const success: { id: string; day: string }[] = [];
+    const { send, pending, rejected } = selectLeads(info, inputs, new Date(), (id) => {
+      if (claimed.has(id)) success.push({ id, day: claimed.get(id)! });
+    });
+    if (failures) rejected['清单失败'] = (rejected['清单失败'] ?? 0) + failures;
+    if (dry) for (const { vendor, title, url, end } of send) log(JSON.stringify({ vendor, title, url, end }));
+    let inserted = 0;
+    if (!dry) {
+      if (success.length) await api('/scout', { success }, signal);
+      for (let i = 0; i < pending.length; i += 100)
+        await api('/leads', { leads: pending.slice(i, i + 100), defer: true }, signal);
+      if (send.length) inserted = (await api<{ inserted: number }>('/leads', { leads: send }, signal)).inserted;
+    }
+    log(JSON.stringify({ scout: dry ? send.length : inserted, deferred: pending.length, rejected }));
+  } finally {
+    await promo;
   }
-  const success: { id: string; day: string }[] = [];
-  const { send, pending, rejected } = selectLeads(info, inputs, new Date(), (id) => {
-    if (claimed.has(id)) success.push({ id, day: claimed.get(id)! });
-  });
-  if (failures) rejected['清单失败'] = (rejected['清单失败'] ?? 0) + failures;
-  if (dry) for (const { vendor, title, url, end } of send) log(JSON.stringify({ vendor, title, url, end }));
-  let inserted = 0;
-  if (!dry) {
-    if (success.length) await api('/scout', { success }, signal);
-    for (let i = 0; i < pending.length; i += 100) await api('/leads', { leads: pending.slice(i, i + 100), defer: true }, signal);
-    if (send.length) inserted = (await api<{ inserted: number }>('/leads', { leads: send }, signal)).inserted;
-  }
-  log(JSON.stringify({ scout: dry ? send.length : inserted, deferred: pending.length, rejected }));
 }

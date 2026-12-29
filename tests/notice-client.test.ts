@@ -77,3 +77,8 @@ it('keeps 60 offers within the digest budget and suppresses Discord previews wit
  expect(formatNotice('urgent',data,true)).toContain('<'+offers[0].link+'>');
  expect(formatNotice('reset',{resetAlerts:[{line:'消息｜https://example.org/a｜已上架 '+offers[0].link}]},true)).toContain('｜<https://example.org/a>｜已上架 <'+offers[0].link+'>');
 });
+it('summarizes unreadable official directories on one line with up to five names',()=>{
+ const duty={unreadableDirectories:['a','b','c','d','e','f','g']};
+ const text=formatNotice('digest',{duty,items:{new:[],ending:[],changed:[],ended:[]}});
+ expect(text.split('\n').filter(line=>line.includes('官方目录'))).toEqual(['官方目录读不到 7 个：a、b、c、d、e…']);
+});

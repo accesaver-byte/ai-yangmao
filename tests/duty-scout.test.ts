@@ -157,7 +157,7 @@ it('previews without writes, tolerates failure, reads once a day, drains saved o
   expect(log.mock.calls.at(-1)![0]).toContain('清单失败');
   expect((await api('/work?kind=lead')).items).toHaveLength(40);
   await scout(api, false, log, read);
-  expect(read).toHaveBeenCalledTimes(4);
+  expect(read).toHaveBeenCalledTimes(5);
   expect((await api('/work?kind=lead')).items).toHaveLength(43);
   expect(f.sqlite.prepare('select count(*) n from duty_scout_queue').get()).toEqual({ n: 0 });
 });
