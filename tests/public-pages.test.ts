@@ -107,8 +107,15 @@ it.each(['off','on'])('builds static home and serves public routes with indexing
   expect(parseHTML(home).document.querySelector('link[rel=canonical]')?.getAttribute('href')).toBe(base+'/');
   expect(home.includes('name="robots" content="noindex"')).toBe(mode==='off');
   const headers=readFileSync(join(dir,'public/_headers'),'utf8');
-  expect(headers).toContain('/*\n  X-Robots-Tag: noindex');
-  expect(headers.includes('\n/\n  ! X-Robots-Tag')).toBe(mode==='on');
+  const rules=headers.trim().split(/\n\n+/);
+  expect(rules[0]).toMatch(/^\/\*\n/);
+  for(const header of ['Content-Security-Policy','X-Content-Type-Options','Referrer-Policy'])
+   expect(rules[0]).toContain(header+':');
+  const blocked=rules.filter(rule=>rule.includes('X-Robots-Tag: noindex')).map(rule=>rule.split('\n')[0]);
+  expect(blocked.sort()).toEqual(mode==='off'?['/*']:[
+   '/admin*','/subscribe*','/api','/api/*','/public-snapshot.json','/initial-data.js','/app.js','/theme.js',
+   '/membership-core.js','/model-names.js','/pages.css','/llms.txt','/lib/*','/ai-yangmao-public/*',
+  ].sort());
  }finally{rmSync(dir,{recursive:true,force:true});}
  for(const path of ['/offer/welcome','/vendor/vendor','/api/health']){
   const r=await get(path,{SEARCH_INDEXING:mode});
