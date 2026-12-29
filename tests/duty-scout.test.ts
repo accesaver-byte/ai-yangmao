@@ -264,7 +264,11 @@ it.each([true, false])('checks evidence, links, scores and undoes a new listing 
   expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 1 });
   if (!urgent) expect(Date.parse(String(row.due_at)) - Date.parse(String(row.created_at))).toBe(72000000);
   else {
-    await refreshOutcomes(f.db, new Date(+today + 8 * 86400000));
+    // SQLite writes the approval timestamp using its own clock, independent of vi.setSystemTime.
+    const approval = f.sqlite
+      .prepare('select r.created_at from review_tasks t join review_decisions r on r.id=t.decision_id where t.id=?')
+      .get(row.task_id)!;
+    await refreshOutcomes(f.db, new Date(Date.parse(String(approval.created_at)) + 8 * 86400000));
     expect(f.sqlite.prepare('select outcome from duty_decisions').get()).toEqual({ outcome: 'right' });
   }
   for (let i = 0; i < 4; i++) if (!(await undoDuty(f.db, String(row.id), 'admin')).more) break;

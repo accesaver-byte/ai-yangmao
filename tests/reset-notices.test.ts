@@ -215,3 +215,30 @@ it('skips the offer lookup for fully published batches',async()=>{
  await ingest({...march,lane:'published',offerId:'listed'});
  expect(queries.some(q=>/\boffers\b/i.test(q))).toBe(false);
 });
+
+it.each(['headers','body'])('keeps health and digest complete within four seconds when analytics stalls at %s',async phase=>{
+ const read=async(path:string,token?:string)=>{
+  const response=await worker.fetch(new Request('https://local.test/api/admin/'+path,{headers:{Authorization:'Bearer '+env().ADMIN_TOKEN}}),
+   {...env(),CF_ANALYTICS_TOKEN:token},{} as any);
+  expect(response.status).toBe(200);
+  return response.json() as Promise<Record<string,unknown>>;
+ };
+ const digest='notify?kind=digest&channel=telegram';
+ const health=await read('health'),notice=await read(digest);
+ const token='private-analytics-fixture';
+ const stalled=vi.fn((_url:string,_init:RequestInit)=>{
+  const pending=new Promise<Response>(()=>{});
+  return phase==='headers'?pending:{json:()=>pending};
+ });
+ vi.stubGlobal('fetch',stalled);
+ try{
+  const start=performance.now();
+  const [report,summary]=await Promise.all([read('health',token),read(digest,token)]);
+  expect(performance.now()-start).toBeLessThan(4000);
+  expect(stalled).toHaveBeenCalledTimes(2);
+  for(const [,init] of stalled.mock.calls) expect(init.signal?.aborted).toBe(true);
+  expect(report).toEqual({...health,d1Usage:{configured:true,limits:expect.any(Object),error:'D1 analytics timeout'}});
+  expect(summary).toEqual(notice);
+  expect(JSON.stringify([report,summary])).not.toContain(token);
+ }finally{vi.unstubAllGlobals();}
+},5000);

@@ -762,6 +762,7 @@ export function buildNotice(env:Env,kind:NoticeKind|'reset',channel:NoticeChanne
 }
 async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeChannel, now:Date) {
   const d = db(env);
+  const usage = channel === 'telegram' && kind === 'digest' ? d1Usage(env) : null;
   // Coarse indexed date range covers all source time zones. Exact checks follow below.
   const from=new Date(+now-86400000).toISOString().slice(0,10),to=new Date(+now+4*86400000).toISOString().slice(0,10);
   const window=kind==='urgent'?sql`claim_end BETWEEN ${from} AND ${to}`:undefined;
@@ -874,18 +875,6 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const [lastCollect] = kind === 'digest' && channel === 'telegram'
     ? await d.select({ stats: s.runs.stats }).from(s.runs).where(eq(s.runs.kind, 'collect')).orderBy(desc(s.runs.startedAt)).limit(1) : [];
   const coverageDegraded = !!lastCollect?.stats?.coverageDegraded || (Array.isArray(lastCollect?.stats?.errors) && lastCollect.stats.errors.length > 0);
-  // D1 读取超过免费额度 70%：推给 Telegram（日报检查，UTC 同一天只推一次）
-  let d1Alert: { rowsRead: number; limit: number;custom:boolean } | null = null;
-  if (channel === 'telegram' && kind==='digest') {
-    const u = await d1Usage(env);
-    if (u.rowsRead != null && u.rowsRead > u.limits.rowsRead * 0.7) {
-      const today = now.toISOString().slice(0, 10);
-      const sentToday = (await d.select({ payload: s.deliveries.payload, createdAt: s.deliveries.createdAt }).from(s.deliveries)
-        .where(and(eq(s.deliveries.channel, 'telegram'), inArray(s.deliveries.status, ['sent', 'pending', 'unknown']))).orderBy(desc(s.deliveries.createdAt)).limit(60))
-        .filter(x => x.createdAt.slice(0, 10) === today && (x.payload as { d1Alert?: unknown }).d1Alert);
-      if (!sentToday.length) d1Alert = { rowsRead: u.rowsRead, limit: u.limits.rowsRead, custom: !!env.D1_DAILY_READ_LIMIT };
-    }
-  }
   // 审核提醒按对象身份去重，不能用“待审总数没增加”吞掉替换进来的新条目。
   type ReviewAlert = { key: string; title: string; state: string; url: string; deadline?:string|null; priority?: number;eventId?:string;taskId?:string;materialRevision?:number };
   let reviewAlerts: ReviewAlert[] = [];
@@ -960,6 +949,18 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const healthSummary=channel==='telegram'&&kind==='digest'?(await healthReport(env,now,true)).healthSummary:'';
   marks=marks.map(mark=>{const e=identities.get(mark.offerId);return e?{...mark,...identityGuard(e),eventKey:mark.eventKey??`offer:${e.id}:${e.publication_revision}:${mark.stage}:${channel}`}:mark;});
   const itemIds=new Set(Object.values(out).flat().map(o=>o.id));const identityGuards=[...identities.values()].filter(e=>itemIds.has(e.canonical_offer_id)).map(identityGuard);
+  // D1 读取超过免费额度 70%：推给 Telegram（日报检查，UTC 同一天只推一次）
+  let d1Alert: { rowsRead: number; limit: number;custom:boolean } | null = null;
+  if (usage) {
+    const u = await usage;
+    if (u.rowsRead != null && u.rowsRead > u.limits.rowsRead * 0.7) {
+      const today = now.toISOString().slice(0, 10);
+      const sentToday = (await d.select({ payload: s.deliveries.payload, createdAt: s.deliveries.createdAt }).from(s.deliveries)
+        .where(and(eq(s.deliveries.channel, 'telegram'), inArray(s.deliveries.status, ['sent', 'pending', 'unknown']))).orderBy(desc(s.deliveries.createdAt)).limit(60))
+        .filter(x => x.createdAt.slice(0, 10) === today && (x.payload as { d1Alert?: unknown }).d1Alert);
+      if (!sentToday.length) d1Alert = { rowsRead: u.rowsRead, limit: u.limits.rowsRead, custom: !!env.D1_DAILY_READ_LIMIT };
+    }
+  }
   const noChanges = !alarmAlerts.length && !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
   const empty=noChanges&&!(kind==='digest'&&channel==='telegram');
   return { kind, channel, duty, voteChecks, unseenDuty, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
@@ -1122,18 +1123,25 @@ async function d1Usage(env: Env): Promise<{ configured: boolean; rowsRead?: numb
   const limits={...D1_LIMITS,rowsRead:Number.isSafeInteger(configuredLimit)&&configuredLimit>0?configuredLimit:D1_LIMITS.rowsRead};
   if (!env.CF_ANALYTICS_TOKEN) return { configured: false, limits };
   const day = new Date().toISOString().slice(0, 10);
+  const signal = AbortSignal.timeout(3000);
   try {
-    const r = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers: { Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'Content-Type': 'application/json' },
+    const request = fetch('https://api.cloudflare.com/client/v4/graphql', { signal, method: 'POST', headers: { Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){d1AnalyticsAdaptiveGroups(limit:10000,filter:{date_geq:$d,date_leq:$d}){sum{rowsRead rowsWritten}}}}}', variables: { a: env.CF_ACCOUNT_ID ?? '25c6294320af71adb8ec4b3a90427ce9', d: day } }) });
-    const j = await r.json() as { data?: { viewer: { accounts: { d1AnalyticsAdaptiveGroups: { sum: { rowsRead: number; rowsWritten: number } }[] }[] } }; errors?: { message: string }[] };
-    if (!j.data) return { configured: true, limits, error: j.errors?.[0]?.message ?? `HTTP ${r.status}` };
+    // 请求和正文共用同一截止时间，即使底层读取未响应取消也能返回。
+    const deadline = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    const r = await Promise.race([request, deadline]);
+    const j = await Promise.race([r.json(), deadline]) as { data?: { viewer: { accounts: { d1AnalyticsAdaptiveGroups: { sum: { rowsRead: number; rowsWritten: number } }[] }[] } } };
+    if (!j.data) return { configured: true, limits, error: r.ok ? 'GraphQL error' : `HTTP ${r.status}` };
     const groups = j.data.viewer.accounts[0]?.d1AnalyticsAdaptiveGroups ?? [];
     return { configured: true, limits, rowsRead: groups.reduce((a, g) => a + g.sum.rowsRead, 0), rowsWritten: groups.reduce((a, g) => a + g.sum.rowsWritten, 0) };
-  } catch (e) { return { configured: true, limits, error: String(e) }; }
+  } catch { return { configured: true, limits, error: signal.aborted ? 'D1 analytics timeout' : 'D1 analytics unavailable' }; }
 }
 
 async function healthReport(env:Env,now:Date,brief=false) {
   const d = db(env);
+  const usage = brief ? undefined : d1Usage(env);
   const [lastOk] = await d.select().from(s.runs).where(and(eq(s.runs.kind, 'collect'), eq(s.runs.ok, true))).orderBy(desc(s.runs.finishedAt)).limit(1);
   const [lastAttempt] = await d.select().from(s.runs).where(eq(s.runs.kind, 'collect')).orderBy(desc(s.runs.startedAt)).limit(1);
   const staleBefore=new Date(+now-12*3600_000).toISOString();
@@ -1188,7 +1196,7 @@ async function healthReport(env:Env,now:Date,brief=false) {
   };
   const healthSummary=Object.values(legacy).filter(Boolean).join('；');
   return { healthSummary, officialReviewCounts, leadWorkflow, tokensToday: b?.t ?? 0, tokenCap: Number(env.DAILY_TOKEN_CAP ?? 0), costMonthCny: b?.c ?? 0, costMonthCapCny: caps.extraction + caps.screening, coverageDegraded: !!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length > 0), lastCollectAttempt: lastAttempt ? {startedAt:lastAttempt.startedAt,ok:lastAttempt.ok,stats:lastAttempt.stats}:null, sources: allSources, lastSuccessfulCollect: lastOk?.finishedAt ?? null,
-    hoursSince: hours, collectStale: hours === null || hours > 8, failingSources: failing, uncertainDeliveries, needsVerification, dispatchFailures, d1Usage: brief?undefined:await d1Usage(env) };
+    hoursSince: hours, collectStale: hours === null || hours > 8, failingSources: failing, uncertainDeliveries, needsVerification, dispatchFailures, d1Usage: await usage };
 }
 admin.get('/health', async c => {
  if(c.req.query('ping')==='1'){
