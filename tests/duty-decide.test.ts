@@ -992,3 +992,115 @@ it.each([
   expect(result).toEqual({state:'asked',problems:[]});
   expect(JSON.parse(String(row('select detail_json from duty_decisions')?.detail_json)).answer.fields.claimEnd).toBe(expected);
 });
+
+it('keeps a WorkBuddy alias with its issuer even when the submitted evidence is a news article', async () => {
+  f.sqlite.exec(`update platforms set aliases='["WorkBuddy"]' where id='vendor';
+    update leads set title='WorkBuddy overseas free credits',resolution='{"status":"manual"}' where id=1`);
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: 'WorkBuddy 赠送积分', type: 'new', valueText: '注册赠额' } },
+    'https://news.qq.com/rain/a/sample',
+  );
+  expect((await submit(f, r)).problems).toContain('official_page_missing:news.qq.com');
+  expect(row("select count(*) n from duty_decisions where detail_json like '%new_vendor%'")).toEqual({ n: 0 });
+});
+
+it('allows a device-holder gift extension to reopen the ended offer through normal update review', async () => {
+  const old = await f.seed('phone', 'live', {
+    title: '一加手机赠 Google AI Pro',
+    type: 'gift',
+    valueText: '赠送三个月会员',
+    requirements: ['pay:购买一加手机'],
+    claimStart: '2026-01-01',
+    claimEnd: '2026-08-01',
+    endKind: 'date',
+  });
+  f.sqlite.exec(`update leads set title='Vendor OnePlus Google AI Pro',resolution='{"status":"manual"}' where id=1`);
+  const text = 'Buy a OnePlus phone and get three months of Google AI Pro. Offer extended until November 1, 2027.';
+  const r = await request(f, 'lead', { verdict: 'update', entryId: old.canonicalOfferId, snippets: [text] });
+  r.pages[0].sourceText = text;
+  r.pages[0].sourceFetch.contentHash = await (await import('../src/shared/identity/normalize')).sha256(text);
+  r.answer.aspects.deadline = { state: 'changed', now: '2027-11-01', quote: text };
+  r.answer.fields = Object.fromEntries(
+    Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [
+      k,
+      k === 'claimEnd' ? '2027-11-01' : null,
+    ]),
+  );
+  expect((await submit(f, r)).state).toBe('asked');
+  expect(JSON.parse(String(row('select candidate from offer_proposals')?.candidate))).toMatchObject({
+    type: 'gift',
+    claimEnd: '2027-11-01',
+    requirements: ['pay:购买一加手机'],
+  });
+});
+
+const issuerCatalog = [
+  ['standard-compute', 'Standard Compute', 'standardcompute.example'],
+  ['google', 'Google', 'google.example'],
+  ['deepseek', 'DeepSeek', 'deepseek.example'],
+  ['qwen', '千问（Qwen）/通义千问·阿里千问', 'qwen.example'],
+  ['gemini', 'Gemini', 'gemini.example'],
+  ['claude', 'Claude', 'claude.example'],
+  ['luma', 'Luma AI（Luma）', 'lumalabs.ai'],
+  ['workbuddy', '腾讯办公助手', 'workbuddy.example'],
+] as const;
+async function issuerFixture(title: string, raw: string) {
+  for (const [id, name, host] of issuerCatalog)
+    f.sqlite
+      .prepare("insert into platforms(id,name,site,type,status,aliases) values(?,?,?,'tool','approved',?)")
+      .run(id, name, 'https://www.' + host, JSON.stringify(id === 'workbuddy' ? ['WorkBuddy'] : []));
+  f.sqlite.prepare('update leads set title=?,raw=?,resolution=? where id=1').run(title, raw, '{"status":"manual"}');
+  return (await f.call('vendors')).body.platforms;
+}
+
+it.each([
+  ['Antinuous：Try Antinuous Pro Free for 1 Week with All Models and Sandbox Compute', '', 'antinuous.example'],
+  ['可免费使用 7 天所有高级 AI 模型（官网 getmaia.ai）', 'Available models include Google', 'getmaia.ai'],
+  ['Perch AI 每个月20刀免费额度。', '支持 DeepSeek、Qwen', 'perchai.app'],
+  ['freecode：freecode Free AI Coding Agent With DeepSeek 4.1 Flash and Gemini Helium', '', 'freecode.example'],
+  ['luma.com：听课免费领 1 个月 Claude Max', '', 'luma.com'],
+])('does not assign an unregistered issuer based on models, prizes or a single word: %s', async (title, text, host) => {
+  const { leadVendor, mentionedVendors } = await import('../src/shared/duty');
+  const catalog = await issuerFixture(title, text);
+  const item = (await f.call('work?kind=lead')).body.items[0];
+  const address = 'https://' + host + '/free';
+  expect(mentionedVendors(item, catalog, true)).toEqual([]);
+  if (title.includes('：')) expect(mentionedVendors(item, catalog)).toEqual([]);
+  expect(leadVendor(item, address, 'google', catalog)).toBeNull();
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: '新厂商免费体验', valueText: '免费试用', type: 'trial' } },
+    address,
+  );
+  expect(await submit(f, { ...r, vendorId: 'google' })).toEqual({ state: 'parked', problems: ['new_vendor'] });
+});
+
+it('matches only complete leading names, aliases and exact registered domain prefixes', async () => {
+  const { leadVendor } = await import('../src/shared/duty');
+  const title = 'WorkBuddy：WorkBuddy Offers Free Daily Quota for Hunyuan Hy4.1 Flash';
+  const catalog = await issuerFixture(title, '可调用 Google 和 Qwen');
+  const item = (await f.call('work?kind=lead')).body.items[0];
+  const address = 'https://news.qq.com/rain/a/sample';
+  const resolve = (title: string) => leadVendor({ ...item, title }, address, null, catalog);
+  expect(resolve(title)).toBe('workbuddy');
+  expect(resolve('【通义千问】新用户免费领积分')).toBe('qwen');
+  expect(resolve(' [阿里千问] 本周试用')).toBe('qwen');
+  expect(resolve('Qwen 免费额度')).toBe('qwen');
+  expect(resolve('Standard Compute 试用')).toBe('standard-compute');
+  expect(resolve('Compute 免费试用')).toBeNull();
+  expect(resolve('WorkBuddyExtra 免费试用')).toBeNull();
+  expect(resolve('lumalabs.ai: Claude Max')).toBe('luma');
+  expect(resolve('luma.com: WorkBuddy 免费试用')).toBeNull();
+  expect(resolve('未登记厂商: WorkBuddy 免费试用')).toBeNull();
+  const r = await request(
+    f,
+    'lead',
+    { verdict: 'new', fields: { title: 'WorkBuddy 赠额', valueText: '免费试用', type: 'trial' } },
+    address,
+  );
+  expect((await submit(f, r)).problems).toContain('official_page_missing:news.qq.com');
+  expect(row("select count(*) n from duty_decisions where detail_json like '%new_vendor%'")).toEqual({ n: 0 });
+});

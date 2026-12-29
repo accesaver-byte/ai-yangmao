@@ -233,9 +233,10 @@ it('finishes only after acquiring the run lock', async () => {
   expect(f.api).toHaveBeenCalledTimes(1);
 });
 it('resolves a single vendor, sends ambiguous candidates, and searches for unknown vendors', async () => {
-  const rows = ['Vendor', 'Vendor and Other', 'Nothing'].map((title, i) => ({
+  const rows = ['Vendor', 'Compare Vendor and Other', 'Nothing', 'Another tool'].map((title, i) => ({
     ...item('lead', String(i)),
     title,
+    text: i === 3 ? 'powered by Vendor' : 'secret post',
     platformId: null,
   }));
   const f = fixture(rows);
@@ -255,6 +256,9 @@ it('resolves a single vendor, sends ambiguous candidates, and searches for unkno
   expect(calls.find((b) => b.items[0].item.ref === 'lead:0')?.vendor?.platform.id).toBe('vendor');
   expect(calls.find((b) => b.items[0].item.ref === 'lead:1')?.items[0].candidates).toHaveLength(2);
   expect(calls.find((b) => b.items[0].item.ref === 'lead:2')).toMatchObject({ vendor: null, search: true });
+  const hinted = calls.find((b) => b.items[0].item.ref === 'lead:3');
+  expect(hinted?.vendor).toBeNull();
+  expect(hinted?.items[0].candidates).toMatchObject([{ id: 'vendor' }]);
 });
 it('submits a community rejection to the Worker without official evidence', async () => {
   const f = fixture([{ ...item('card', 'one'), sourceUrl: 'https://media.example/article' }]);
@@ -858,4 +862,60 @@ it('bounds type error text and withholds secrets and page text',async()=>{
  expect(localDiagnostic(new TypeError('缺少字段'.repeat(50))).message).toHaveLength(120);
  for(const message of ['Authorization: Bearer fake','<html>private</html>','broken: page contents','api_key=abc'])
    expect(localDiagnostic(new TypeError(message),['page contents'])).toEqual({});
+});
+
+it('asks again with full terms before accepting an entry chosen from the vendor directory', async () => {
+  const lead = { ...item('lead', 'english'), title: 'Free trial offer', platformId: 'vendor' };
+  const f = fixture([lead]);
+  const api = f.api.getMockImplementation()!;
+  f.api.mockImplementation(async (path, body) => {
+    const result: any = await api(path, body);
+    if (path === '/vendors/vendor')
+      result.entries = Array.from({ length: 150 }, (_, i) => ({
+        id: 'old-' + i,
+        status: 'live',
+        url: 'https://example.org/old-' + i,
+        terms: {
+          title: i === 149 ? '应用首次激活赠送会员' : 'Free trial offer ' + i,
+          valueText: '独立活动',
+          models: [],
+          steps: [],
+          requirements: [],
+        },
+        quotes: ['complete conditions ' + i],
+      }));
+    return result;
+  });
+  f.judge.mockImplementation(async () => [{ ...parked(lead.ref), verdict: 'same', entryId: 'old-149' }]);
+  await f.run();
+  const calls = f.judge.mock.calls.map(([b]) => b);
+  expect(calls).toHaveLength(2);
+  expect(calls[0].items[0].entries).toHaveLength(5);
+  expect(calls[1].items[0].entries.find((e) => e.id === 'old-149')?.quotes).toEqual(['complete conditions 149']);
+  expect(calls[1].problems?.[lead.ref]).toEqual(['entry_details:old-149']);
+  expect(f.decisions.map((d) => d.answer.verdict)).toEqual(['same']);
+});
+
+it('shows a server-named external issuer on retry and accepts its specific explanation', async () => {
+  const f = fixture([item('card', 'one')]);
+  const match = { id: 'cursor-grok', title: 'Grok Bot 首次免费试用', vendor: 'Cursor' };
+  f.decide.mockReturnValueOnce({
+    state: 'refused',
+    problems: ['similar_unexplained:cursor-grok'],
+    otherVendors: [match],
+  } as any);
+  f.judge.mockImplementation(async () => [
+    {
+      ...parked('card:one'),
+      verdict: 'new',
+      officialUrl: 'https://example.org/one',
+      snippets: ['new passage'],
+      fields: { title: '机器人试用', valueText: '可免费试用', type: 'trial' } as any,
+      differs: [{ entryId: match.id, aspect: 'claim', why: '本项通过独立机器人领取，旧条目限编辑器内调用' }],
+    },
+  ]);
+  await f.run();
+  expect(f.decisions[0].answer.differs).toEqual([]);
+  expect(f.judge.mock.calls[1][0].items[0].otherVendors).toEqual([match]);
+  expect(f.decisions[1].answer.differs[0].entryId).toBe(match.id);
 });

@@ -7,6 +7,8 @@ import {
   answerJsonSchema,
   ASPECTS,
   dutyAnswer,
+  dutyDirectory,
+  type OtherVendorMatch,
   type DutyAnswer,
   type DutyEntry,
   type DutyItem,
@@ -48,7 +50,7 @@ export type VendorView = {
 };
 export type Batch = {
   vendor: VendorView | null;
-  items: { item: DutyItem; pages: DutyPage[]; entries: DutyEntry[]; candidates?: Candidate[] }[];
+  items: { item: DutyItem; pages: DutyPage[]; entries: DutyEntry[]; otherVendors?: OtherVendorMatch[]; candidates?: Candidate[] }[];
   search: boolean;
   problems?: Record<string, string[]>;
   previousAnswer?: DutyAnswer;
@@ -224,15 +226,18 @@ export function codexJudge(opts: Options = {}): Judge {
     const entries = [...new Map(batch.items.flatMap((i) => i.entries).map((e) => [e.id, e])).values()].filter(
       (e) => !drafts.has(e.id),
     );
+    const today = batch.today ?? new Date().toLocaleDateString('sv-SE', { timeZone: 'America/New_York' });
     const input = {
       now: batch.now ?? new Date().toISOString().slice(0, 16) + 'Z',
-      today: batch.today ?? new Date().toLocaleDateString('sv-SE', { timeZone: 'America/New_York' }),
+      today,
+      directory: dutyDirectory((batch.vendor?.entries ?? []).filter(e=>!drafts.has(e.id)),today),
       vendor: batch.vendor ? { ...batch.vendor, entries: undefined } : null,
       entries,
-      items: batch.items.map(({ item: { ownDraftId, previouslyUnreadable, ...item }, pages, candidates }) => ({
+      items: batch.items.map(({ item: { ownDraftId, previouslyUnreadable, ...item }, pages, candidates, otherVendors }) => ({
         ...item,
         pages,
         candidates,
+        otherVendors,
       })),
       problems: batch.problems,
       previousAnswer: batch.previousAnswer,

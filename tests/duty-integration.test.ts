@@ -144,7 +144,7 @@ it.each(['terms-v1', 'terms-v2'] as const)(
               steps: ['注册领取'],
               valueText: '注册赠送 30 美元额度',
             };
-            a.differs = vendor!.entries.map((e) => ({ entryId: e.id, aspect: 'claim', why: '应用与 API 的额度独立' }));
+            a.differs = vendor!.entries.map((e) => ({ entryId: e.id, aspect: 'claim', why: '本项仅限应用领取，与旧条目的 API 额度独立' }));
           } else {
             const card = item.ref === 'card:' + update.taskId;
             const key = card ? 'models' : 'amount';
@@ -542,7 +542,7 @@ function leadRehearsal(f: ReturnType<typeof fixture>, title: string, judge: Judg
   }));
   return runDuty({ api, read, judge, now: Date.now, log: () => {} }, { minutes: 75, maxCalls: 4, backfill: 0 });
 }
-it('rescues Nimbora from a guessed DeepSeek rejection and keeps a complete new-vendor proposal', async () => {
+it('keeps a comparison to DeepSeek as a hint and preserves the Nimbora new-vendor proposal', async () => {
   const f = fixture();
   try {
     const asked: unknown[] = [];
@@ -570,7 +570,7 @@ it('rescues Nimbora from a guessed DeepSeek rejection and keeps a complete new-v
         }),
       ];
     });
-    expect(asked).toEqual(['deepseek', null]);
+    expect(asked).toEqual([null, null]);
     expect(result.stats).toMatchObject({ parked: 1, done: 0 });
     const detail = JSON.parse(
       String(f.sqlite.prepare("select detail_json from duty_decisions where ref='lead:1'").get()?.detail_json),
@@ -591,7 +591,7 @@ it('switches an ambiguous OpenCode/DeepSeek lead to its official vendor and shor
     const old = await f.seed('live', 'live');
     f.sqlite.exec("update platforms set name='OpenCode',site='https://opencode.ai' where id='vendor'");
     const asked: unknown[] = [];
-    await leadRehearsal(f, 'Opencode 的 DeepSeek 限免了', async (b) => {
+    await leadRehearsal(f, '最新消息，Opencode 的 DeepSeek 限免了', async (b) => {
       const { item, entries } = b.items[0];
       const a = parked(item.ref);
       asked.push(b.vendor?.platform.id ?? null);
@@ -855,6 +855,35 @@ it.each([2, 3, 4])('keeps one pending listing for %i cards sharing an official p
     expect(f.sqlite.prepare("select ref from duty_decisions where verdict='same' and state='done'").all()).toHaveLength(
       count - 1,
     );
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
+});
+
+it('compares a WorkBuddy lead under its registered alias and parks unsupported news instead of proposing a vendor', async () => {
+  const f = fixture();
+  try {
+    f.sqlite.exec(`update platforms set aliases='["WorkBuddy"]' where id='vendor'`);
+    const seen: string[] = [];
+    const result = await leadRehearsal(f, 'WorkBuddy：WorkBuddy Offers Free Daily Quota for Hunyuan Hy4.1 Flash', async (batch) => {
+      seen.push(batch.vendor?.platform.id ?? 'none');
+      const { item } = batch.items[0];
+      return [
+        dutyAnswer.parse({
+          ...parked(item.ref),
+          verdict: 'new',
+          officialUrl: 'https://news.qq.com/rain/a/example',
+          fields: { title: 'WorkBuddy 新用户赠额', type: 'new', valueText: '注册即送积分' },
+          snippets: ['OpenCode free access.'],
+        }),
+      ];
+    });
+    expect(new Set(seen)).toEqual(new Set(['vendor']));
+    expect(result.stats.parked).toBe(1);
+    const row = f.sqlite.prepare("select state,detail_json from duty_decisions where ref='lead:1'").get()!;
+    expect(row.state).toBe('parked');
+    expect(row.detail_json).not.toContain('new_vendor');
   } finally {
     vi.unstubAllGlobals();
     f.sqlite.close();

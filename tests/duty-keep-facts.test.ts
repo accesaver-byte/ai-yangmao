@@ -111,7 +111,7 @@ async function simulate(s: Scenario) {
           ) as DutyAnswer['fields'];
         } else if (a.verdict === 'new') {
           a.fields = { ...terms, valueText: s.next, creditValidity: null };
-          a.differs = [{ entryId: entry.id, aspect: 'claim', why: '另一个产品入口' }];
+          a.differs = [{ entryId: entry.id, aspect: 'claim', why: '旧条目是控制台额度，新条目在移动应用独立领取' }];
         } else if (a.verdict === 'ended') a.aspects.available = { state: 'changed', now: '已结束', quote };
         return [a];
       },

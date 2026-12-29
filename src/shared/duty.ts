@@ -53,6 +53,8 @@ export type DutyItem = {
   snippets: string[] | null;
 };
 export type DutyEntry = {
+  withdrawnAt?: string | null;
+  upcoming?: boolean;
   cloudReset?: boolean;
   evidenceTier?: string | null;
   id: string;
@@ -238,6 +240,7 @@ function communityPage(url: URL) {
     return true;
   }
   return (
+    host === 'news.qq.com' ||
     /^(bbs|forums?|community|discuss)\./.test(host) ||
     (host === 'cloud.tencent.com' && /^\/developer\/(article|column|ask)(\/|$)/.test(path)) ||
     (host === 'developer.aliyun.com' && /^\/(article|ask)(\/|$)/.test(path)) ||
@@ -245,7 +248,39 @@ function communityPage(url: URL) {
   );
 }
 export type DutyPlatform = OfficialPlatform & { sources: OfficialSource[] };
-/** A model-supplied URL can select only a vendor whose registered evidence covers that address. */
+// Body mentions may suggest search candidates, never the issuer of an unregistered URL.
+export function mentionedVendors(item: DutyItem, platforms: DutyPlatform[], issuerOnly = false) {
+  const normalize = (s: string) => s.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, ' ');
+  const title = normalize(item.title);
+  const prefix = /^([^:]{1,29}):(?!\/\/)/u.exec(title)?.[1]?.trim();
+  if (!issuerOnly && !prefix) {
+    const hints = platforms.filter((p) => platformMentioned(title, p));
+    return hints.length ? hints : platforms.filter((p) => platformMentioned(item.text, p));
+  }
+
+  const subject = normalize((prefix ?? title).replace(/[【】\[\]]/gu, ' '));
+  if (prefix && /^(?:[a-z0-9-]+\.)+[a-z]{2,}\.?$/i.test(subject)) {
+    const host = (value: string) => value.replace(/^www\./, '').replace(/\.$/, '');
+    return platforms.filter((p) => p.site && URL.canParse(p.site) && host(new URL(p.site).hostname) === host(subject));
+  }
+  // Preserve spaces in full names (Standard Compute), and prefer a longer matching product name.
+  let longest = 0;
+  const matches: DutyPlatform[] = [];
+  for (const p of platforms) {
+    const names = [p.name, ...normalize(p.name).split(/[()\/·]/u), ...(p.aliases ?? [])];
+    for (const name of new Set(names.map(normalize))) {
+      if (!name || name.length < longest || !subject.startsWith(name)) continue;
+      if (prefix && name !== subject) continue;
+      if (/[a-z0-9]$/i.test(name) && /^[a-z0-9]/i.test(subject.slice(name.length))) continue;
+      if (name.length > longest) matches.length = 0;
+      longest = name.length;
+      if (!matches.includes(p)) matches.push(p);
+    }
+  }
+  return matches;
+}
+
+/** Registered evidence takes priority. A named issuer still needs independent page verification. */
 export function leadVendor(item: DutyItem, address: string, current: string | null, platforms: DutyPlatform[]): string | null {
   if (!URL.canParse(address)) return null;
   const url = new URL(address),
@@ -255,6 +290,10 @@ export function leadVendor(item: DutyItem, address: string, current: string | nu
   const matches = platforms.filter(
     (p) => dutyOfficialTier(address, { platform: p, sources: p.sources ?? [] }) || exactDutyTier(address, p.sources ?? []),
   );
+  if (item.kind === 'lead' && !matches.length) {
+    const known = mentionedVendors(item, platforms, true);
+    return known.length === 1 ? known[0].id : null;
+  }
   if (matches.some((p) => p.id === current)) return current;
   const named = matches.filter((p) => platformMentioned(text, p));
   const choices = named.length ? named : matches;
@@ -306,6 +345,84 @@ export function shortlist(item: DutyItem, entries: DutyEntry[], n = 5): DutyEntr
     .slice(0, n)
     .map((x) => x.e);
 }
+/** Keep the full IDs used by entryId. Share one compact directory across a vendor batch. */
+export function dutyDirectory(entries: DutyEntry[], today: string) {
+  const since = new Date(Date.parse(today) - 60 * 86400000).toISOString().slice(0, 10);
+  const rows = entries.flatMap((e) => {
+    if (e.status !== 'live' && e.status !== 'ended') return [];
+    const end = e.withdrawnAt?.slice(0, 10) ?? e.terms.claimEnd;
+    if (e.status === 'ended' && (!end || end < since || end > today)) return [];
+    const order = e.status === 'ended' ? 2 : e.upcoming || (e.terms.claimStart && e.terms.claimStart > today) ? 1 : 0;
+    const line = [
+      e.id,
+      e.terms.title.replace(/[\r\n｜|]+/g, ' '),
+      end || (e.terms.endKind === 'standing' ? '常驻' : '未知'),
+      ['在领', '即将开始', '已结束'][order],
+    ].join('｜');
+    return [{ order, end: end ?? '', line }];
+  });
+  return rows
+    .sort((a, b) => a.order - b.order || (a.order === 2 ? b.end.localeCompare(a.end) : 0))
+    .slice(0, 150)
+    .map((r) => r.line);
+}
+
+export type OtherVendorMatch = { id: string; title: string; vendor: string };
+const freeTypes = new Set(['free', 'standing', 'trial', 'new']);
+function explainedDifference(a: DutyAnswer, id: string, title: string) {
+  const titles = [title, a.fields?.title ?? ''].map(foldText).filter(Boolean);
+  return a.differs.some((d) => {
+    if (d.entryId !== id) return false;
+    const why = foldText(d.why);
+    if (Array.from(why).length < 12) return false;
+    // Quoting either title (even repeatedly or with punctuation) is not a distinction.
+    const distinction = titles.reduce((rest, t) => rest.replaceAll(t, ''), why);
+    return (
+      !titles.some((t) => t.includes(why)) &&
+      !/^(?:与|和|或|而|不同|区别|新条目|老条目|旧条目|标题|是|为|vs)*$/u.test(distinction)
+    );
+  });
+}
+
+function unexplained(item: DutyItem, a: DutyAnswer, entries: DutyEntry[], other: OtherVendorMatch[]) {
+  const f = a.fields;
+  const proposed = f?.title
+    ? { platformId: item.platformId ?? '', title: f.title, valueText: f.valueText ?? item.text, models: f.models ?? [] }
+    : null;
+  const numbers = benefitFacts([f?.title, f?.valueText].join(' '), f?.models ?? []).numbers;
+  const models = modelSet(f?.models ?? []);
+  const official = page(a.officialUrl);
+  const suspects = entries.flatMap((e) => {
+    const old = e.terms;
+    const title = textSimilarity(f?.title || item.title, old.title);
+    const previous = modelSet(old.models);
+    const subset =
+      models.size > 0 &&
+      freeTypes.has(f?.type ?? '') &&
+      freeTypes.has(old.type) &&
+      [...models].every((m) => previous.has(m));
+    const shared =
+      f?.type === old.type &&
+      numbers.size > 0 &&
+      [...benefitFacts(old.title + ' ' + old.valueText, old.models ?? []).numbers].some(
+        (n) => Number(n) >= 20 && numbers.has(n),
+      );
+    const samePage = !!official && page(e.url) === official;
+    const same = !!proposed && samePerk(proposed, { platformId: proposed.platformId, ...old });
+    // An English lead title can rank unrelated entries first. Prefer the proposed Chinese terms.
+    if (!(samePage || same || title >= 0.4 || shared || subset || rank(item, e) >= 2)) return [];
+    return [
+      { id: e.id, title: old.title, score: title + Number(samePage) + Number(same) + Number(shared) + Number(subset) },
+    ];
+  });
+  // Bound the shortlist before filtering explanations: a correct reply must not unlock another five.
+  return [...suspects, ...other.map((e) => ({ ...e, score: 10 }))]
+    .sort((x, y) => y.score - x.score || x.id.localeCompare(y.id))
+    .slice(0, 5)
+    .filter((e) => !explainedDifference(a, e.id, e.title))
+    .map((e) => 'similar_unexplained:' + e.id);
+}
+
 const coverage: Record<Aspect, string[]> = {
   amount: ['title', 'valueText', 'creditValidity', 'tags'],
   models: ['models', 'title', 'valueText'],
@@ -742,6 +859,7 @@ export function appendedRestriction(before: string[], after: string[] | null, de
 
 /** Sanitize answer in place so the program and Worker persist only the evidence and edits that survived. */
 export function checkAnswer({
+  otherVendors = [],
   item,
   answer: a,
   entries,
@@ -752,6 +870,7 @@ export function checkAnswer({
 }: {
   item: DutyItem;
   answer: DutyAnswer;
+  otherVendors?: OtherVendorMatch[];
   entries: DutyEntry[];
   pages: DutyPage[];
   today: string;
@@ -884,14 +1003,7 @@ export function checkAnswer({
   if (fresh) {
     for (const k of ['title', 'valueText', 'type'] as const)
       if (!f?.[k]?.trim() || (k === 'type' && !OFFER_TYPES.some((t) => t === f.type))) errors.push('incomplete:' + k);
-    for (const e of entries)
-      if (
-        (rank(item, e) >= 2 ||
-          (page(e.url) && page(e.url) === page(a.officialUrl)) ||
-          (f?.title && rank({ ...item, title: f.title, terms: f as DutyTerms }, e) >= 2)) &&
-        !a.differs.some((d) => d.entryId === e.id && d.why.trim())
-      )
-        errors.push('similar_unexplained:' + e.id);
+    errors.push(...unexplained(item,a,entries,otherVendors));
   }
   if (f && (edit || fresh)) {
     const old = edit ? entry?.terms : null;

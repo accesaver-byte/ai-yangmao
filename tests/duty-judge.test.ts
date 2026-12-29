@@ -228,8 +228,63 @@ it.each(['pipeline/learned-rules.md','scripts/duty/prompt.md'])('keeps the four 
  const rules=readFileSync(path,'utf8');
  expect(rules).toMatch(/看广告.*数额官方未写明/);
  expect(rules).toMatch(/国家.*城市.*年龄/);
- expect(rules).toContain('旅行者本来就要付的住宿，入住后不用另外付费就能领 AI 会员或额度的可收，写清条件。为领赠额而购物、充值、升级或额外消费的仍不收。');
- if(path.endsWith('prompt.md')) expect(rules).toContain('| ordinary_discount | 首购、首充、升级、消费后才送的；首月几折；八折这类小折扣 |');
+ expect(rules).toContain('旅行者本来就要付的住宿，入住后不用另外付费就能领 AI 会员或额度的可收，写清条件。');
+ if(path.endsWith('prompt.md')) {
+   expect(rules).toMatch(/ordinary_discount.*买 AI 会员或礼品卡.*充值后送.*硬件附送.*不属于消费促销/);
+   expect(rules).toMatch(/设备持有人专享.*gift.*pay:购买一加手机/);
+   expect(rules).toMatch(/已结束.*更晚.*update.*2027-11-01/);
+ }
  else expect(rules).toContain('除上面的旅行住宿外，消费返利');
  expect(rules).toMatch(/积分.*AI 调用.*AI 会员/);
+});
+
+it('bounds the actual serialized input for an English lead and 150 catalog rows', async () => {
+  const { judge, inputs } = fake();
+  const entries = Array.from({ length: 150 }, (_, i) => ({
+    id: 'identity-11111111-1111-1111-1111-' + String(i).padStart(12, '0'),
+    code: 'code',
+    status: 'live',
+    terms: {
+      title: '示例办公应用首次激活桌面端送个人基础版会员或 500 积分 ' + i,
+      type: 'trial',
+      valueText: '新用户激活后可免费使用 30 天',
+      claimStart: '2026-01-01',
+      claimEnd: '2027-11-01',
+      models: ['Example Pro'],
+      steps: ['下载安装桌面应用', '登录并激活'],
+      requirements: ['net'],
+    },
+    quotes: ['Annual membership promotion. '.repeat(4)],
+    url: 'https://vendor.example/' + i,
+  }));
+  const vendor = { platform: { id: 'vendor', name: 'Vendor' }, entries, products: [], profile: '', sources: [] };
+  const item = { ...batch.items[0].item, title: 'Free membership for first-time desktop activation' };
+  await judge({
+    ...batch,
+    now: '2026-12-28T12:00Z',
+    today: '2026-12-28',
+    vendor: vendor as any,
+    items: [
+      {
+        item,
+        entries: entries.slice(0, 5) as any,
+        pages: [
+          { url: 'https://vendor.example/terms', official: true, text: 'Free access for desktop users. '.repeat(50) },
+        ],
+      },
+    ],
+  });
+  const wire = JSON.parse(inputs[0]);
+  expect(wire.vendor.entries).toBeUndefined();
+  expect(wire.directory).toHaveLength(150);
+  expect(wire.entries).toHaveLength(5);
+  expect(wire.directory[149]).toContain(entries[149].id + '｜' + entries[149].terms.title + '｜2027-11-01｜在领');
+  const instructions = readFileSync('scripts/duty/prompt.md', 'utf8');
+  console.log(
+    '150 entries: directory, serialized input, instructions + input',
+    JSON.stringify(wire.directory).length,
+    inputs[0].length,
+    instructions.length + inputs[0].length,
+  );
+  expect(inputs[0].length).toBeLessThan(22000);
 });

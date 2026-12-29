@@ -63,7 +63,7 @@ export async function vendors(db: D1Database) {
     }
   return directory.map((p) => ({ ...p, sources: byVendor.get(p.id) ?? [] }));
 }
-export async function vendor(db: D1Database, id: string) {
+export async function vendor(db: D1Database, id: string, history = false) {
   const d = drizzle(db);
   const platform = await d
     .select({
@@ -81,9 +81,10 @@ export async function vendor(db: D1Database, id: string) {
   if (!platform) return null;
   const rows = await d.select().from(offers).where(eq(offers.platformId, id));
   const now = new Date();
+  // Include the full history for duplicate checks. Only the compact model directory is time limited.
   const entries: DutyEntry[] = rows
     .filter((o) => {
-      if (!isCloudReset(o.platformId, o.tags, o.sourceId)) return true;
+      if (history || !isCloudReset(o.platformId, o.tags, o.sourceId)) return true;
       if (o.reviewState === 'approved' && isClaimable(liveStatus(o, now))) return true;
       if (!o.claimStart) return false;
       const localDay = new Intl.DateTimeFormat('sv-SE', { timeZone: o.sourceTz });
@@ -93,6 +94,8 @@ export async function vendor(db: D1Database, id: string) {
       ...(isCloudReset(o.platformId, o.tags, o.sourceId) ? { cloudReset: true } : {}),
       id: o.id,
       code: shortCode(o.id),
+      ...(o.withdrawnAt ? {withdrawnAt:o.withdrawnAt} : {}),
+      ...(liveStatus(o,now)==='upcoming' ? {upcoming:true} : {}),
       status: o.reviewState !== 'approved' ? o.reviewState : o.withdrawnAt || liveStatus(o) === 'ended' ? 'ended' : 'live',
       url: o.evidence.url,
       evidenceTier: o.reviewState === 'approved' ? o.evidence.tier : null,
