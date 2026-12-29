@@ -47,21 +47,25 @@ export function errorPage(code:404|503){
  const message=code===404?'没有找到这个页面':'页面暂时不可用，请稍后重试';
  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${code} - ${brand}</title><meta name="robots" content="noindex"><link rel="stylesheet" href="/pages.css"></head><body><main><article>${mark}<h1>${message}</h1><a href="/">返回首页</a></article></main></body></html>`;
 }
+function byDeadline(a:Summary,b:Summary){
+ const end=(o:Summary)=>o.claimEnd??'9999-12-31';
+ return end(a).localeCompare(end(b))||date(b.updatedAt).localeCompare(date(a.updatedAt))||a.id.localeCompare(b.id);
+}
 function list(label:string,rows:Summary[]){
  const links=rows.map(o=>`<li><a href="${escape(offerUrl(o.id))}">${show(o.title)}<small>${show(o.valueText)}${o.claimEnd?' · '+escape(o.claimEnd)+' 截止':''}</small></a></li>`).join('');
  return `<section><h2>${label}</h2>${links?`<ul>${links}</ul>`:'<p>暂无福利</p>'}</section>`;
 }
 const vendorCrumb=(v:Vendor)=>({name:v.name,url:vendorUrl(v.id)});
 export function vendorPage(v:Vendor,rows:Summary[],now:Date,index:boolean){
- const available=rows.filter(o=>isClaimable(liveStatus(o,now)));
- const ended=rows.filter(o=>recent(o,now)).sort((a,b)=>b.claimEnd!.localeCompare(a.claimEnd!));
+ const available=rows.filter(o=>isClaimable(liveStatus(o,now))).sort(byDeadline);
+ const ended=rows.filter(o=>recent(o,now)).sort((a,b)=>b.claimEnd!.localeCompare(a.claimEnd!)||byDeadline(a,b));
  const description=`${v.name} 当前有 ${available.length} 条可领福利，近 90 天有 ${ended.length} 条已结束。`;
  const body=`<h1>${show(v.name)}</h1><p>官网　${link(external(v.site),v.site??'')}</p>${list('当前可领',available)}${list('最近 90 天已结束',ended)}`;
  return document(v.name+' 的福利 | '+brand,description,[vendorCrumb(v)],modified(rows,v),body,index);
 }
 export function offerPage(v:Vendor,o:Offer,rows:Summary[],now:Date,index:boolean){
  const state=liveStatus(o,now),official=external(o.evidence.url);
- const related=rows.filter(x=>x.id!==o.id&&isClaimable(liveStatus(x,now))).slice(0,8);
+ const related=rows.filter(x=>x.id!==o.id&&isClaimable(liveStatus(x,now))).sort(byDeadline).slice(0,8);
  const valuation=publicSafeValuation(o.valuation);
  const price=valuation?valuationSummary({...o,valuation}):o.usdEstimate!=null
   ?`参考值 $${o.usdEstimate}${o.usdMax!=null&&o.usdMax>o.usdEstimate?'–$'+o.usdMax:''}`
@@ -70,7 +74,8 @@ export function offerPage(v:Vendor,o:Offer,rows:Summary[],now:Date,index:boolean
  const fields=[
   ['谁能领',AUD[o.audience]],['领取门槛',o.requirements.map(reqText).join('、')],['领取方式',CLAIM[o.claimMethod]],
   ['开始日期',o.claimStart],['截止日期',o.claimEnd||(o.endKind==='standing'?'常驻，无固定截止日':null)],
-  ['日期时区',o.sourceTz],['额度有效期',o.creditValidity],['免费模型',models.join('、')],
+  ['日期时区',o.sourceTz],['额度有效期',o.creditValidity],
+  ...(models.length?[['免费模型',models.join('、')]]:[]),
  ];
  const quotes=(['benefit','eligibility','claim','validity'] as const).map(k=>o.evidence.excerpts?.[k]).filter(Boolean);
  const body=`<header><strong class="${state}">${status[state]}</strong>${show(TYPE_L[o.type])}</header>

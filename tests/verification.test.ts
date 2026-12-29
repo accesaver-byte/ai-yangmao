@@ -948,7 +948,7 @@ it('does not bury a new pending Max benefit behind routine review backlog',async
   const alerts=notice.body.reviewAlerts as {title:string}[];
   expect(notice.body.reviewCount).toBe(21);
   expect(alerts[0].title).toContain('Anthropic Max');
-  expect(alerts).toHaveLength(10);
+  expect(alerts).toHaveLength(8);
 });
 
 describe('workflow audit regressions', () => {

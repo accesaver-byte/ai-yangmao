@@ -5,6 +5,7 @@ import {join,resolve} from 'node:path';
 import {parseHTML} from 'linkedom';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import worker,{type Env} from '../src/worker';
+import {quotaCircuitOpen} from '../src/worker/quota-circuit';
 import {withIdentityQueryBudget} from '../src/worker/identity/budget';
 import {identityDb} from './fixtures/identity/db';
 import {displayOffer} from './fixtures/identity/offer';
@@ -27,7 +28,7 @@ beforeEach(()=>{
  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2026-12-28T18:00:00Z'));
  f=identityDb();insert('welcome','注册 <script>alert(1)</script> & 新人礼');
 });
-afterEach(()=>{f.sqlite.close();vi.useRealTimers();vi.unstubAllGlobals();});
+afterEach(()=>{quotaCircuitOpen(Infinity);f.sqlite.close();vi.useRealTimers();vi.unstubAllGlobals();});
 it('serves a self-contained escaped document with only public facts and at most eight related links',async()=>{
  for(let i=0;i<30;i++)insert('gift-'+i);
  let queries=0;f.inject(()=>queries++);
@@ -151,4 +152,18 @@ it('falls back during the request that first hits the D1 read quota',async()=>{
  const r=await get('/offer/vendor-signup',{ASSETS});
  expect(r.status).toBe(200);expect(r.headers.get('X-Data-Mode')).toBe('approved-snapshot');
  expect(await r.text()).toContain('注册 API 赠额');
+});
+it('omits absent models and orders related and vendor rows by deadline then latest change',async()=>{
+ for(const id of ['last','early','recent','previous'])insert(id);
+ f.sqlite.exec(`UPDATE offers SET models='[]',updated_at='2026-01-10';
+ UPDATE offers SET end_kind='date',claim_end='2027-01-08' WHERE id IN ('recent','previous');
+ UPDATE offers SET updated_at='2026-12-12' WHERE id='recent';
+ UPDATE offers SET end_kind='date',claim_end='2027-01-05' WHERE id='early';`);
+ for(const path of ['/offer/welcome','/vendor/vendor']){
+  const html=await (await get(path)).text();
+  expect(html).not.toContain('免费模型');
+  const {document}=parseHTML(html);
+  const ids=[...document.querySelectorAll('ul a')].map(a=>a.getAttribute('href')!.split('/').at(-1)).filter(id=>id!=='welcome');
+  expect(ids).toEqual(['early','recent','previous','last']);
+ }
 });
