@@ -247,13 +247,36 @@ function communityPage(url: URL) {
   );
 }
 export type DutyPlatform = OfficialPlatform & { sources: OfficialSource[] };
-// A name identifies a comparison catalog, never an authorization to use an unregistered page.
+// Body mentions may suggest search candidates, never the issuer of an unregistered URL.
 export function mentionedVendors(item: DutyItem, platforms: DutyPlatform[], issuerOnly = false) {
-  // A comparison (e.g. “Nimbora 对比 DeepSeek”) can suggest a search but cannot establish the issuer.
-  const subject = (s: string) =>
-    issuerOnly ? s.split(/对比|相比于|相较于|\b(?:vs\.?|compared (?:with|to))\s/i)[0] : s;
-  const title = platforms.filter((p) => platformMentioned(subject(item.title), p));
-  return title.length ? title : platforms.filter((p) => platformMentioned(subject(item.text), p));
+  const normalize = (s: string) => s.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, ' ');
+  const title = normalize(item.title);
+  const prefix = /^([^:]{1,29}):(?!\/\/)/u.exec(title)?.[1]?.trim();
+  if (!issuerOnly && !prefix) {
+    const hints = platforms.filter((p) => platformMentioned(title, p));
+    return hints.length ? hints : platforms.filter((p) => platformMentioned(item.text, p));
+  }
+
+  const subject = normalize((prefix ?? title).replace(/[【】\[\]]/gu, ' '));
+  if (prefix && /^(?:[a-z0-9-]+\.)+[a-z]{2,}\.?$/i.test(subject)) {
+    const host = (value: string) => value.replace(/^www\./, '').replace(/\.$/, '');
+    return platforms.filter((p) => p.site && URL.canParse(p.site) && host(new URL(p.site).hostname) === host(subject));
+  }
+  // Preserve spaces in full names (Standard Compute), and prefer a longer matching product name.
+  let longest = 0;
+  const matches: DutyPlatform[] = [];
+  for (const p of platforms) {
+    const names = [p.name, ...normalize(p.name).split(/[()\/·]/u), ...(p.aliases ?? [])];
+    for (const name of new Set(names.map(normalize))) {
+      if (!name || name.length < longest || !subject.startsWith(name)) continue;
+      if (prefix && name !== subject) continue;
+      if (/[a-z0-9]$/i.test(name) && /^[a-z0-9]/i.test(subject.slice(name.length))) continue;
+      if (name.length > longest) matches.length = 0;
+      longest = name.length;
+      if (!matches.includes(p)) matches.push(p);
+    }
+  }
+  return matches;
 }
 
 /** Registered evidence takes priority. A named issuer still needs independent page verification. */
@@ -266,11 +289,9 @@ export function leadVendor(item: DutyItem, address: string, current: string | nu
   const matches = platforms.filter(
     (p) => dutyOfficialTier(address, { platform: p, sources: p.sources ?? [] }) || exactDutyTier(address, p.sources ?? []),
   );
-  if (item.kind==='lead' && !matches.length) {
-    const known = mentionedVendors(item,platforms,true);
-    if (known.length===1) return known[0].id;
-    if (known.some(p=>p.id===current)) return current;
-    return item.platformId && platforms.some(p=>p.id===item.platformId) ? item.platformId : null;
+  if (item.kind === 'lead' && !matches.length) {
+    const known = mentionedVendors(item, platforms, true);
+    return known.length === 1 ? known[0].id : null;
   }
   if (matches.some((p) => p.id === current)) return current;
   const named = matches.filter((p) => platformMentioned(text, p));

@@ -346,14 +346,14 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
     stats.calls++;
     return true;
   };
-  function enqueue(item: DutyItem, priority: number, candidates?: Candidate[]) {
+  function enqueue(item: DutyItem, priority: number, candidates?: Candidate[], vendorId = item.platformId) {
     const due = Date.parse(item.deadline ?? '');
     const urgent = !!item.deadline && item.deadline.slice(0, 10) >= today && due <= start + 72 * 3600000;
     work.push({
       item,
       priority: urgent ? 0 : priority,
-      vendorId: item.platformId ?? (candidates?.length === 1 ? candidates[0].id : null),
-      candidates: candidates && candidates.length > 1 ? candidates : undefined,
+      vendorId,
+      candidates: candidates?.length ? candidates : undefined,
     });
   }
   function firstSocial(item: DutyItem) {
@@ -871,15 +871,14 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
       if (!item.platformId) cleared.add(item.ref);
       enqueue(item, 1);
     }
-    for (const item of leads)
-      enqueue(
-        item,
-        3,
-        item.platformId
-          ? undefined
-          : mentionedVendors(item, platforms)
-              .map(({ id, name, aliases }) => ({ id, name, aliases })),
-      );
+    for (const item of leads) {
+      const issuers = item.platformId ? [] : mentionedVendors(item, platforms, true);
+      const vendorId = item.platformId ?? (issuers.length === 1 ? issuers[0].id : null);
+      const hints = vendorId
+        ? undefined
+        : mentionedVendors(item, platforms).map(({ id, name, aliases }) => ({ id, name, aliases }));
+      enqueue(item, 3, hints, vendorId);
+    }
     stats.left += work.length;
     const queue = batches(work);
     let consecutive = 0;

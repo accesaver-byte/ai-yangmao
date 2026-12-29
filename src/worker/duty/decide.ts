@@ -378,7 +378,6 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         const pid = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
         i.platformId = mentioned.some((p) => p.id === pid) ? pid : guess;
       } else i.platformId = guess;
-      if (fresh && !i.platformId && mentioned.length) return refuse('vendor_guess_wrong');
     }
   }
   const watchPark = i.kind === 'offer' && a.verdict === 'park';

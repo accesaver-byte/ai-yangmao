@@ -233,9 +233,10 @@ it('finishes only after acquiring the run lock', async () => {
   expect(f.api).toHaveBeenCalledTimes(1);
 });
 it('resolves a single vendor, sends ambiguous candidates, and searches for unknown vendors', async () => {
-  const rows = ['Vendor', 'Vendor and Other', 'Nothing'].map((title, i) => ({
+  const rows = ['Vendor', 'Compare Vendor and Other', 'Nothing', 'Another tool'].map((title, i) => ({
     ...item('lead', String(i)),
     title,
+    text: i === 3 ? 'powered by Vendor' : 'secret post',
     platformId: null,
   }));
   const f = fixture(rows);
@@ -255,6 +256,9 @@ it('resolves a single vendor, sends ambiguous candidates, and searches for unkno
   expect(calls.find((b) => b.items[0].item.ref === 'lead:0')?.vendor?.platform.id).toBe('vendor');
   expect(calls.find((b) => b.items[0].item.ref === 'lead:1')?.items[0].candidates).toHaveLength(2);
   expect(calls.find((b) => b.items[0].item.ref === 'lead:2')).toMatchObject({ vendor: null, search: true });
+  const hinted = calls.find((b) => b.items[0].item.ref === 'lead:3');
+  expect(hinted?.vendor).toBeNull();
+  expect(hinted?.items[0].candidates).toMatchObject([{ id: 'vendor' }]);
 });
 it('submits a community rejection to the Worker without official evidence', async () => {
   const f = fixture([{ ...item('card', 'one'), sourceUrl: 'https://media.example/article' }]);

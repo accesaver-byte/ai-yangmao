@@ -542,7 +542,7 @@ function leadRehearsal(f: ReturnType<typeof fixture>, title: string, judge: Judg
   }));
   return runDuty({ api, read, judge, now: Date.now, log: () => {} }, { minutes: 75, maxCalls: 4, backfill: 0 });
 }
-it('rescues Nimbora from a guessed DeepSeek rejection and keeps a complete new-vendor proposal', async () => {
+it('keeps a comparison to DeepSeek as a hint and preserves the Nimbora new-vendor proposal', async () => {
   const f = fixture();
   try {
     const asked: unknown[] = [];
@@ -570,7 +570,7 @@ it('rescues Nimbora from a guessed DeepSeek rejection and keeps a complete new-v
         }),
       ];
     });
-    expect(asked).toEqual(['deepseek', null]);
+    expect(asked).toEqual([null, null]);
     expect(result.stats).toMatchObject({ parked: 1, done: 0 });
     const detail = JSON.parse(
       String(f.sqlite.prepare("select detail_json from duty_decisions where ref='lead:1'").get()?.detail_json),
@@ -591,7 +591,7 @@ it('switches an ambiguous OpenCode/DeepSeek lead to its official vendor and shor
     const old = await f.seed('live', 'live');
     f.sqlite.exec("update platforms set name='OpenCode',site='https://opencode.ai' where id='vendor'");
     const asked: unknown[] = [];
-    await leadRehearsal(f, 'Opencode 的 DeepSeek 限免了', async (b) => {
+    await leadRehearsal(f, '最新消息，Opencode 的 DeepSeek 限免了', async (b) => {
       const { item, entries } = b.items[0];
       const a = parked(item.ref);
       asked.push(b.vendor?.platform.id ?? null);
@@ -866,7 +866,7 @@ it('compares a WorkBuddy lead under its registered alias and parks unsupported n
   try {
     f.sqlite.exec(`update platforms set aliases='["WorkBuddy"]' where id='vendor'`);
     const seen: string[] = [];
-    const result = await leadRehearsal(f, 'WorkBuddy international account bonus', async (batch) => {
+    const result = await leadRehearsal(f, 'WorkBuddy：WorkBuddy Offers Free Daily Quota for Hunyuan Hy4.1 Flash', async (batch) => {
       seen.push(batch.vendor?.platform.id ?? 'none');
       const { item } = batch.items[0];
       return [
