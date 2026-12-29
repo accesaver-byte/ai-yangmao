@@ -1,5 +1,6 @@
 import {dutyDigest} from './duty/owner';
 import {resetPreview,claimReset} from './reset-notices';
+import {peerSource} from '../shared/reset-crosscheck';
 import {noticeAlarms} from './notice-alarms';
 import {aiHotResetProfileForSource,CLOUD_RESET_REASON} from '../shared/aihot-reset';
 import { parseDiscordChannelLink, registerDiscordPublisher, unmappedDiscordOrigins } from './discord-publishers';
@@ -166,6 +167,16 @@ admin.post('/sources', async c => {
     const result = await c.env.DB.prepare("insert into sources(id,kind,url,tier,config) select ?,'peer',?,'lead',? where not exists(select 1 from sources where url=?)")
       .bind(id, parsed.data.url, JSON.stringify(parsed.data.config), parsed.data.url).run();
     return result.meta.changes ? c.json({ id }, 201) : c.json({ error:'信源已存在' },409);
+  }
+  if (input?.kind === 'reset_peer') {
+    if (c.get('role') !== 'admin') return c.json({ error: '仅管理员可配置外部重置记录' }, 403);
+    const parsed = peerSource.extend({tier:z.literal('lead').optional()}).safeParse(input);
+    if (!parsed.success) return c.json({ error: '外部重置记录配置无效' }, 400);
+    const id = 'reset-peer-' + crypto.randomUUID();
+    const saved = await c.env.DB.prepare(`INSERT INTO sources(id,kind,tier,url,config)
+      SELECT ?1,'reset_peer','lead',?2,?3 WHERE NOT EXISTS(SELECT 1 FROM sources WHERE url=?2) RETURNING id`)
+      .bind(id,parsed.data.url,JSON.stringify(parsed.data.config)).first();
+    return saved ? c.json({id},201) : c.json({error:'信源已登记'},409);
   }
   const body = z.object({ platformId: z.string().min(1), url: z.url().refine(u => /^https:\/\//.test(u), '只收 https 链接'),
     kind: z.enum(['web_list', 'rss', 'json']), tier: z.enum(['site', 'docs', 'official', 'staff']) }).safeParse(input);
@@ -662,7 +673,8 @@ admin.post('/sources/:id/enabled', async c => {
   const body = z.object({ on: z.boolean(), reason: z.string().trim().min(2).max(500) }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: '请写明停用或恢复的理由' }, 400);
   const at = new Date().toISOString();
-  const row = await c.env.DB.prepare(`UPDATE sources SET enabled=?, config=json_set(config,'$.enabledChange',json(?)) WHERE id=? RETURNING id, enabled`)
+  const row = await c.env.DB.prepare(`UPDATE sources SET enabled=?, config=json_set(
+    CASE WHEN kind='reset_peer' AND enabled=0 THEN json_remove(config,'$.failedAt','$.events') ELSE config END,'$.enabledChange',json(?)) WHERE id=? RETURNING id, enabled`)
     .bind(body.data.on ? 1 : 0, JSON.stringify({ on: body.data.on, reason: body.data.reason, by: c.get('who'), at }), c.req.param('id')).first<{ id: string; enabled: number }>();
   if (!row) return c.json({ error: '没有这个信源' }, 404);
   return c.json({ ok: true, enabled: !!row.enabled });
@@ -895,8 +907,8 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
     reviewAlerts=reviewAlerts.slice(0,10);
   }
   const urgent=kind==='urgent'&&channel==='telegram';
-  const busy=inFlight.map(r=>r.payload as {alarmAlerts?:{key:string}[]});
-  const alarmAlerts=urgent?(await noticeAlarms(env,now)).alarmAlerts.filter(a=>!busy.some(b=>b.alarmAlerts?.some(x=>x.key===a.key))):[];
+  const busy=inFlight.map(r=>r.payload as {alarmAlerts?:{key:string;incidentKey?:string}[]});
+  const alarmAlerts=urgent?(await noticeAlarms(env,now)).alarmAlerts.filter(a=>!busy.some(b=>b.alarmAlerts?.some(x=>(x.incidentKey??x.key)===(a.incidentKey??a.key)))):[];
   const healthSummary=channel==='telegram'&&kind==='digest'?(await healthReport(env,now,true)).healthSummary:'';
   marks=marks.map(mark=>{const e=identities.get(mark.offerId);return e?{...mark,...identityGuard(e),eventKey:mark.eventKey??`offer:${e.id}:${e.publication_revision}:${mark.stage}:${channel}`}:mark;});
   const itemIds=new Set(Object.values(out).flat().map(o=>o.id));const identityGuards=[...identities.values()].filter(e=>itemIds.has(e.canonical_offer_id)).map(identityGuard);
@@ -938,7 +950,7 @@ export async function claimNotice(env:Env,kind:NoticeKind|'reset',channel:Notice
   }
   const content = JSON.stringify({ kind: notice.kind, channel: notice.channel,
     ...(frozen?{digestDay:(frozen as {digestDay?:string}).digestDay,digestRevision:(frozen as {digestRevision?:number}).digestRevision}:{}),
-    alarmKeys:notice.alarmAlerts?.map(a=>[a.key,a.revision]),marks: notice.marks, reviewKeys: notice.reviewAlerts.map(a=>a.key),
+    alarmKeys:notice.alarmAlerts?.map(a=>[a.incidentKey??a.key,a.revision]),marks: notice.marks, reviewKeys: notice.reviewAlerts.map(a=>a.key),
     ...(!notice.marks.length && !notice.reviewAlerts.length ? { day, pendingCount: notice.pendingCount,
       suggestAutoPublish: notice.suggestAutoPublish, needsVerificationCount: notice.needsVerificationCount, coverageDegraded: notice.coverageDegraded } : {}) });
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
@@ -950,10 +962,10 @@ export async function claimNotice(env:Env,kind:NoticeKind|'reset',channel:Notice
     SELECT ?1,?2,?3,?4,?5,?6,?6 WHERE ${deliveryIdentityGuard} AND ${editionGuard}
     AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.reviewAlerts') a JOIN review_notice_keys k ON k.key=a.value->>'key')
     AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.alarmAlerts') a WHERE
-      coalesce((SELECT revision FROM notice_incidents WHERE key=a.value->>'key'),0)<>a.value->>'revision')
+      coalesce((SELECT revision FROM notice_incidents WHERE key=coalesce(a.value->>'incidentKey',a.value->>'key')),0)<>a.value->>'revision')
     AND NOT EXISTS (
       SELECT 1 FROM deliveries prior WHERE prior.channel=?3 AND prior.status IN ('pending','unknown') AND (
-        EXISTS (SELECT 1 FROM json_each(prior.payload,'$.alarmAlerts') a,json_each(?5,'$.alarmAlerts') b WHERE a.value->>'key'=b.value->>'key')
+        EXISTS (SELECT 1 FROM json_each(prior.payload,'$.alarmAlerts') a,json_each(?5,'$.alarmAlerts') b WHERE coalesce(a.value->>'incidentKey',a.value->>'key')=coalesce(b.value->>'incidentKey',b.value->>'key'))
         OR EXISTS (SELECT 1 FROM json_tree(prior.payload,'$.items') old_item, json_tree(?5,'$.items') new_item
           WHERE old_item.key='id' AND new_item.key='id' AND coalesce((SELECT root.canonical_offer_id FROM benefit_entities old JOIN benefit_entities root ON root.id=old.merged_into WHERE old.canonical_offer_id=old_item.value AND old.state='merged'),old_item.value)=new_item.value)
         OR EXISTS (SELECT 1 FROM json_each(prior.payload,'$.marks') old_mark,json_tree(?5,'$.items') new_item WHERE new_item.key='id' AND coalesce((SELECT root.canonical_offer_id FROM benefit_entities old JOIN benefit_entities root ON root.id=old.merged_into WHERE old.canonical_offer_id=json_extract(old_mark.value,'$.offerId') AND old.state='merged'),json_extract(old_mark.value,'$.offerId'))=new_item.value)
@@ -986,7 +998,7 @@ async function recordDeliveryResult(env:Env,delivery:typeof s.deliveries.$inferS
     FROM json_each(?2) a WHERE r.product=a.value->>'product' AND r.event_id=a.value->>'eventId' AND ${gate}`)
     .bind(now,JSON.stringify(notice.resetAlerts),delivery.id));
   if(notice.alarmAlerts?.length)statements.push(env.DB.prepare(`INSERT INTO notice_incidents(key,since,text_zh,sent_at,active,revision)
-    SELECT value->>'key',value->>'since',value->>'textZh',?1,value->>'active',(value->>'revision')+1 FROM json_each(?2) WHERE ${gate}
+    SELECT coalesce(value->>'incidentKey',value->>'key'),value->>'since',value->>'textZh',?1,value->>'active',(value->>'revision')+1 FROM json_each(?2) WHERE ${gate}
     ON CONFLICT(key) DO UPDATE SET since=excluded.since,text_zh=excluded.text_zh,sent_at=excluded.sent_at,active=excluded.active,revision=excluded.revision`)
     .bind(now,JSON.stringify(notice.alarmAlerts),delivery.id));
   // One statement for all marks: a digest can carry 100+ items and admin requests share a 50-statement budget
@@ -1080,8 +1092,8 @@ async function healthReport(env:Env,now:Date,brief=false) {
   const staleBefore=new Date(+now-12*3600_000).toISOString();
   const allSources = await d.select({ id: s.sources.id, failStreak: s.sources.failStreak, lastError: s.sources.lastError, lastOkAt: s.sources.lastOkAt,
     kind: s.sources.kind, url: s.sources.url, autoPublish: s.sources.autoPublish, cleanStreak: s.sources.cleanStreak, enabled: s.sources.enabled, createdAt: s.sources.createdAt }).from(s.sources)
-    .where(brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
-      (enabled=1 AND last_ok_at IS NULL AND created_at<${staleBefore})`:undefined);
+    .where(and(sql`kind not in ('peer','reset_peer')`,brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
+      (enabled=1 AND last_ok_at IS NULL AND created_at<${staleBefore})`:undefined));
   const failing = allSources.filter(source => source.enabled && sourceUnhealthy(source,+now)).map(source => ({ ...source, reason: sourceHealthReason(source,+now) }));
   const hours = lastOk?.finishedAt ? (now.getTime() - Date.parse(lastOk.finishedAt)) / 3600_000 : null;
   const today = now.toISOString().slice(0, 10);

@@ -111,7 +111,7 @@ export async function vendor(db: D1Database, id: string) {
         .prepare('select profile_json from platform_profiles where platform_id=?')
         .bind(id)
         .first<string>('profile_json')) ?? '',
-    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(and(eq(sources.platformId, id), sql`kind <> 'peer'`)),
+    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(and(eq(sources.platformId, id), sql`kind not in ('peer','reset_peer')`)),
   };
 }
 export type Work = {

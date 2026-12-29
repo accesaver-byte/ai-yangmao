@@ -1,3 +1,4 @@
+import {oembedPost} from '../src/shared/x-embed';
 // 采集管线的公共工具：网站写入接口、抓取（含 Jina Reader 兜底）、正文精简、关键词、哈希。
 import { EXA_MCP, parseExaMcp } from './exa-mcp';
 import { createHash } from 'node:crypto';
@@ -6,7 +7,7 @@ import { parseHTML } from 'linkedom';
 import { assertSafeUrl, fetchPublic, redirectTarget, UnsafeTargetError } from './safe-fetch';
 import { officialStatusKey, normUrl } from '../src/shared/dedupe';
 import {officialTier,type OfficialPlatform,type OfficialSource} from '../src/shared/official-review';
-import {platformMentioned,xPostTime} from '../src/shared/lead-scope';
+import {platformMentioned} from '../src/shared/lead-scope';
 
 export const UA = 'Mozilla/5.0 (compatible; ai-yangmao-bot/0.1; +https://ai-yangmao.com)';
 /**
@@ -97,33 +98,7 @@ export function syndicatedPostText(url:string,payload:unknown):string|null {
 }
 
 const X_OEMBED='https://publish.x.com/oembed';
-/**
- * X's documented oEmbed response, used since the syndication endpoint began returning 403 (2026-12). The post URL, author
- * and dated permalink must all match the request. oEmbed gives only a date, so the time comes from the post ID.
- * The text keeps the syndication layout (t.co links, whole seconds) so the same post reads the same through either.
- */
-export function oembedPost(url:string,payload:unknown):{text:string;shortLinks:string[];truncated:boolean}|null {
-  const key=officialStatusKey(url),at=xPostTime(url);if(!key||at==null||!payload||typeof payload!=='object')return null;
-  const post=payload as {url?:unknown;author_url?:unknown;html?:unknown};
-  if(typeof post.url!=='string'||officialStatusKey(post.url)!==key||typeof post.author_url!=='string'||typeof post.html!=='string')return null;
-  const handle=/^https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]+)$/.exec(post.author_url)?.[1];
-  if(!handle||handle.toLowerCase()!==key.split('/')[1])return null;
-  const {document}=parseHTML(`<html><body>${post.html}</body></html>`);
-  const quote=document.querySelector('blockquote.twitter-tweet'),body=quote?.querySelector('p');
-  const permalink=[...(quote?.querySelectorAll('a[href]')??[])].at(-1);
-  if(!body||!permalink||officialStatusKey(permalink.getAttribute('href')??'')!==key)return null;
-  const dated=Date.parse(`${permalink.textContent} UTC`);
-  if(!Number.isFinite(dated)||Math.abs(dated-at)>2*86400_000)return null;
-  const shortLinks:string[]=[];
-  for(const link of body.querySelectorAll('a[href]')){
-    const href=link.getAttribute('href')!;if(!/^https:\/\/t\.co\/\w+$/.test(href))continue;
-    if(!/^pic\./.test(link.textContent??''))shortLinks.push(href);
-    link.replaceWith(document.createTextNode(href));
-  }
-  for(const br of body.querySelectorAll('br'))br.replaceWith(document.createTextNode('\n'));
-  const content=(body.textContent??'').trim();if(!content)return null;
-  return {text:`@${handle}\n${new Date(Math.floor(at/1000)*1000).toISOString()}\n${content}`,shortLinks,truncated:/(?:…|\.\.\.)(?:\s*https:\/\/t\.co\/\w+)*$/.test(content)};
-}
+export {oembedPost};
 async function readOembed(url:string,timeoutMs?:number):Promise<FetchedPage|null> {
   const fetchedUrl=`${X_OEMBED}?${new URLSearchParams({url,omit_script:'1',dnt:'true'})}`;
   const response=await fetchTextWithUrl(fetchedUrl,{timeoutMs,tries:2,accept:'application/json'});

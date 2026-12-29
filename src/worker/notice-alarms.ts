@@ -1,3 +1,4 @@
+import {peerAlarms} from './reset-crosscheck';
 import {products,selectedProducts} from './reset-notices';
 import type {Env} from './index';
 
@@ -13,6 +14,8 @@ export async function noticeAlarms(env:Env,now:Date){
   const old=previous.get(key);
   alarms.push({key,textZh,since:old?.active?old.since:since});
  }
+ const peers=await peerAlarms(db,now,previous);
+ for(const a of peers.alarms)add(a.key,a.textZh);
  const selected=JSON.stringify(selectedProducts(env));
  // A first alarm check starts grace without inventing a successful heartbeat.
  await db.prepare('INSERT OR IGNORE INTO reset_monitor_start(product,checked_at) SELECT value,?2 FROM json_each(?1)').bind(selected,iso).run();
@@ -51,10 +54,16 @@ export async function noticeAlarms(env:Env,now:Date){
  }
  const alarmAlerts=alarms.filter(a=>{
   const old=previous.get(a.key);
+  if(a.key.startsWith('reset_mismatch:'))return !old;
+  if(a.key.startsWith('reset_peer:'))return !old?.active;
   return !old?.active||old.sent_at<=day;
  }).map(a=>({...a,active:1,revision:previous.get(a.key)?.revision??0}));
  for(const old of previous.values())if(!old.key.startsWith('health_')&&old.active&&!alarms.some(a=>a.key===old.key)){
+  if(old.key.startsWith('reset_mismatch:')&&!peers.resolved.has(old.key))continue;
   alarmAlerts.push({key:old.key,since:old.since,textZh:'已恢复｜'+old.text_zh,active:0,revision:old.revision});
  }
- return {alarms,alarmAlerts};
+ // Expose the alarm category while claiming and acknowledging each event independently.
+ const category=<T extends Alarm>(a:T):T&{incidentKey?:string}=>a.key.startsWith('reset_mismatch:')
+  ?{...a,key:'reset_mismatch',incidentKey:a.key}:a;
+ return {alarms:alarms.map(category),alarmAlerts:alarmAlerts.map(category)};
 }
