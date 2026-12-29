@@ -3,20 +3,26 @@ import {z} from 'zod';
 import {normalizeModelNames} from '../shared/model-names';
 import type {offers} from '../db/schema';
 type PublicOffer=typeof offers.$inferSelect;
-type Snapshot={capturedAt:string;coverage?:Record<string,unknown>;offers:PublicOffer[];platforms:Array<{id:string;status:string;[k:string]:unknown}>};
+type Snapshot={capturedAt:string;coverage?:Record<string,unknown>;offers:PublicOffer[];platforms:Array<{id:string;name:string;site:string|null;updatedAt:string;status:string;[k:string]:unknown}>};
 export const snapshotActive=(until:string|undefined,now=Date.now())=>!!until&&Number.isFinite(Date.parse(until))&&now<Date.parse(until);
 export function quotaFailure(error:unknown):boolean {
  for(let i=0;i<6&&error;i++){const e=error as {message?:string;cause?:unknown};if(/(?:exceeded|exhausted).*(?:D1|row read|read limit)|D1.*(?:daily|quota|limit)/i.test(e.message??String(error)))return true;error=e.cause;}return false;
 }
-/** Public data comes only from a pre-sanitized approved snapshot, never a raw DB dump. */
-export async function snapshotResponse(request:Request,assets:Fetcher):Promise<Response|null>{
- const u=new URL(request.url),path=u.pathname;
- if(/^\/api\/offers\/[^/]+\/comments$/.test(path))return null;
- if(!['/api/offers','/api/platforms','/api/meta','/api/coverage'].includes(path)&&!path.startsWith('/api/offers/'))return null;
+export async function readSnapshot(u:URL,assets:Fetcher):Promise<Snapshot|Response>{
  const source=await assets.fetch(new Request(new URL('/public-snapshot.json',u.origin)));
  if(!source.ok)return Response.json({error:'只读快照暂不可用，请稍后重试',degraded:true},{status:503});
  let s:Snapshot;try{s=await source.json() as Snapshot;}catch{return Response.json({error:'只读快照读取失败',degraded:true},{status:503});}
  if(!s.capturedAt||!Array.isArray(s.offers)||!Array.isArray(s.platforms))return Response.json({error:'只读快照尚未准备',degraded:true},{status:503});
+ return s;
+}
+/** Public data comes only from a pre-sanitized approved snapshot, never a raw DB dump. */
+export async function snapshotResponse(request:Request,assets:Fetcher):Promise<Response|null>{
+ const u=new URL(request.url),path=u.pathname;
+ if(path==='/api/votes')return Response.json({votes:{},readOnly:true},{headers:{'Cache-Control':'no-store'}});
+ if(/^\/api\/offers\/[^/]+\/(comments|vote)$/.test(path))return null;
+ if(!['/api/offers','/api/platforms','/api/meta','/api/coverage'].includes(path)&&!path.startsWith('/api/offers/'))return null;
+ const s=await readSnapshot(u,assets);
+ if(s instanceof Response)return s;
  const meta={degraded:true,snapshotAt:s.capturedAt,readOnly:true,reason:'d1_read_quota',coverageDegraded:true};
  const headers={'Cache-Control':'public, max-age=30','X-Data-Mode':'approved-snapshot'};
  const response=(body:unknown,status=200)=>Response.json(body,{status,headers});

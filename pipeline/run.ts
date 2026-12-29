@@ -1,3 +1,4 @@
+import { syncFreeModels } from "./free-models";
 import {publishAiHotResets,uploadResetEvents} from './aihot-resets';
 import {collectDiscord} from './discord';
 import {fetchedSource} from './fetch-evidence';
@@ -511,6 +512,7 @@ async function triageLeads(plats: Plat[]) {
 }
 
 export async function runPipeline() {
+  if (!FAST && !only && !DRY) await syncFreeModels();
   const startedAt = new Date().toISOString();
   // Actions 总限时 45 分钟，保留 5 分钟给在途请求和持久化运行结果。
   deadline = Date.now() + 40 * 60_000;

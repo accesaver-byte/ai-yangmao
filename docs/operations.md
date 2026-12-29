@@ -53,12 +53,19 @@ npx tsx .claude/skills/yangmao-review/scripts/offer.ts plan <短码> patch.json
 
 **自动条款更新（2026-11-24管理员授权）**：同页重读命中已批准条目时，`src/shared/identity/auto-update.ts` 判定延期、提前结束或模型减少并写入 `auto_term_updates` 排队；Worker 每小时（`CRON.leads`）取最多 3 条，经 `editManagedOffer` + `decideTask` 以 `policy:auto-update-v1` 发布。列表与撤销：`GET /api/admin/screening/spot-check/updates`、`POST …/updates/:id/undo`（恢复原条款并停止该条目的自动更新）。
 
+**免费名单对账（2026-12-28 管理员授权）** 每 6 小时全量采集读 OpenRouter（`:free`）、Kilo（`isFree`，两家均排除别名和免费路由）、OpenCode Zen（全部价格为零）与 Vercel AI Gateway（输入输出均为零）。先应用 `0058_free_model_sync.sql`。Worker 在 `/api/ingest/free-models` 连续两次相隔至少 5 小时确认后，仅更新前三家指定总条目的 models 和完全匹配的文字名单、模型数。文字不符、名单消失或 Vercel 转收费交值班编辑，Vercel 新模型建人工线索。数量减少至少一半时保留旧基线，同一名单持续 48 小时才按正常流程处理，名单变化重新计时，条目已匹配时立即更新基线。只有接口错误、空名单、超过字段上限连续 48 小时才告警。值班编辑更新前三条时忽略 models。抽查撤销或手改后跳过同一份名单。编辑和批准分两次请求，采集器与抽查页面自动续办，批准失败留待审。Worker 变量 `FREE_MODEL_SYNC=off` 停止接收、批准和告警，删除变量恢复。只读预览用 `npx tsx pipeline/free-models.ts --dry`。
+
 **AIHOT Codex reset（2026-10-18管理员授权）**：`aihot-resets` 可启用专用自动上架，采集器使用 AIHOT 提供的 X 员工原帖链接作证据，跳过模型研判排队并走既有身份去重与版本化批准；其他线索源仍按原规则。2026-10-22 起是否重置及日期以 AIHOT 事件类型、状态、时间与中文备注判定，原帖只核对作者、ID 与时间。主公告上下文修复、开关、续传及发布凭证见 [专项说明](aihot-reset-auto-publish-2026-10-18.md)。
 
 **AIHOT Antigravity / Claude / Grok Bot reset（2026-11-22/23 管理员授权）**：`aihot-antigravity-resets`、`aihot-claude-resets` 与 `aihot-grok-resets` 按同一流程自动上架，产品配置在 `AIHOT_RESET_PROFILES`，各自用 `sources.auto_publish` 开关；`/api/ingest/aihot-resets` 请求体带 `product`，`/pending?product=` 分产品续传，Codex 请求格式不变。差异见 [专项说明](aihot-reset-antigravity-claude-2026-11-22.md)。
 
+**外部重置记录（2026-12-28 授权）**。管理员分别向 `POST /api/admin/sources` 提交 `{"kind":"reset_peer","tier":"lead","url":"<HTTPS 地址>","config":{"format":"json","product":"codex"}}` 和相同结构的 RSS 配置，分类按实际分类名填写，后者将 `config` 换成 `{"format":"rss","products":{"ChatGPT & Codex":"codex","Google Antigravity":"antigravity","Claude":"claude","<实际分类名>":"grok"}}`。JSON 的 `regular` 为直接重置，其余为重置卡，可用 `creditTypes` 数组限定卡类型。存好返回的 ID，停用时向 `POST /api/admin/sources/:id/enabled` 提交 `{"on":false,"reason":"暂停对账"}`。只读验收用 `npx tsx scripts/reset-crosscheck.ts --dry <config.json> [--hours 72]`，配置文件为上述请求体数组，放在仓库外。
+
+Worker 每小时 :27 各读一次（15 秒超时），缓存最近 72 小时的事件。满 60 分钟按产品和太平洋事件日匹配领取开始日，次选原帖相差 12 小时内且开始日为空或更早的条目，一对一优先配全。同帖不代表同轮。漏收时最多补读一次同主机页面（2 MB），核实登记原帖（提前 36 小时至晚 12 小时），原帖提到重置或两份记录互证才可补录，起止用事件日，Claude 重置卡原帖写明唯一有效使用期限时按该日截止。为守住单次 50 条查询上限，每轮最多创建一个候选，尝试创建时跳过自动条款更新，由随后触发的快速采集续传。:07 加急提醒重查宽限期与上架状态，`reset_mismatch` 按事件提醒一次，补上后恢复。空列表、格式异常或读取失败连续 48 小时才告警。
+
 | 执行方 | 时间基准与调度 | 工作 |
 |---|---|---|
+| Worker | UTC 每 10 分钟 | 访客群机器人提醒，最多 40 个订阅 |
 | Worker | UTC 00:00每日 | 配置了webhook时发飞书日报 |
 | Worker | UTC每小时第7分钟 | 飞书48小时临期检查；东京09:00后再补跑本日漏发日报 |
 | Worker → GitHub Actions | UTC每6小时第17分钟 | 全量采集 |
@@ -118,15 +125,15 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 - 按产品和事件 ID 区分同帖不同套餐。已公告且尚未到期的事件无论多久都发首次提醒，无截止事件仅限最近 72 小时。待核实和失败事件也通知。按美东显示截止，新增或改变截止时间另报一次。距首次确认至少 6 小时且还剩不超过 24 小时时再提醒一次。已过期不发。绑定条目不重复走普通加急上架提醒。
 - `urgent` 只发 72 小时内截止的新上架与待办，以及故障和恢复。Worker 变量 `RESET_NOTICE_PRODUCTS` 默认 `codex,antigravity,claude,grok`，控制重置提醒、心跳和失败事件监测。首次检查按产品开始 3 小时宽限，不伪造成功心跳。`reset_lane` 表示超过 3 小时未收到成功心跳，或所选产品的事件公告满 2 小时、最近 24 小时内仍有上报且状态为 failed。`digest_missing` 表示管理员日报超过 26 小时未确认送达或从未确认。
 - `GET /api/admin/health` 的 `alarms` 返回当前告警的 `key`、`since`、`textZh`。`screening_invalid` 表示近 24 小时至少 10 次筛选且至少半数输出无效。`no_auto_decisions` 表示同期新增至少 10 张身份审核卡，且没有已应用筛选、policy: 开头的决策或已应用自动条款更新。管线同页重读和拒绝记忆不计。`collect_stale` 表示从未完整采集成功或已超过 8 小时。全量采集的推迟页面和失败信源合计不超过 5% 仍算成功，系统性错误、跳过抽取和核验失败或推迟仍算失败。五类故障首次提醒，持续时至少间隔 24 小时，恢复报一次。`ym health` 默认仅在接口不可用时输出一行，`--verbose` 展示详情。
-- 09:00 日报即使没有变化也发“今天没有新变化”。新上架、3 天内结束、条款变化、已结束各显示最多 10 行及余数，确认覆盖全部条目。撤回条目仅可出现在已结束栏。常规审核按截止时间列总数、前 10 条和余数，未列出的待办保留给下一批。覆盖、复核、线索、快速研判、信源及投递异常合并为“采集状况”。
-- `D1_DAILY_READ_LIMIT` 为每日读取行数阈值，默认 5000000。超过 70% 在日报提醒。付费账号请根据实际监控预算设正整数，配置后按自设阈值表述，不能据此推断停服。
+- 09:00 日报即使没有变化也发“今天没有新变化”。新上架、3 天内结束、条款变化、已结束各显示最多 8 行及余数，重复项归入临期组。日报过长时优先保留人工决定和告警，缩减普通福利行，确认覆盖全部条目。撤回条目仅可出现在已结束栏。值班编辑未看的线索和卡片只报数量，搁置满三次及重置等人工待办保留提醒。常规审核最多 8 条，未列出的待办保留给下一批。覆盖、复核、线索、快速研判、信源及投递异常合并为“采集状况”。
+- `D1_DAILY_READ_LIMIT` 为每日读取行数的预警基准。当前在 wrangler.jsonc 设为 `500000000`（5 亿行），适配付费方案的实际读取量，避免套用免费版 500 万行基准误报。超过 70% 时日报提醒，预警基准不代表停服上限。
 - `ym digest`、`ym urgent` 只预览，首次告警检查可登记宽限起点。`ym dispatch digest|urgent` 须发送授权，成功确认才记账。明确失败立即释放。每次管理员通道占位前，pending 超过 15 分钟、unknown 超过 2 小时自动释放，可能重复，迟到确认返回 409。飞书继续人工核对。人工结案用 `ym delivery-delivered <ID> <理由>` 或 `ym delivery-unsent <ID> <理由>`。
 
 **发布顺序**（须另获生产授权）
 
 1. 先检查待执行迁移，按序执行 `npx wrangler d1 migrations apply ai-yangmao --remote`，确认 `0053_reset_events.sql` 成功且回填完成。
 2. 在两次调度之间先将 Mac 实际运行目录的 `scripts/ym.ts`、`scripts/notice-client.ts` 和 `scripts/admin-http.ts` 一起更新到本版，避免旧客户端看不到新字段却确认已送达。核对重置产品列表和付费账号的 D1 读取阈值。
-3. 部署配套 Worker（`npx wrangler deploy --keep-vars --tag <Git短SHA> --message <说明>`），再启用发送报告的采集版本。不要让旧客户端跨版本运行。
+3. 部署配套 Worker（`npm run deploy -- --tag <Git短SHA> --message "<说明>"`），再启用发送报告的采集版本。不要让旧客户端跨版本运行。
 4. 核对首轮采集入账、`ym urgent` 预览和 `ym health --verbose`，等授权定时任务投递后检查 deliveries、reset_heartbeats、reset_events 和 notice_incidents。预览不会确认发送。
 
 飞书日报选常驻5、新星3、末班车3，跨榜去重。新星为近14天未通知，末班车为3天内截止；不含待审、独立变更或已结束榜。webhook未配置或未验证时不能声称送达。
@@ -143,7 +150,7 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 
 Agent 数据缓存按公开 generation 失效，同实例冷并发合并读取；边缘缓存故障可回退数据库，额度失败使用网站共用熔断，后续跳过 D1。搜索只输出有体积预算的摘要与详情地址，groups 引用 ID，客户端按 nextOffset 翻页。会员非空清单默认不完整，只有显式 subscriptionsComplete 才作闭合匹配。安装器校验全部独立文件、使用互斥锁，最终替换失败时恢复原技能。
 
-健康页展示最近全量尝试与coverageDegraded、快速任务、重要线索积压，以及官方补证的待处理/退避/耗尽/超时。抓取成功不等于核验成功，sweep不冒充完整collect成功。D1用量依赖`CF_ANALYTICS_TOKEN`；代码门槛读500万、写10万行/UTC日，读取阈值可由 D1_DAILY_READ_LIMIT 覆盖，超过70%按日去重提醒。未配置/读取失败不报零，实际配额以账户为准。
+健康页展示最近全量尝试与coverageDegraded、快速任务、重要线索积压，以及官方补证的待处理/退避/耗尽/超时。抓取成功不等于核验成功，sweep不冒充完整collect成功。D1用量依赖`CF_ANALYTICS_TOKEN`；当前预警基准读 5 亿、写 10 万行/UTC 日，读取阈值由 D1_DAILY_READ_LIMIT 设置，超过70%按日去重提醒。未配置/读取失败不报零，实际配额以账户为准。
 
 本机管理HTTP凭据经curl stdin传入；只重试尚未发出HTTP的DNS、连接、TLS握手失败。写请求超时或空响应不能盲目重试，须读回业务状态或投递台账。
 
@@ -154,6 +161,7 @@ Agent 数据缓存按公开 generation 失效，同实例冷并发合并读取�
 新环境发布前先应用 `0040_offer_comments.sql`，再部署 Worker 和前端，不重复执行已登记的迁移。2026-10-12 公开留言路由已在线返回 200；本次知识整理没有读取生产迁移台账或执行生产数据库操作，详见[整理凭证](closeout-2026-10-12.md)。迁移新增匿名身份、共同留言、限频三张表，并把已有非空管理员心得复制为同列表的 `admin` 留言；不改变条目条款及审核状态。新环境发布前导出 `offers` 中的旧心得和迁移台账，核对台账仅缺本次迁移，备份当前 Worker 版本。原 `adminNote` 编辑入口事务同步对应留言；详情页只有一个共同留言框。访客体验不进入通知、审核证据或 `tested` 标记。
 
 - `POST /api/community/session`：分配/恢复匿名身份。Cookie 为 HttpOnly、SameSite=Strict，HTTPS 下 Secure；有效期一年。服务端检查六位 ID 唯一性，数据库只保存随机会话令牌的 SHA-256。
+- 访客投票上线前应用 `0061_offer_votes.sql`，将原 `free_model_checks` 记录迁至 `duty_checks` 后紧接着发布 Worker。`GET /api/votes` 返回近 30 天汇总并缓存 60 秒，`GET /api/offers/:id/vote` 私读自己的票，`POST` 同路径提交 `{"vote":"ok"}`、`bad` 或 `null`（取消），沿用留言会话与网络哈希，每人每天 30 次、每网络每天 60 次。
 - `GET /api/offers/:id/comments?before=<id>`：倒序分页，每页 20 条，返回公开姓名、文字、时间和留言编号，不返回会话令牌、IP、内部作者编号。`Cache-Control: no-store`，可点“刷新留言”读回。
 - `POST /api/offers/:id/comments`：提交 `{content, requestId}`；1–500 字，requestId 为 UUID，重试幂等。JSON 限 4 KiB，校验同源。单访客每分钟 1 条、每天 20 条；同 IP 每 10 分钟 10 条、每天 100 条；新身份同 IP 每小时最多 30 个。网络标识使用管理密钥派生的 HMAC，不保存原 IP。限频原子更新并返回 429 / Retry-After；共享网络可能共同触发限额。
 - `POST /api/admin/offers/:id/comments`：同一列表中新增署名 `admin` 的留言，仅管理员可用。`POST /api/admin/comments/:id/delete`：软删除，前端有删除确认；审核员令牌无此权限。删除迁入的旧心得同时清空兼容字段，避免旧推送继续引用。
@@ -174,7 +182,7 @@ npx wrangler deployments list
 
 按授权范围先处理必要迁移，再部署Worker、推送管线。文档同步不自动批准、发送、迁移或部署。生产seed不能用于刷新全部已有记录；新厂商使用定向新增并读回准入、信源和活动状态。
 
-部署用`wrangler deploy --keep-vars --tag <Git短SHA> --message <说明>`标记，凭证区分推送、部署及线上读回。旧部署缺marker时不能只凭时间认定代码对应。Worker回滚不回滚D1迁移，需单独恢复方案；回滚后核对页面/API/后台/台账。
+部署用`npm run deploy -- --tag <Git短SHA> --message "<说明>"`标记，凭证区分推送、部署及线上读回。旧部署缺marker时不能只凭时间认定代码对应。Worker回滚不回滚D1迁移，需单独恢复方案；回滚后核对页面/API/后台/台账。
 
 `verification-queue`500先查Worker/D1查询，不重复调用所有模型。已修复逐ID绑定超过100参数的问题；历史根因和迁移台账修复见[采集事故](incident-2026-10-07-collect.md)。迁移字段若已存在但台账漏记，先验证完整效果，仅补缺失台账，不重复ALTER。
 
@@ -389,9 +397,15 @@ Reddit 匿名 RSS 返回 404。Mac 每 6 小时读取 `relay=mac` 的 Reddit 新
 先在备份副本验证DDL迁移、数据迁移、FK完整性及回滚，再在生产迁移、部署、推送并读回公开目录/API/后台与浏览器筛选。新响应schema=membership-v1，更新identity_public_state.generation失效公开缓存。代码回滚必须先用兼容回滚恢复V1公开指针并核查所有新V2变更；保留新增字段、目录和不可变V2历史，禁止直接回到不识别V2的旧Worker处理新写入。
 
 
+## 公开网页与搜索收录
+
+福利和厂商分别使用 `/offer/<条目编号>`、`/vendor/<平台编号>`，旧编号跳转到现行编号，站点地图为 `/sitemap.xml`，`/robots.txt` 允许读取网页并排除 API。2026-12-29 经管理员批准已打开搜索收录（`wrangler.jsonc` 中 `vars.SEARCH_INDEXING` 为 `on`）。首页、福利页和厂商页使用 `https://ai-yangmao.com` 下的对应规范地址。后台和订阅管理使用首页片段，进入时添加 `noindex`，管理令牌仅放在 `#` 后。API、RSS、日历和不存在或已撤回的条目保留 `noindex`。
+
+如需关闭，将 `vars.SEARCH_INDEXING` 改为 `off`，运行 `npm run build:web` 并重新部署静态首页和 Worker。核对首页、福利页和厂商页均恢复 `X-Robots-Tag: noindex` 和 robots 元标签。
+
 ## D1配额熔断与公开快照
 
-公开快照必须只含已批准字段，由`scripts/build-public-snapshot.ts <受限备份.sqlite> <快照ISO时间> public/public-snapshot.json`生成并随静态资源部署；每次部署保留或更新该资产，原始数据库备份不得上传。`D1_PUBLIC_SNAPSHOT_UNTIL`设置未来时间时，公开启动接口走快照，后台和采集返回只读503，定时任务暂停；期限后重试数据库。明确的D1额度错误也会触发快照退路。
+部署统一使用 `npm run deploy -- --tag <Git短SHA> --message "<说明>"`。命令先构建页面，再用 `scripts/refresh-public-snapshot.ts` 从线上公开接口刷新 `public/public-snapshot.json`，确认文件有效且不超过 24 小时后才调用 Wrangler 并保留变量。任何一步失败都会停止，禁止上传原始数据库备份。`D1_PUBLIC_SNAPSHOT_UNTIL`设置未来时间时，公开启动接口走快照，后台和采集返回只读503，定时任务暂停；期限后重试数据库。明确的D1额度错误也会触发快照退路。
 
 `D1_REPAIR_RELATED_INDEXES=1`使恢复后的调度先幂等创建reviews(offer_id)、leads(offer_id)索引，再执行原任务；0038迁移登记相同索引。不得为节省读取消除身份回填的快照并发保护。判断额度异常先用Cloudflare分析接口取得日/小时/查询热点，避免继续消耗D1；不同adaptive数据集不能算精确占比。当前应急部署与尚待验证事项见[D1恢复凭证](d1-quota-recovery-2026-10-11.md)。
 
@@ -436,3 +450,13 @@ OpenRouter 官方上线公告的 Try it 短链、展开链接与卡片按 [专�
 - 条款变化默认人工确认，最近 30 次全对后改为等待 20 小时。新上架最近 50 次全对后改为立即生效。任一类最近 50 次有两次错误则单独降级。每次运行开始核对已完成结果，管理员修改后批准仅对已提交事实的纠正计错，补证、润色或清空失去依据的美元估值不扣分。拒绝、下架、失去批准状态或撤销计错，自动批准满七天未被纠正计对。
 - 每天查看管理员日报开头。标为免费却仅随付费套餐附送的老条目以 `paid_bundle` 搁置，保留监测原文。日报最多显示本轮八条建议下架，抽查可查理由，须人工下架。开始运行后超过 26 小时未成功完成时，检查 `duty_missing`、本机定时任务和模型登录情况。检查 `duty_runs` 的开始、结束、状态和备注，避免把网页或模型原文写入故障通知。
 - 管理后台「自动关闭抽查 → 值班编辑」查看近七天的依据并撤销。撤销关闭会重开原审核，撤销已上架条目会下架，撤销更新会取消待审提案或恢复原批准字段。等待中的新条目交还人工审核。遇到更新的审核版本时先人工核对，禁止覆盖。
+
+## 按厂商订阅
+
+先应用 `0062_subscriptions.sql`。用密码管理器生成独立的 32 字节随机密钥，安全保存后通过 `npx wrangler secret put SUBSCRIPTION_KEY` 交互写入。不要放进仓库或命令行参数。部署保留密钥。未配置或不足 32 个字符时，群订阅接口返回 503，页面只展示日历和 RSS。
+
+访客在 `#subscribe` 选厂商，空选表示全部。日历和 RSS 在公开条目缓存上筛选，不创建订阅记录。机器人地址用 AES-GCM 加密，另存 HMAC 查重。随机订阅编号经独立用途的 HMAC 生成 128 位管理令牌，库中只存令牌的 SHA-256。每个群成员都能使用消息里的链接修改、暂停或删除此订阅。每个网络每 UTC 日最多发起 5 次新建测试，全站最多 2,000 个订阅。测试失败不留订阅。
+
+`*/10 * * * *` 按下次处理时间取最多 40 个订阅。发送时以首次批准时间为准，无审核记录时用发现时间，活动还未开始则等可领后提醒。每轮只处理到触发前 60 秒，避免漏掉尚未提交的批准。额度重置按发放方时区在事件日结束后 72 小时内仍可补推。申请制也推上架和临期提醒。截止前 72 小时或改期后已进入该窗口时推送，同一条优先报重置，其次报快截止，再报新上架。没有匹配或平台确认成功才推进游标。超时、网络错误、429 或服务端故障留到后续轮次。401、403、404、410 或机器人明确不存在连续三次就暂停。通过管理链接恢复，最多回看 48 小时。D1 只读期间跳过发送。网络超时或平台收件后数据库写入失败可能造成重复。
+
+紧急停发可移除该定时触发器并部署。要同时关闭群机器人接口，安全备份原密钥后用 `npx wrangler secret delete SUBSCRIPTION_KEY` 移除。恢复时必须使用原值，换钥前需要迁移已有密文和管理凭据。要关闭包括日历和 RSS 筛选在内的整个功能，回滚到上线前的 Worker、静态资源和触发器配置，保留订阅表。

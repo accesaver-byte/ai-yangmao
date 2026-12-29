@@ -1,3 +1,4 @@
+import { localDiagnostic } from './diagnostics';
 import { CLOUD_RESET_REASON, isCloudReset } from '../../src/shared/aihot-reset';
 import { randomUUID } from 'node:crypto';
 import {
@@ -6,6 +7,8 @@ import {
   appendedRestriction,
   checkAnswer,
   leadVendor,
+  mentionedVendors,
+  type OtherVendorMatch,
   type DutyPlatform,
   dutyOfficialTier,
   type DutyEntry,
@@ -15,7 +18,6 @@ import {
   type DutyItem,
   type DutyAnswer,
 } from '../../src/shared/duty';
-import { platformMentioned } from '../../src/shared/lead-scope';
 import { verifyDutyPage } from '../../src/worker/duty/provenance';
 import {
   JudgeBreach,
@@ -34,6 +36,7 @@ import { DutyHttpError, type dutyApi } from './api';
 type Api = ReturnType<typeof dutyApi>;
 type Dependencies = {
   api: Api;
+  scout?: () => Promise<void>;
   read: (url: string) => Promise<ReadPage>;
   judge: Judge;
   now: () => number;
@@ -45,6 +48,7 @@ type Decision = {
   state: 'done' | 'waiting' | 'asked' | 'parked' | 'refused' | 'dropped';
   problems: string[];
   more?: boolean;
+  otherVendors?: OtherVendorMatch[];
 };
 type Work = { item: DutyItem; priority: number; vendorId: string | null; candidates?: Candidate[] };
 type Source = Extract<ReadPage, { sourceText: string }>;
@@ -60,6 +64,7 @@ const problemNames: Record<string, string> = {
   date_not_quoted: '原文未证明该日期',
   ended_without_proof: '缺少结束依据',
   incomplete: '缺少必填字段',
+  entry_details: '请先核对完整条款',
   similar_unexplained: '未说明与相似条目的区别',
   official_page_missing: '未找到官方页面',
   official_page_unreadable: '已登记的官方页面读不到',
@@ -140,6 +145,12 @@ export async function workQueue(api: Api, kind: DutyItem['kind']) {
   return items;
 }
 
+function auditAnswer(answer: DutyAnswer) {
+  return {
+    verdict: answer.verdict, reason: answer.reason, deadline: answer.fields?.claimEnd ?? null,
+    quotes: [...new Set([...answer.snippets,...Object.values(answer.aspects).flatMap(a => a.quote ? [a.quote] : [])])],
+  };
+}
 function batches(work: Work[]) {
   const groups = new Map<string, Work[]>();
   for (const row of work.sort((a, b) => a.priority - b.priority)) {
@@ -277,7 +288,7 @@ function missingFacts(old: DutyEntry['terms'], fields: DutyAnswer['fields'], pag
   }
   return [...new Set(missing)];
 }
-export async function runDuty({ api, read, judge, now, log }: Dependencies, opts: Options): Promise<Result> {
+export async function runDuty({ api, scout, read, judge, now, log }: Dependencies, opts: Options): Promise<Result> {
   const stats: DutyStats = {
     seen: 0,
     checked: 0,
@@ -299,11 +310,13 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
   const today = new Date(start).toLocaleDateString('sv-SE', { timeZone: 'America/New_York' });
   const work: Work[] = [];
   let stopped = false;
+  let closeFull = false;
   const vendors = new Map<string, Promise<VendorView>>();
   function loadVendor(id: string) {
     const cached = vendors.get(id);
     if (cached) return cached;
-    const request = api<VendorView>('/vendors/' + encodeURIComponent(id)).catch((error) => {
+    const history = isCloudReset(id, ['reset']) ? '?history=all' : '';
+    const request = api<VendorView>('/vendors/' + encodeURIComponent(id) + history).catch((error) => {
       if (vendors.get(id) === request) vendors.delete(id);
       throw error;
     });
@@ -333,14 +346,14 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     stats.calls++;
     return true;
   };
-  function enqueue(item: DutyItem, priority: number, candidates?: Candidate[]) {
+  function enqueue(item: DutyItem, priority: number, candidates?: Candidate[], vendorId = item.platformId) {
     const due = Date.parse(item.deadline ?? '');
     const urgent = !!item.deadline && item.deadline.slice(0, 10) >= today && due <= start + 72 * 3600000;
     work.push({
       item,
       priority: urgent ? 0 : priority,
-      vendorId: item.platformId ?? (candidates?.length === 1 ? candidates[0].id : null),
-      candidates: candidates && candidates.length > 1 ? candidates : undefined,
+      vendorId,
+      candidates: candidates?.length ? candidates : undefined,
     });
   }
   function firstSocial(item: DutyItem) {
@@ -350,7 +363,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
   async function watch() {
     const offers = await workQueue(api, 'offer');
     const first = (i: DutyItem) => !i.snippets?.length && i.backfillAt ? Date.parse(i.backfillAt) : Infinity;
-    offers.sort((a,b) => first(a) - first(b));
+    const queued = (i: DutyItem) => i.voteReviewAt ? Date.parse(i.voteReviewAt) : Infinity;
+    offers.sort((a,b) => queued(a) - queued(b) || first(a) - first(b));
     const periodic: DutyItem[] = [];
     let backfilled = 0;
     for (let offset = 0; offset < offers.length; offset += 50) {
@@ -360,7 +374,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       }
       const rows = await Promise.all(
         offers.slice(offset, offset + 50).map(async (item) => {
-          if (firstSocial(item)) return { item, state: 'no_baseline' as const };
+          if (item.modelReview || firstSocial(item)) return { item, state: 'no_baseline' as const };
           const page = item.sourceUrl ? await read(item.sourceUrl) : { url: '', error: 'missing' };
           if (expired()) return { item, state: 'deferred' as const };
           return { item, state: pageState(page, item.snippets, item.quotes) };
@@ -373,7 +387,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
           continue;
         }
         stats.checked++;
-        if (state === 'changed') {
+        if (item.modelReview) enqueue(item, 2);
+        else if (state === 'changed') {
           stats.changed++;
           enqueue(item, 2);
         } else if (state === 'no_baseline') {
@@ -406,6 +421,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         directory = undefined;
         throw error;
       }));
+  const otherVendors = new Map<string, OtherVendorMatch[]>();
+  const expanded = new Map<string, Set<string>>();
   const originalCards = new Map<string, string | null>();
   const breaches: string[] = [];
   const reminded = new Set<string>();
@@ -420,11 +437,18 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     sources = new Map<string, Source[]>(),
   ): Promise<'breach' | void> {
     if (expired() || stats.calls >= opts.maxCalls) return;
+    if (closeFull) group = group.filter(({item}) => item.kind === 'offer');
+    if (!group.length) return;
     const id = group[0].vendorId;
-    const named = (ref: string) =>
-      (issues?.[ref] ?? [])
-        .filter((p) => p.startsWith('similar_unexplained:'))
-        .map((p) => p.slice('similar_unexplained:'.length));
+    function named(ref: string) {
+      const keys = expanded.get(ref) ?? new Set<string>();
+      for (const code of issues?.[ref] ?? []) {
+        const match = /^(?:similar_unexplained|entry_details):(.+)$/.exec(code);
+        if (match && !otherVendors.get(ref)?.some(e => e.id === match[1])) keys.add(match[1]);
+      }
+      expanded.set(ref, keys);
+      return [...keys];
+    }
     let vendor = id ? await loadVendor(id) : null;
     if (
       id &&
@@ -468,6 +492,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
             text: pageForModel(p.text, [...(item.snippets ?? []), ...item.quotes]),
           })),
           entries: shown,
+          otherVendors: otherVendors.get(item.ref),
         };
       }),
     );
@@ -496,7 +521,11 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       try {
         const visible = new Set(input.items.flatMap((i) => i.entries.map((e) => e.id)));
         const replies = await judge(input);
-        return replies.map((a) => ({ ...a, differs: a.differs.filter((d) => visible.has(d.entryId)) }));
+        return replies.map((a) => ({
+          ...a,
+          differs: a.differs.filter((d) => visible.has(d.entryId) ||
+            input.items.find(i => i.item.ref === a.ref)?.otherVendors?.some(e => e.id === d.entryId)),
+        }));
       } catch (error) {
         if (!(error instanceof JudgeBreach)) throw error;
         const refs = input.items.map(({ item }) => safeRef(item));
@@ -509,7 +538,12 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         return undefined;
       }
     }
-    async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false): Promise<string[]> {
+    async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false, original?: ReturnType<typeof auditAnswer>): Promise<string[]> {
+      // A directory row is only a pointer. Re-ask with the full record before acting on the selection.
+      if (answer.entryId && answer.verdict !== 'park' &&
+          entries.some(e => e.id === answer.entryId) && !items.some(i => i.entries.some(e => e.id === answer.entryId))) {
+        return ['entry_details:' + answer.entryId];
+      }
       const pages = sources.get(item.ref)!;
       const reassigned = item.kind === 'card' && (cleared.has(item.ref) || switched.has(item.ref));
       if (
@@ -711,6 +745,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         item: { ref, revision },
         ...(item.kind === 'lead' || reassigned ? { vendorId: id } : {}),
         answer: decision,
+        ...(original ? {original} : {}),
         pages: pages.map(({ sourceText, sourceFetch }) => ({ sourceText, sourceFetch })),
       };
       return serialize(id, async () => {
@@ -719,7 +754,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         for (let round = 1; ; round++) {
           response = await api<Decision>('/decisions', body);
           if (!response.more) break;
-          if (round === 3) throw new IncompleteDecision();
+          if (round === (item.kind === 'lead' ? 5 : 3)) throw new IncompleteDecision();
           if (expired()) return [];
         }
         if (['waiting', 'asked', 'done'].includes(response.state)) {
@@ -732,6 +767,8 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
           stats.left--;
           return [];
         }
+        if (response.otherVendors?.length) otherVendors.set(ref, response.otherVendors);
+        if (response.problems.includes('cap:close')) closeFull = true;
         return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
       });
     }
@@ -745,6 +782,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       const { item } = row,
         ref = item.ref;
       const answer = answers.find((a) => a.ref === ref) ?? parked(ref);
+      const original = auditAnswer(answer);
       let errors = await submit(item, answer, attempt < 2);
       if (
         attempt === 2 &&
@@ -788,7 +826,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         switchTo = errors[0].startsWith('vendor_is:') ? errors[0].slice(10) : null;
       if (attempt === 2 || (wrong && cleared.has(ref)) || (switchTo && switched.has(ref))) {
         log(JSON.stringify({ ref, refused: errors }));
-        await submit(item, { ...parked(ref), reason: '核对未通过：' + errors.map(problemText).join('；') });
+        await submit(item, { ...parked(ref), reason: '核对未通过：' + errors.map(problemText).join('；') }, false, original);
         continue;
       }
       if (wrong) cleared.add(ref);
@@ -816,6 +854,11 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     throw error;
   }
   try {
+    try {
+      await scout?.();
+    } catch {
+      log('scout_failed');
+    }
     while (!expired() && (await api<{ more: boolean }>('/settle', { runId })).more) {
       /* settle two at a time */
     }
@@ -829,16 +872,14 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       if (!item.platformId) cleared.add(item.ref);
       enqueue(item, 1);
     }
-    for (const item of leads)
-      enqueue(
-        item,
-        3,
-        item.platformId
-          ? undefined
-          : platforms
-              .filter((p) => platformMentioned(item.title + ' ' + item.text, p))
-              .map(({ id, name, aliases }) => ({ id, name, aliases })),
-      );
+    for (const item of leads) {
+      const issuers = item.platformId ? [] : mentionedVendors(item, platforms, true);
+      const vendorId = item.platformId ?? (issuers.length === 1 ? issuers[0].id : null);
+      const hints = vendorId
+        ? undefined
+        : mentionedVendors(item, platforms).map(({ id, name, aliases }) => ({ id, name, aliases }));
+      enqueue(item, 3, hints, vendorId);
+    }
     stats.left += work.length;
     const queue = batches(work);
     let consecutive = 0;
@@ -848,15 +889,19 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
       while (queue[0]?.[0].priority === priority && wave.length < Math.min(4, opts.maxCalls - stats.calls))
         wave.push(queue.shift()!);
       const results = await Promise.allSettled(
-        wave.map((group) =>
-          review(group).catch((error) => {
+        wave.map((group) => {
+          const sources = new Map<string, Source[]>();
+          return review(group, 0, undefined, sources).catch((error) => {
             if (error instanceof JudgeUnavailable) stopped = true;
             const { code } = failure(error);
             const refs = group.map(({ item }) => safeRef(item));
-            log(JSON.stringify({ refs, error: code }));
+            const content = group.flatMap(({ item }) => [
+              item.title, item.text, ...item.quotes, ...(sources.get(item.ref) ?? []).map(p => p.sourceText),
+            ]);
+            log(JSON.stringify({ refs, error: code, ...localDiagnostic(error, content) }));
             throw error;
-          }),
-        ),
+          });
+        }),
       );
       // Count in dispatch order, independent of network completion order.
       for (const r of results) {
@@ -880,7 +925,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
     result.ok = false;
     const { code, note } = failure(error);
     result.note = note;
-    log(JSON.stringify({ phase: 'run', error: code }));
+    log(JSON.stringify({ phase: 'run', error: code, ...localDiagnostic(error) }));
   } finally {
     if (breaches.length) {
       const notice =
@@ -895,7 +940,7 @@ export async function runDuty({ api, read, judge, now, log }: Dependencies, opts
         break;
       } catch (error) {
         const { code, note } = failure(error);
-        log(JSON.stringify({ phase: 'finish', attempt, error: code }));
+        log(JSON.stringify({ phase: 'finish', attempt, error: code, ...localDiagnostic(error) }));
         if (attempt === 2 && result.ok) {
           result.ok = false;
           result.note ??= '收尾失败，' + note;

@@ -1,5 +1,8 @@
+import {voteCheckCounts} from './votes';
+import {TYPE_L} from '../shared/offer-labels';
 import {dutyDigest} from './duty/owner';
 import {resetPreview,claimReset} from './reset-notices';
+import {peerSource} from '../shared/reset-crosscheck';
 import {noticeAlarms} from './notice-alarms';
 import {aiHotResetProfileForSource,CLOUD_RESET_REASON} from '../shared/aihot-reset';
 import { parseDiscordChannelLink, registerDiscordPublisher, unmappedDiscordOrigins } from './discord-publishers';
@@ -33,12 +36,13 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import * as s from '../db/schema';
 import { claimDeadline, claimEndAt, isClaimable, liveStatus, missingEvidence } from '../shared/lifecycle';
-import { offerIn } from '../shared/ingest';
+import { offerIn, normalizeDeadline } from '../shared/ingest';
 import { SECTIONS, blocking, checkOffer } from '../shared/spec';
 import { haoScore } from '../shared/score';
 import { officialTier, officialReviewDue } from '../shared/official-review';
 import { sameBenefit } from '../shared/dedupe';
 import { parseValuation } from '../shared/valuation';
+import {offerUrl} from '../shared/public-links';
 import { offerRefFromInput } from '../shared/offer-ref';
 import { sourceHealthReason, sourceUnhealthy } from '../shared/source-health';
 import type { Env } from './index';
@@ -59,7 +63,6 @@ export function shortCode(id: string): string {
   return (h >>> 0).toString(36).padStart(4, '0').slice(-4);
 }
 
-const TYPE_L: Record<string, string> = { new: '注册新人礼', trial: '应用尝鲜', free: '限时免费开放', perk: '会员福利', topup: '充值赠送', gift: '会员免费送', standing: '常驻免费额度', apply: '申请制' };
 const md = (d: string) => `${Number(d.slice(5, 7))}月${Number(d.slice(8, 10))}日`;
 function endText(o: OfferRow) {
   const date = claimDeadline(o);
@@ -76,7 +79,7 @@ function view(o: OfferRow, platformName: string, now = new Date()) {
     steps: o.steps, models: o.models ?? [], tags: o.tags ?? [], publishedAt: o.publishedAt ?? null, lastVerifiedAt:o.lastVerifiedAt??null, modalities: o.modalities, usdEstimate: o.usdEstimate, usdMax: o.usdMax ?? null, valuation: parseValuation(o.valuation), adminNote: o.adminNote ?? null, reviewMemo: o.reviewMemo ?? null, officialReview: o.officialReview ?? null, suggestion: o.reviewSuggestion ?? null,
     // 上架前检查：缺了哪些字段、影响哪些栏目（规格见 src/shared/spec.ts）
     checks: checkOffer(o, now).map(i => ({ ...i, sections: i.sections.map(k => SECTIONS[k]) })),
-    link: `https://ai-yangmao.com/#${o.reviewState === 'pending' ? 'admin-offer-' : 'offer-'}${encodeURIComponent(o.id)}`,
+    link: o.reviewState === 'approved' ? offerUrl(o.id) : `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(o.id)}`,
   };
 }
 
@@ -155,9 +158,47 @@ admin.post('/fast-track/:id/reconcile', async c => {
 admin.post('/fast-track/:id/retry', async c => {
   try { return c.json(await retryFastTrack(c.env, c.req.param('id'))); } catch (error) { return fastTrackError(c, error); }
 });
+import { siteUrl } from '../shared/promo';
+import { peerConfig } from '../shared/scout';
+admin.delete('/sources/:id',async c=>{
+  if(c.get('role')!=='admin')return c.json({error:'仅管理员可删除帮助栏目'},403);
+  const change=await c.env.DB.prepare("delete from sources where kind='help_index' and id=?").bind(c.req.param('id')).run();
+  return change.meta.changes?c.json({ok:true}):c.json({error:'没有这个帮助栏目'},404);
+});
 admin.post('/sources', async c => {
+  const input = await c.req.json().catch(() => null);
+  if(input?.kind==='help_index'){
+    if(c.get('role')!=='admin')return c.json({error:'仅管理员可登记帮助栏目'},403);
+    const value=z.object({platformId:z.string().min(1),url:z.url({protocol:/^https$/}).refine(u=>!!siteUrl(u))}).safeParse(input);
+    if(!value.success)return c.json({error:'帮助栏目配置不正确'},400);
+    const id='help-'+crypto.randomUUID();
+    const change=await c.env.DB.prepare(`insert into sources(id,platform_id,kind,url,tier)
+      select ?,id,'help_index',?,'lead' from platforms where id=? and status='approved'
+      and not exists(select 1 from sources where url=? and kind='help_index')`)
+      .bind(id,value.data.url,value.data.platformId,value.data.url).run();
+    return change.meta.changes?c.json({id},201):c.json({error:'栏目已存在或厂商未准入'},409);
+  }
+  if (input?.kind === 'peer') {
+    if (c.get('role') !== 'admin') return c.json({ error: '仅管理员可登记外部清单' }, 403);
+    const parsed = z.object({ url: z.url({ protocol: /^https$/ }), config: peerConfig }).safeParse(input);
+    if (!parsed.success) return c.json({ error: '外部清单配置不正确' }, 400);
+    const id = crypto.randomUUID();
+    const result = await c.env.DB.prepare("insert into sources(id,kind,url,tier,config) select ?,'peer',?,'lead',? where not exists(select 1 from sources where url=?)")
+      .bind(id, parsed.data.url, JSON.stringify(parsed.data.config), parsed.data.url).run();
+    return result.meta.changes ? c.json({ id }, 201) : c.json({ error:'信源已存在' },409);
+  }
+  if (input?.kind === 'reset_peer') {
+    if (c.get('role') !== 'admin') return c.json({ error: '仅管理员可配置外部重置记录' }, 403);
+    const parsed = peerSource.extend({tier:z.literal('lead').optional()}).safeParse(input);
+    if (!parsed.success) return c.json({ error: '外部重置记录配置无效' }, 400);
+    const id = 'reset-peer-' + crypto.randomUUID();
+    const saved = await c.env.DB.prepare(`INSERT INTO sources(id,kind,tier,url,config)
+      SELECT ?1,'reset_peer','lead',?2,?3 WHERE NOT EXISTS(SELECT 1 FROM sources WHERE url=?2) RETURNING id`)
+      .bind(id,parsed.data.url,JSON.stringify(parsed.data.config)).first();
+    return saved ? c.json({id},201) : c.json({error:'信源已登记'},409);
+  }
   const body = z.object({ platformId: z.string().min(1), url: z.url().refine(u => /^https:\/\//.test(u), '只收 https 链接'),
-    kind: z.enum(['web_list', 'rss', 'json']), tier: z.enum(['site', 'docs', 'official', 'staff']) }).safeParse(await c.req.json().catch(() => null));
+    kind: z.enum(['web_list', 'rss', 'json']), tier: z.enum(['site', 'docs', 'official', 'staff']) }).safeParse(input);
   if (!body.success) return c.json({ error: '信源资料不正确', issues: body.error.issues }, 400);
   const d = db(c.env);
   const [platform] = await d.select({ id: s.platforms.id }).from(s.platforms).where(eq(s.platforms.id, body.data.platformId));
@@ -314,7 +355,7 @@ admin.post('/offers/:ref/:action{approve|reject}', async c => {
   const [proposal] = await d.select().from(s.offerProposals).where(eq(s.offerProposals.offerId, o.id));
   if (body.expectedReviewVersion && body.expectedReviewVersion !== (proposal?.updatedAt ?? o.updatedAt)) return c.json({ error: '内容已更新，请刷新这条活动后再审核' }, 409);
   if (o.reviewState !== 'pending' && !proposal) return c.json({ error: '这条活动目前没有待审核内容' }, 409);
-  const candidate = proposal ? proposalOffer(o, proposal.candidate) : o;
+  const candidate = normalizeDeadline(proposal ? proposalOffer(o, proposal.candidate) : o);
   const catalog = action==='approve' && candidate.membershipRequirement ? await readMembershipCatalog(c.env.DB) : undefined;
   if (action === 'approve') {
     const issue = await publicationError(c.env, candidate,{original:o,catalog});
@@ -353,7 +394,7 @@ admin.post('/offers/:ref/:action{approve|reject}', async c => {
       await d.delete(s.offerProposals).where(and(eq(s.offerProposals.offerId,o.id),eq(s.offerProposals.updatedAt,proposal.updatedAt)));
     }
   } else {
-    const changed = await d.update(s.offers).set({ reviewState: action === 'approve' ? 'approved' : 'rejected', ...(action === 'approve' ? { lastVerifiedAt: nowIso, verifyResult: '审核员确认官方证据' } : {}), updatedAt: nowIso }).where(and(eq(s.offers.id, o.id), eq(s.offers.reviewState, 'pending'), eq(s.offers.updatedAt,o.updatedAt),membershipGuard)).returning({id:s.offers.id});
+    const changed = await d.update(s.offers).set({ reviewState: action === 'approve' ? 'approved' : 'rejected', ...(action === 'approve' ? { endKind: candidate.endKind, lastVerifiedAt: nowIso, verifyResult: '审核员确认官方证据' } : {}), updatedAt: nowIso }).where(and(eq(s.offers.id, o.id), eq(s.offers.reviewState, 'pending'), eq(s.offers.updatedAt,o.updatedAt),membershipGuard)).returning({id:s.offers.id});
     if (!changed.length) return c.json({error:'这条活动已被更新或处理，请刷新后重试'},409);
   }
   // Proposal rejection already wrote its audit in the same transaction as memory and deletion.
@@ -418,7 +459,8 @@ admin.post('/offers/:ref/edit', async c => {
   const [proposal] = await d.select().from(s.offerProposals).where(eq(s.offerProposals.offerId, o.id));
   if (body?.expectedReviewVersion && body.expectedReviewVersion !== (proposal?.updatedAt ?? o.updatedAt)) return c.json({ error: '内容已更新，请刷新这条活动后再审核' }, 409);
   const base = proposal ? proposalOffer(o, proposal.candidate) : o;
-  const candidate = { ...base, ...patch.data } as OfferRow;
+  const candidate = normalizeDeadline({ ...base, ...patch.data } as OfferRow);
+  if (candidate.endKind !== base.endKind) patch.data.endKind = candidate.endKind;
   const catalog=body?.approve&&candidate.membershipRequirement?await readMembershipCatalog(c.env.DB):undefined;
   const membershipGuard=membershipCatalogGuard(Object.hasOwn(patch.data,'membershipRequirement')?candidate.membershipRequirement?.catalogRevision:catalog?.revision);
   const valid = validateStoredOffer(candidate);
@@ -604,6 +646,11 @@ admin.post('/leads/:id/:action{dismiss|reviewing|retry}', async c => {
   if(!['new','reviewing'].includes(l.status)||body.expectedVersion!==leadReviewVersion(l))return c.json({error:'线索版本已变化或缺少版本，请刷新后处理'},409);
   if(l.resolution?.identityTaskIds?.length)return c.json({error:'请使用身份任务或拒绝决定的显式重开接口'},409);
   const resolution:LeadResolution={status:action==='dismiss'?'closed':'retry',jobId:crypto.randomUUID(),attempts:0,inconclusive:0,checkedAt:new Date().toISOString(),nextAttemptAt:action==='dismiss'?null:new Date().toISOString(),reason:String(body.reason??(action==='dismiss'?'管理员忽略线索':ADMIN_RETRY_REASON)).slice(0,1000),queries:[],candidates:[]};
+  if (action !== 'dismiss' && (l.origin === 'peer' || l.origin === 'promo')) {
+    resolution.status = 'manual';
+    resolution.nextAttemptAt = null;
+    resolution.reason = '交回值班编辑核对';
+  }
   if(action==='dismiss'){
     const ownerLabel=ownerRejectInput(body as {reasonCategory?:unknown;reasonCode?:unknown});
     if(!ownerLabel)return c.json({error:'请选择拒绝类别'},400);
@@ -646,7 +693,8 @@ admin.post('/sources/:id/enabled', async c => {
   const body = z.object({ on: z.boolean(), reason: z.string().trim().min(2).max(500) }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: '请写明停用或恢复的理由' }, 400);
   const at = new Date().toISOString();
-  const row = await c.env.DB.prepare(`UPDATE sources SET enabled=?, config=json_set(config,'$.enabledChange',json(?)) WHERE id=? RETURNING id, enabled`)
+  const row = await c.env.DB.prepare(`UPDATE sources SET enabled=?, config=json_set(
+    CASE WHEN kind='reset_peer' AND enabled=0 THEN json_remove(config,'$.failedAt','$.events') ELSE config END,'$.enabledChange',json(?)) WHERE id=? RETURNING id, enabled`)
     .bind(body.data.on ? 1 : 0, JSON.stringify({ on: body.data.on, reason: body.data.reason, by: c.get('who'), at }), c.req.param('id')).first<{ id: string; enabled: number }>();
   if (!row) return c.json({ error: '没有这个信源' }, 404);
   return c.json({ ok: true, enabled: !!row.enabled });
@@ -714,6 +762,7 @@ export function buildNotice(env:Env,kind:NoticeKind|'reset',channel:NoticeChanne
 }
 async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeChannel, now:Date) {
   const d = db(env);
+  const usage = channel === 'telegram' && kind === 'digest' ? d1Usage(env) : null;
   // Coarse indexed date range covers all source time zones. Exact checks follow below.
   const from=new Date(+now-86400000).toISOString().slice(0,10),to=new Date(+now+4*86400000).toISOString().slice(0,10);
   const window=kind==='urgent'?sql`claim_end BETWEEN ${from} AND ${to}`:undefined;
@@ -774,6 +823,11 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const blocked = new Set(inFlight.flatMap(delivery => ((delivery.payload as { marks?: NoticeMark[] }).marks ?? []).map(key)));
   marks = marks.filter(mark => !blocked.has(key(mark)) && !blockedItems.has(mark.offerId)).sort((a, b) => key(a).localeCompare(key(b)));
   for (const stage of Object.keys(out) as NoticeStage[]) out[stage] = out[stage].filter(item => marks.some(mark => mark.offerId === item.id && mark.stage === stage));
+  // Keep both receipt marks, but display a near-expiry listing only once.
+  if(channel==='telegram'&&kind==='digest'){
+    const ending=new Set(out.ending.map(o=>o.id));
+    out.new=out.new.filter(o=>!ending.has(o.id));
+  }
   // 飞书日报：三个榜，都按薅度分排。
   //   今日专题（原常驻榜）：按日轮换类型（新人礼、会员福利、常驻额度、限时免费…），每个专题取 5 条（每天都排，不记推送）
   //   新星榜：最近 14 天新上架、还没推送过的取前 3（没选上的之后还有机会）
@@ -821,22 +875,12 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const [lastCollect] = kind === 'digest' && channel === 'telegram'
     ? await d.select({ stats: s.runs.stats }).from(s.runs).where(eq(s.runs.kind, 'collect')).orderBy(desc(s.runs.startedAt)).limit(1) : [];
   const coverageDegraded = !!lastCollect?.stats?.coverageDegraded || (Array.isArray(lastCollect?.stats?.errors) && lastCollect.stats.errors.length > 0);
-  // D1 读取超过免费额度 70%：推给 Telegram（日报检查，UTC 同一天只推一次）
-  let d1Alert: { rowsRead: number; limit: number;custom:boolean } | null = null;
-  if (channel === 'telegram' && kind==='digest') {
-    const u = await d1Usage(env);
-    if (u.rowsRead != null && u.rowsRead > u.limits.rowsRead * 0.7) {
-      const today = now.toISOString().slice(0, 10);
-      const sentToday = (await d.select({ payload: s.deliveries.payload, createdAt: s.deliveries.createdAt }).from(s.deliveries)
-        .where(and(eq(s.deliveries.channel, 'telegram'), inArray(s.deliveries.status, ['sent', 'pending', 'unknown']))).orderBy(desc(s.deliveries.createdAt)).limit(60))
-        .filter(x => x.createdAt.slice(0, 10) === today && (x.payload as { d1Alert?: unknown }).d1Alert);
-      if (!sentToday.length) d1Alert = { rowsRead: u.rowsRead, limit: u.limits.rowsRead, custom: !!env.D1_DAILY_READ_LIMIT };
-    }
-  }
   // 审核提醒按对象身份去重，不能用“待审总数没增加”吞掉替换进来的新条目。
   type ReviewAlert = { key: string; title: string; state: string; url: string; deadline?:string|null; priority?: number;eventId?:string;taskId?:string;materialRevision?:number };
   let reviewAlerts: ReviewAlert[] = [];
-  let leadBacklog = 0, reviewCount=0;
+  let leadBacklog = 0, reviewCount=0, unseenDuty=0;
+  const {queued:voteChecks,held}=channel==='telegram'&&kind==='digest'?await voteCheckCounts(env.DB):{queued:0,held:[]};
+  const duty=channel==='telegram'&&kind==='digest'?await dutyDigest(env.DB,now,held):null;
   if (channel === 'telegram') {
     const announced = new Set(inFlight.flatMap(r => ((r.payload as { reviewAlerts?: ReviewAlert[] }).reviewAlerts ?? []).map(a=>a.key)));
     const awaiting = await d.select().from(s.offers).where(and(eq(s.offers.reviewState, 'pending'),window,sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offers.id)`)).orderBy(s.offers.discoveredAt);
@@ -848,13 +892,28 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
     awaiting.sort((a,b)=>reviewRank(a)-reviewRank(b));
     const proposals = await d.select().from(s.offerProposals).where(and(kind==='urgent'?sql`json_extract(candidate,'$.claimEnd') BETWEEN ${from} AND ${to}`:undefined,
       sql`NOT EXISTS(SELECT 1 FROM benefit_entities e WHERE e.canonical_offer_id=offer_proposals.offer_id)`));
-    const covered=kind==='digest'?(await env.DB.prepare(`SELECT ref,task_id FROM duty_decisions d WHERE state IN ('waiting','asked','parked')
-      AND (state!='parked' OR created_at>? OR (SELECT count(*) FROM duty_decisions x WHERE x.ref=d.ref AND x.revision=d.revision AND x.state='parked')>=3)
-      AND NOT (state='parked' AND (ref LIKE 'lead:%' OR ref LIKE 'card:%') AND (
-        EXISTS(SELECT 1 FROM json_each(d.detail_json,'$.problems') WHERE value='reset')
+    // Do not consume review events for work summarized by count. It must still be
+    // deliverable if the editor hands it back, including on the third deferral.
+    const editor=!!duty||!!env.DUTY_TOKEN;
+    const decisions=editor?(await env.DB.prepare(`SELECT ref,task_id,state,revision,created_at,
+      count(*) OVER (PARTITION BY ref,revision,state) attempts,
+      (EXISTS(SELECT 1 FROM json_each(d.detail_json,'$.problems') WHERE value='reset')
         OR instr(coalesce(json_extract(d.detail_json,'$.answer.reason'),''),?)>0
-        OR coalesce(json_extract(d.detail_json,'$.answer.reason'),'') LIKE 'reset%'))`).bind(new Date(+now-72*3600_000).toISOString(),CLOUD_RESET_REASON).all<{ref:string;task_id:string|null}>()).results:[];
-    const hidden=new Set(covered.flatMap(x=>x.task_id?[x.ref,'card:'+x.task_id]:[x.ref]));
+        OR coalesce(json_extract(d.detail_json,'$.answer.reason'),'') LIKE 'reset%') reset
+      FROM duty_decisions d WHERE state IN ('waiting','asked','parked','undone')
+      AND (ref LIKE 'card:%' OR ref LIKE 'lead:%' OR task_id IS NOT NULL)
+      ORDER BY created_at DESC,d.rowid DESC`).bind(CLOUD_RESET_REASON)
+      .all<{ref:string;task_id:string|null;state:string;revision:string;created_at:string;attempts:number;reset:number}>()).results:[];
+    const owner=new Set<string>(),hidden=new Set<string>(),seen=new Set<string>();
+    for(const decision of decisions){
+      const refs=decision.task_id?[decision.ref,'card:'+decision.task_id]:[decision.ref];
+      for(const ref of refs){
+        if(seen.has(ref))continue;
+        seen.add(ref);
+        if(decision.state==='undone'||decision.state==='parked'&&(decision.reset||decision.attempts>=3))owner.add(ref);
+        else if(decision.state!=='parked'||Date.parse(decision.created_at)>+now-72*3600_000)hidden.add(ref);
+      }
+    }
     const unresolved = (await d.select().from(s.leads).where(inArray(s.leads.status,['new','reviewing']))).filter(l=>!hidden.has('lead:'+l.id));
     leadBacklog = unresolved.length;
     const leadEnds=new Map((await env.DB.prepare("SELECT subject_id,deadline FROM screening_items WHERE subject_kind='lead' AND subject_id IN (SELECT value FROM json_each(?)) AND deadline IS NOT NULL").bind(JSON.stringify(unresolved.map(l=>String(l.id)))).all<{subject_id:string;deadline:string}>()).results.map(r=>[r.subject_id,r.deadline]));
@@ -868,26 +927,43 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
       ...(await identityReviewAlerts(env.DB,[...announced,...inherited.announcedReviewKeys])).filter(a=>!hidden.has('card:'+a.taskId)),
       ...awaiting.map(o=>({ deadline:reviewDeadline(o), key: o.officialReview && (o.officialReview.status === 'matched' || (o.officialReview.status!=='checking'&&!o.officialReview.nextAttemptAt)) ? `offer:${o.id}:official:${o.officialReview.jobId}` : `offer:${o.id}`, priority: reviewRank(o), title: `[${shortCode(o.id)}] ${o.title}`, state: o.officialReview?.status==='unresolved'&&!o.officialReview.nextAttemptAt?'官方复核待人工核对':'待审', url: `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(o.id)}` })),
       ...proposals.filter(p=>p.diff.some(x=>isReviewField(x.field))).map(p=>({ deadline:reviewDeadline(p.candidate), key: `proposal:${p.offerId}:${JSON.stringify(p.diff)}`, priority: 2, title: String(p.candidate.title ?? p.offerId), state: '条款更新待审', url: `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(p.offerId)}` })),
-      ...unresolved.filter(l=>!l.resolution?.identityTaskIds?.length&&(leadEnds.has(String(l.id))||leadPriority(l)<=1||l.resolution?.status==='manual')).sort((a,b)=>leadPriority(a)-leadPriority(b)||b.id-a.id).map(l=>({ deadline:leadEnds.get(String(l.id)), key: `lead:${l.id}:${l.resolution?.status==='manual'?'manual:'+l.resolution.jobId:l.status}`, priority: wechatHandoff(l) ? 0 : 1, title: `#${l.id} ${l.title ?? ''}`, state: wechatHandoff(l) ? '⚡ 公众号福利：点开一键快速上架' : l.status==='reviewing' ? (l.resolution?.status==='manual'?'线索待你判断':'线索正在自动复核') : '重要线索，尚未研判', url: 'https://ai-yangmao.com/#admin' })),
+      ...unresolved.filter(l=>!l.resolution?.identityTaskIds?.length&&(owner.has('lead:'+l.id)||leadEnds.has(String(l.id))||leadPriority(l)<=1||l.resolution?.status==='manual')).sort((a,b)=>leadPriority(a)-leadPriority(b)||b.id-a.id).map(l=>({ deadline:leadEnds.get(String(l.id)), key: `lead:${l.id}:${l.resolution?.status==='manual'?'manual:'+l.resolution.jobId:l.status}`, priority: wechatHandoff(l) ? 0 : 1, title: `#${l.id} ${l.title ?? ''}`, state: wechatHandoff(l) ? '⚡ 公众号福利：点开一键快速上架' : l.status==='reviewing' ? (l.resolution?.status==='manual'?'线索待你判断':'线索正在自动复核') : '重要线索，尚未研判', url: 'https://ai-yangmao.com/#admin' })),
     ].filter(a=>!announced.has(a.key));
     const end=(a:ReviewAlert)=>a.deadline?Date.parse(a.deadline):Infinity;
     if(kind==='urgent')reviewAlerts=reviewAlerts.filter(a=>end(a)>+now&&end(a)<=+now+72*3600_000);
     const sentKeys=await env.DB.prepare('SELECT key FROM review_notice_keys WHERE key IN (SELECT value FROM json_each(?))').bind(JSON.stringify(reviewAlerts.map(a=>a.key))).all<{key:string}>();
     for(const row of sentKeys.results)announced.add(row.key);
     reviewAlerts=reviewAlerts.filter(a=>!announced.has(a.key)).sort((a,b)=>end(a)-end(b)||(a.priority??2)-(b.priority??2));
+    if(editor)reviewAlerts=reviewAlerts.filter(alert=>{
+      const ref=alert.taskId?'card:'+alert.taskId:alert.key.match(/^lead:\d+/)?.[0];
+      if(!ref||owner.has(ref)||alert.priority===0||alert.state==='条款变更待审')return true;
+      if(!seen.has(ref))unseenDuty++;
+      return false;
+    });
     reviewCount=reviewAlerts.length;
-    reviewAlerts=reviewAlerts.slice(0,10);
+    reviewAlerts=reviewAlerts.slice(0,8);
   }
   const urgent=kind==='urgent'&&channel==='telegram';
-  const busy=inFlight.map(r=>r.payload as {alarmAlerts?:{key:string}[]});
-  const alarmAlerts=urgent?(await noticeAlarms(env,now)).alarmAlerts.filter(a=>!busy.some(b=>b.alarmAlerts?.some(x=>x.key===a.key))):[];
+  const busy=inFlight.map(r=>r.payload as {alarmAlerts?:{key:string;incidentKey?:string}[]});
+  const alarmAlerts=urgent?(await noticeAlarms(env,now)).alarmAlerts.filter(a=>!busy.some(b=>b.alarmAlerts?.some(x=>(x.incidentKey??x.key)===(a.incidentKey??a.key)))):[];
   const healthSummary=channel==='telegram'&&kind==='digest'?(await healthReport(env,now,true)).healthSummary:'';
   marks=marks.map(mark=>{const e=identities.get(mark.offerId);return e?{...mark,...identityGuard(e),eventKey:mark.eventKey??`offer:${e.id}:${e.publication_revision}:${mark.stage}:${channel}`}:mark;});
   const itemIds=new Set(Object.values(out).flat().map(o=>o.id));const identityGuards=[...identities.values()].filter(e=>itemIds.has(e.canonical_offer_id)).map(identityGuard);
+  // D1 读取超过免费额度 70%：推给 Telegram（日报检查，UTC 同一天只推一次）
+  let d1Alert: { rowsRead: number; limit: number;custom:boolean } | null = null;
+  if (usage) {
+    const u = await usage;
+    if (u.rowsRead != null && u.rowsRead > u.limits.rowsRead * 0.7) {
+      const today = now.toISOString().slice(0, 10);
+      const sentToday = (await d.select({ payload: s.deliveries.payload, createdAt: s.deliveries.createdAt }).from(s.deliveries)
+        .where(and(eq(s.deliveries.channel, 'telegram'), inArray(s.deliveries.status, ['sent', 'pending', 'unknown']))).orderBy(desc(s.deliveries.createdAt)).limit(60))
+        .filter(x => x.createdAt.slice(0, 10) === today && (x.payload as { d1Alert?: unknown }).d1Alert);
+      if (!sentToday.length) d1Alert = { rowsRead: u.rowsRead, limit: u.limits.rowsRead, custom: !!env.D1_DAILY_READ_LIMIT };
+    }
+  }
   const noChanges = !alarmAlerts.length && !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
   const empty=noChanges&&!(kind==='digest'&&channel==='telegram');
-  const duty=channel==='telegram'&&kind==='digest'?await dutyDigest(env.DB,now):null;
-  return { kind, channel, duty, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
+  return { kind, channel, duty, voteChecks, unseenDuty, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
 }
 
 const wechatHandoff=(l:{resolution?:{status?:string;reason?:string}|null})=>l.resolution?.status==='manual'&&!!l.resolution.reason?.startsWith(WECHAT_FAST_TRACK_REASON);
@@ -922,7 +998,7 @@ export async function claimNotice(env:Env,kind:NoticeKind|'reset',channel:Notice
   }
   const content = JSON.stringify({ kind: notice.kind, channel: notice.channel,
     ...(frozen?{digestDay:(frozen as {digestDay?:string}).digestDay,digestRevision:(frozen as {digestRevision?:number}).digestRevision}:{}),
-    alarmKeys:notice.alarmAlerts?.map(a=>[a.key,a.revision]),marks: notice.marks, reviewKeys: notice.reviewAlerts.map(a=>a.key),
+    alarmKeys:notice.alarmAlerts?.map(a=>[a.incidentKey??a.key,a.revision]),marks: notice.marks, reviewKeys: notice.reviewAlerts.map(a=>a.key),
     ...(!notice.marks.length && !notice.reviewAlerts.length ? { day, pendingCount: notice.pendingCount,
       suggestAutoPublish: notice.suggestAutoPublish, needsVerificationCount: notice.needsVerificationCount, coverageDegraded: notice.coverageDegraded } : {}) });
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
@@ -934,10 +1010,10 @@ export async function claimNotice(env:Env,kind:NoticeKind|'reset',channel:Notice
     SELECT ?1,?2,?3,?4,?5,?6,?6 WHERE ${deliveryIdentityGuard} AND ${editionGuard}
     AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.reviewAlerts') a JOIN review_notice_keys k ON k.key=a.value->>'key')
     AND NOT EXISTS(SELECT 1 FROM json_each(?5,'$.alarmAlerts') a WHERE
-      coalesce((SELECT revision FROM notice_incidents WHERE key=a.value->>'key'),0)<>a.value->>'revision')
+      coalesce((SELECT revision FROM notice_incidents WHERE key=coalesce(a.value->>'incidentKey',a.value->>'key')),0)<>a.value->>'revision')
     AND NOT EXISTS (
       SELECT 1 FROM deliveries prior WHERE prior.channel=?3 AND prior.status IN ('pending','unknown') AND (
-        EXISTS (SELECT 1 FROM json_each(prior.payload,'$.alarmAlerts') a,json_each(?5,'$.alarmAlerts') b WHERE a.value->>'key'=b.value->>'key')
+        EXISTS (SELECT 1 FROM json_each(prior.payload,'$.alarmAlerts') a,json_each(?5,'$.alarmAlerts') b WHERE coalesce(a.value->>'incidentKey',a.value->>'key')=coalesce(b.value->>'incidentKey',b.value->>'key'))
         OR EXISTS (SELECT 1 FROM json_tree(prior.payload,'$.items') old_item, json_tree(?5,'$.items') new_item
           WHERE old_item.key='id' AND new_item.key='id' AND coalesce((SELECT root.canonical_offer_id FROM benefit_entities old JOIN benefit_entities root ON root.id=old.merged_into WHERE old.canonical_offer_id=old_item.value AND old.state='merged'),old_item.value)=new_item.value)
         OR EXISTS (SELECT 1 FROM json_each(prior.payload,'$.marks') old_mark,json_tree(?5,'$.items') new_item WHERE new_item.key='id' AND coalesce((SELECT root.canonical_offer_id FROM benefit_entities old JOIN benefit_entities root ON root.id=old.merged_into WHERE old.canonical_offer_id=json_extract(old_mark.value,'$.offerId') AND old.state='merged'),json_extract(old_mark.value,'$.offerId'))=new_item.value)
@@ -970,7 +1046,7 @@ async function recordDeliveryResult(env:Env,delivery:typeof s.deliveries.$inferS
     FROM json_each(?2) a WHERE r.product=a.value->>'product' AND r.event_id=a.value->>'eventId' AND ${gate}`)
     .bind(now,JSON.stringify(notice.resetAlerts),delivery.id));
   if(notice.alarmAlerts?.length)statements.push(env.DB.prepare(`INSERT INTO notice_incidents(key,since,text_zh,sent_at,active,revision)
-    SELECT value->>'key',value->>'since',value->>'textZh',?1,value->>'active',(value->>'revision')+1 FROM json_each(?2) WHERE ${gate}
+    SELECT coalesce(value->>'incidentKey',value->>'key'),value->>'since',value->>'textZh',?1,value->>'active',(value->>'revision')+1 FROM json_each(?2) WHERE ${gate}
     ON CONFLICT(key) DO UPDATE SET since=excluded.since,text_zh=excluded.text_zh,sent_at=excluded.sent_at,active=excluded.active,revision=excluded.revision`)
     .bind(now,JSON.stringify(notice.alarmAlerts),delivery.id));
   // One statement for all marks: a digest can carry 100+ items and admin requests share a 50-statement budget
@@ -1047,25 +1123,32 @@ async function d1Usage(env: Env): Promise<{ configured: boolean; rowsRead?: numb
   const limits={...D1_LIMITS,rowsRead:Number.isSafeInteger(configuredLimit)&&configuredLimit>0?configuredLimit:D1_LIMITS.rowsRead};
   if (!env.CF_ANALYTICS_TOKEN) return { configured: false, limits };
   const day = new Date().toISOString().slice(0, 10);
+  const signal = AbortSignal.timeout(3000);
   try {
-    const r = await fetch('https://api.cloudflare.com/client/v4/graphql', { method: 'POST', headers: { Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'Content-Type': 'application/json' },
+    const request = fetch('https://api.cloudflare.com/client/v4/graphql', { signal, method: 'POST', headers: { Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: 'query($a:String!,$d:Date!){viewer{accounts(filter:{accountTag:$a}){d1AnalyticsAdaptiveGroups(limit:10000,filter:{date_geq:$d,date_leq:$d}){sum{rowsRead rowsWritten}}}}}', variables: { a: env.CF_ACCOUNT_ID ?? '25c6294320af71adb8ec4b3a90427ce9', d: day } }) });
-    const j = await r.json() as { data?: { viewer: { accounts: { d1AnalyticsAdaptiveGroups: { sum: { rowsRead: number; rowsWritten: number } }[] }[] } }; errors?: { message: string }[] };
-    if (!j.data) return { configured: true, limits, error: j.errors?.[0]?.message ?? `HTTP ${r.status}` };
+    // 请求和正文共用同一截止时间，即使底层读取未响应取消也能返回。
+    const deadline = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    const r = await Promise.race([request, deadline]);
+    const j = await Promise.race([r.json(), deadline]) as { data?: { viewer: { accounts: { d1AnalyticsAdaptiveGroups: { sum: { rowsRead: number; rowsWritten: number } }[] }[] } } };
+    if (!j.data) return { configured: true, limits, error: r.ok ? 'GraphQL error' : `HTTP ${r.status}` };
     const groups = j.data.viewer.accounts[0]?.d1AnalyticsAdaptiveGroups ?? [];
     return { configured: true, limits, rowsRead: groups.reduce((a, g) => a + g.sum.rowsRead, 0), rowsWritten: groups.reduce((a, g) => a + g.sum.rowsWritten, 0) };
-  } catch (e) { return { configured: true, limits, error: String(e) }; }
+  } catch { return { configured: true, limits, error: signal.aborted ? 'D1 analytics timeout' : 'D1 analytics unavailable' }; }
 }
 
 async function healthReport(env:Env,now:Date,brief=false) {
   const d = db(env);
+  const usage = brief ? undefined : d1Usage(env);
   const [lastOk] = await d.select().from(s.runs).where(and(eq(s.runs.kind, 'collect'), eq(s.runs.ok, true))).orderBy(desc(s.runs.finishedAt)).limit(1);
   const [lastAttempt] = await d.select().from(s.runs).where(eq(s.runs.kind, 'collect')).orderBy(desc(s.runs.startedAt)).limit(1);
   const staleBefore=new Date(+now-12*3600_000).toISOString();
   const allSources = await d.select({ id: s.sources.id, failStreak: s.sources.failStreak, lastError: s.sources.lastError, lastOkAt: s.sources.lastOkAt,
     kind: s.sources.kind, url: s.sources.url, autoPublish: s.sources.autoPublish, cleanStreak: s.sources.cleanStreak, enabled: s.sources.enabled, createdAt: s.sources.createdAt }).from(s.sources)
-    .where(brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
-      (enabled=1 AND last_ok_at IS NULL AND created_at<${staleBefore})`:undefined);
+    .where(and(sql`kind not in ('peer','reset_peer','help_index')`,brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
+      (enabled=1 AND last_ok_at IS NULL AND created_at<${staleBefore})`:undefined));
   const failing = allSources.filter(source => source.enabled && sourceUnhealthy(source,+now)).map(source => ({ ...source, reason: sourceHealthReason(source,+now) }));
   const hours = lastOk?.finishedAt ? (now.getTime() - Date.parse(lastOk.finishedAt)) / 3600_000 : null;
   const today = now.toISOString().slice(0, 10);
@@ -1113,7 +1196,7 @@ async function healthReport(env:Env,now:Date,brief=false) {
   };
   const healthSummary=Object.values(legacy).filter(Boolean).join('；');
   return { healthSummary, officialReviewCounts, leadWorkflow, tokensToday: b?.t ?? 0, tokenCap: Number(env.DAILY_TOKEN_CAP ?? 0), costMonthCny: b?.c ?? 0, costMonthCapCny: caps.extraction + caps.screening, coverageDegraded: !!lastAttempt?.stats?.coverageDegraded || (Array.isArray(lastAttempt?.stats?.errors) && lastAttempt.stats.errors.length > 0), lastCollectAttempt: lastAttempt ? {startedAt:lastAttempt.startedAt,ok:lastAttempt.ok,stats:lastAttempt.stats}:null, sources: allSources, lastSuccessfulCollect: lastOk?.finishedAt ?? null,
-    hoursSince: hours, collectStale: hours === null || hours > 8, failingSources: failing, uncertainDeliveries, needsVerification, dispatchFailures, d1Usage: brief?undefined:await d1Usage(env) };
+    hoursSince: hours, collectStale: hours === null || hours > 8, failingSources: failing, uncertainDeliveries, needsVerification, dispatchFailures, d1Usage: await usage };
 }
 admin.get('/health', async c => {
  if(c.req.query('ping')==='1'){

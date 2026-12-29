@@ -2,7 +2,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import { eq, and, sql } from 'drizzle-orm';
 import { offers, platforms, leads, sources, type Evidence } from '../../db/schema';
 import type { DutyItem, DutyEntry, DutyTerms } from '../../shared/duty';
-import { fillCampaignDeadline, type ClaimEndDerivation } from '../../shared/campaign-deadline';
+import { fillCampaignDeadline, personalPeriod, type ClaimEndDerivation } from '../../shared/campaign-deadline';
 import { xPostTime } from '../../shared/lead-scope';
 import { isClaimable, isLimited, liveStatus } from '../../shared/lifecycle';
 import { AIHOT_RESET_PROFILES, isCloudReset } from '../../shared/aihot-reset';
@@ -63,7 +63,7 @@ export async function vendors(db: D1Database) {
     }
   return directory.map((p) => ({ ...p, sources: byVendor.get(p.id) ?? [] }));
 }
-export async function vendor(db: D1Database, id: string) {
+export async function vendor(db: D1Database, id: string, history = false) {
   const d = drizzle(db);
   const platform = await d
     .select({
@@ -81,9 +81,10 @@ export async function vendor(db: D1Database, id: string) {
   if (!platform) return null;
   const rows = await d.select().from(offers).where(eq(offers.platformId, id));
   const now = new Date();
+  // Include the full history for duplicate checks. Only the compact model directory is time limited.
   const entries: DutyEntry[] = rows
     .filter((o) => {
-      if (!isCloudReset(o.platformId, o.tags, o.sourceId)) return true;
+      if (history || !isCloudReset(o.platformId, o.tags, o.sourceId)) return true;
       if (o.reviewState === 'approved' && isClaimable(liveStatus(o, now))) return true;
       if (!o.claimStart) return false;
       const localDay = new Intl.DateTimeFormat('sv-SE', { timeZone: o.sourceTz });
@@ -93,6 +94,8 @@ export async function vendor(db: D1Database, id: string) {
       ...(isCloudReset(o.platformId, o.tags, o.sourceId) ? { cloudReset: true } : {}),
       id: o.id,
       code: shortCode(o.id),
+      ...(o.withdrawnAt ? {withdrawnAt:o.withdrawnAt} : {}),
+      ...(liveStatus(o,now)==='upcoming' ? {upcoming:true} : {}),
       status: o.reviewState !== 'approved' ? o.reviewState : o.withdrawnAt || liveStatus(o) === 'ended' ? 'ended' : 'live',
       url: o.evidence.url,
       evidenceTier: o.reviewState === 'approved' ? o.evidence.tier : null,
@@ -111,7 +114,7 @@ export async function vendor(db: D1Database, id: string) {
         .prepare('select profile_json from platform_profiles where platform_id=?')
         .bind(id)
         .first<string>('profile_json')) ?? '',
-    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(eq(sources.platformId, id)),
+    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(and(eq(sources.platformId, id), sql`kind not in ('peer','reset_peer','help_index')`)),
   };
 }
 export type Work = {
@@ -185,7 +188,7 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
   }
   return [...result].filter(([key]) => !skip.has(key)).map(([, v]) => v);
 }
-function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'eventDay' | 'durationEnd' | 'durationQuote'> {
+function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'eventDay' | 'durationAnchor' | 'durationEnd' | 'durationQuote'> {
   if (o.claimEnd || !isLimited(o.type)) return {};
   const post = xPostTime(o.evidence.url);
   const publishedAt = o.publishedAt || (post == null ? null : new Date(post).toISOString());
@@ -195,9 +198,10 @@ function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'e
       ? new Date(anchor).toLocaleDateString('sv-SE', { timeZone: o.sourceTz })
       : anchor;
   const evidence: Evidence & { claimEndDerivation?: ClaimEndDerivation } = o.evidence;
-  const draft = fillCampaignDeadline({ ...o, evidence, publishedAt: o.claimStart ? null : publishedAt });
+  const draft = fillCampaignDeadline({ ...o, evidence, publishedAt: o.claimStart ? null : publishedAt }, 'duty');
   const durationQuote = draft.evidence.claimEndDerivation?.quote;
   return {
+    ...(anchor && !personalPeriod.test(evidence.excerpts.claim ?? '') ? { durationAnchor: anchor } : {}),
     backfillAt: o.claimStart || o.publishedAt || o.discoveredAt,
     eventDay,
     ...(draft.claimEnd && durationQuote ? { durationEnd: draft.claimEnd, durationQuote } : {}),
@@ -229,12 +233,12 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
           ref: 'lead:' + l.id,
           kind,
           revision: leadReviewVersion(l),
-          platformId: null,
+          platformId: l.origin==='promo' ? JSON.parse(l.raw!).platformId??null : null,
           title: l.title ?? '',
-          text: l.raw ?? '',
-          sourceUrl: l.url,
+          text: [l.raw, l.resolution?.reason === '可能有更新' ? '可能有更新' : ''].filter(Boolean).join(' '),
+          sourceUrl: l.origin === 'peer' || l.origin === 'promo' ? JSON.parse(l.raw!).url : l.url,
           terms: null,
-          deadline: null,
+          deadline: l.origin === 'peer' || l.origin === 'promo' ? JSON.parse(l.raw!).end : null,
           quotes: [],
           snippets: null,
         },
@@ -242,6 +246,8 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
   }
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }),
     today = day.format(new Date());
+  const checks = new Map((await db.prepare(`SELECT offer_id,reason FROM pending_duty_checks WHERE kind='models'`)
+    .all<{offer_id:string;reason:string}>()).results.map(c => [c.offer_id,c.reason]));
   const passages = new Map(
     (
       await db
@@ -274,7 +280,8 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
         evidenceUrl: o.evidence.url,
         item: {
           ...dates,
-          recheck: !!dates.backfillAt && !!snippets?.length && Date.parse(lastReview) <= Date.now() - 30 * 86400000,
+          modelReview: checks.get(o.id),
+          recheck: checks.has(o.id) || !!dates.backfillAt && !!snippets?.length && Date.parse(lastReview) <= Date.now() - 30 * 86400000,
           ref: 'offer:' + o.id,
           kind,
           revision: o.updatedAt,
@@ -291,7 +298,67 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
       };
     });
 }
+type VoteCheck = {
+  offer_id: string;
+  reason: string;
+  requested_at: string;
+  parks: number;
+  last_park: string | null;
+  run_id: string | null;
+  selection: string | null;
+};
+const queueKey = (c: VoteCheck) => c.offer_id + ':' + c.requested_at;
+
+async function voteChecks(db: D1Database) {
+  const rows = await db
+    .prepare(
+      `SELECT q.*, r.id run_id,r.vote_checks_json selection
+    FROM vote_check_queue q LEFT JOIN duty_runs r ON r.id=(
+      SELECT id FROM duty_runs WHERE finished_at IS NULL AND started_at>? ORDER BY started_at DESC LIMIT 1)
+    ORDER BY q.requested_at,q.offer_id`,
+    )
+    .bind(new Date(Date.now() - 90 * 60_000).toISOString())
+    .all<VoteCheck>();
+  return new Map(rows.results.map((c) => [c.offer_id, c]));
+}
+
+async function limitVoteChecks(db: D1Database, rows: Work[], checks: Map<string, VoteCheck>) {
+  const eligible = new Set(rows.map((w) => w.offerId));
+  const cutoff = Date.now() - 3 * 86400_000;
+  const ready = (c: VoteCheck) => c.parks < 3 && (!c.last_park || Date.parse(c.last_park) <= cutoff);
+  const first = [...checks.values()]
+    .filter((c) => eligible.has(c.offer_id) && ready(c))
+    .slice(0, 10)
+    .map(queueKey);
+  // Pin one FIFO batch on the first list read. A status preview outside a run never writes.
+  const run = checks.values().next().value!;
+  const active =
+    run.selection ??
+    (run.run_id &&
+      (await db
+        .prepare(
+          `UPDATE duty_runs
+    SET vote_checks_json=coalesce(vote_checks_json,?) WHERE id=? AND finished_at IS NULL RETURNING vote_checks_json`,
+        )
+        .bind(JSON.stringify(first), run.run_id)
+        .first<string>('vote_checks_json')));
+  const selected = new Set<string>(active ? JSON.parse(active) : first);
+  return rows.filter(({ offerId, item }) => {
+    const c = checks.get(offerId!);
+    if (!c) return true;
+    // Never turn a deferred report into a normal page-change/backfill call. Independent catalog checks still run.
+    if (!selected.has(queueKey(c)) || !ready(c)) return !!item.modelReview;
+    item.voteReviewAt = c.requested_at;
+    item.modelReview = [item.modelReview, c.reason].filter(Boolean).join('。');
+    item.recheck = true;
+    return true;
+  });
+}
+
 export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string) {
+  const checks = kind === 'offer' ? await voteChecks(db) : new Map<string, VoteCheck>();
+  // A direct decision can arrive before the first list read. It cannot select itself ahead of older reports.
+  const scope = checks.size && !checks.values().next().value?.selection ? undefined : ref;
   const excluded = await db
     .prepare(
       `with exclusions as (
@@ -305,27 +372,28 @@ export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string)
         -- is for settlement to check, never permission for a same-day run to edit again.
         select 'card:'||d.task_id,d.revision,d.state,d.created_at,1
           from duty_decisions d join review_tasks t on t.id=d.task_id
-         where d.state in ('waiting','asked') and t.state in ('open','manual','checking')
+         where (d.state in ('waiting','asked') or (d.state='undone' and d.verdict='new')) and t.state in ('open','manual','checking')
         union all
         -- Resolving an identity card can create a different initial task. The guard failed on that draft, at its post-edit revision.
         select 'card:'||task_id,cast(max(task_revision) as text),state,max(created_at),count(*) from duty_decisions
          where state='parked' and json_extract(detail_json,'$.problems[0]')='approval_guard' and verdict='new' group by task_id,state
       ) select ref,revision,state,sum(attempts) n,max(created_at) last from exclusions where (? is null or ref=?) group by ref,revision,state`,
     )
-    .bind(ref ?? null, ref ?? null)
+    .bind(scope ?? null, scope ?? null)
     .all<{ ref: string; revision: string; state: string; n: number; last: string }>();
-  return (await load(db, kind, ref?.slice(kind.length + 1))).filter(
-    ({ item: i }) =>
-      (!ref || ref === i.ref) &&
+  const rows = (await load(db, kind, scope?.slice(kind.length + 1))).filter(
+    ({ item: i, offerId }) =>
       !excluded.results.some(
         (x) =>
           x.ref === i.ref &&
           (x.state !== 'parked' ||
-            (!(i.kind === 'offer' && i.snippets?.length) &&
+            (!(i.kind === 'offer' && (i.snippets?.length || i.modelReview || checks.has(offerId!))) &&
               x.revision === i.revision &&
               (x.n >= 3 || Date.parse(x.last) > Date.now() - 259200000))),
       ),
   );
+  const selected = checks.size ? await limitVoteChecks(db,rows,checks) : rows;
+  return ref ? selected.filter(w => w.item.ref === ref) : selected;
 }
 export async function pages(
   db: D1Database,

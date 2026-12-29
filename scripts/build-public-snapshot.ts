@@ -13,7 +13,7 @@ const offers=db.prepare(`SELECT o.* FROM offers o JOIN platforms p ON p.id=o.pla
  const value=publicSafeValuation(pub.valuation);pub.valuation=value&&valuationMatchesAmounts(value,pub as never)?value:null;return pub;
 });
 const platforms=db.prepare("SELECT id,name,type,status,site,x_handles,wechat FROM platforms WHERE status='approved'").all().map(row=>({id:row.id,name:row.name,type:row.type,status:row.status,site:row.site,xHandles:JSON.parse(String(row.x_handles)),wechat:row.wechat}));
-const sources=db.prepare('SELECT kind,enabled,fail_streak,last_ok_at,platform_id,url FROM sources').all();
+const sources=db.prepare("SELECT kind,enabled,fail_streak,last_ok_at,platform_id,url FROM sources WHERE kind not in ('peer','reset_peer','help_index')").all();
 const byKind:Record<string,{total:number;enabled:number;failing:number}>={};
 for(const source of sources){const item=byKind[String(source.kind)]??={total:0,enabled:0,failing:0};item.total++;if(source.enabled){item.enabled++;if(Number(source.fail_streak)>=3||!source.last_ok_at)item.failing++;}}
 const coverage={sources:sources.filter(s=>s.enabled).length,byKind,officialPages:sources.filter(s=>s.enabled&&s.platform_id).map(s=>({platformId:s.platform_id,url:s.url,kind:s.kind,healthy:Number(s.fail_streak)<3&&!!s.last_ok_at}))};

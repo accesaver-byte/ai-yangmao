@@ -1,3 +1,4 @@
+import { signature as modelSignature } from '../../shared/free-models';
 import {assertOfficialLeadRejection} from '../official-lead-policy';
 import {prepareMembershipFields,MembershipError,readMembershipCatalog} from '../membership';
 import {membershipFacts} from '../../shared/membership';
@@ -46,6 +47,10 @@ function stageDutyTransfer(builder:MutationBuilder,task:TaskRow,decisionId:strin
 }
 export type TaskDecisionInput=z.infer<typeof decisionInput>;
 const columns:Record<string,string>={platformId:'platform_id',title:'title',type:'type',modalities:'modalities',models:'models',tags:'tags',claimMethod:'claim_method',requirements:'requirements',membershipRequirement:'membership_requirement',audience:'audience',valueText:'value_text',usdEstimate:'usd_estimate',usdMax:'usd_max',valuation:'valuation',claimStart:'claim_start',claimEnd:'claim_end',endKind:'end_kind',creditValidity:'credit_validity',sourceTz:'source_tz',publishedAt:'published_at',steps:'steps',evidence:'evidence',sourceId:'source_id',firstChannel:'first_channel'};
+export type ModelUpdate = {
+ id:string; fields:Partial<Pick<OfferIn,'title'|'models'|'valueText'>>;
+ sync?:{provider:string;signature:string;rewrite:boolean};
+};
 function offerValues(value:OfferIn):Record<string,Binding> {
  const data:Record<string,Binding>={};for(const [field,column]of Object.entries(columns)) {const v=(value as unknown as Record<string,unknown>)[field];if(v!==undefined)data[column]=v!==null&&typeof v==='object'?JSON.stringify(v):v as Binding;}
  return data;
@@ -173,7 +178,7 @@ export class IdentityService {
   return this.commit(builder,expected,{taskId,decisionId});
  }
 
- async editManagedOffer(offerId:string,raw:{requestId:string;taskId?:string;expectedTaskRevision?:number;expectedOfferVersion?:string;fields:Record<string,unknown>;identityFacts?:CanonicalTermsV1;actor:string},dutyUpdate?:{source?:Predicate}):Promise<{taskId:string|null;revision:number;pendingUpdate:boolean}> {
+ async editManagedOffer(offerId:string,raw:{requestId:string;taskId?:string;expectedTaskRevision?:number;expectedOfferVersion?:string;fields:Record<string,unknown>;identityFacts?:CanonicalTermsV1;actor:string},dutyUpdate?:{source?:Predicate;modelUpdate?:ModelUpdate}):Promise<{taskId:string|null;revision:number;pendingUpdate:boolean}> {
   const input=z.strictObject({requestId:z.string().min(1).max(200),taskId:z.string().optional(),expectedTaskRevision:z.number().int().nonnegative().optional(),expectedOfferVersion:z.string().optional(),fields:z.record(z.string(),z.unknown()),identityFacts:canonicalTermsSchema.optional(),actor:z.string().min(1)}).parse(raw);
   if(Object.keys(input.fields).some(key=>!(key in columns)||key==='platformId'))throw new IdentityError(400,'identity edit requires controlled fields; product corrections need explicit identity resolution');
   const command='edit:'+input.requestId,hash=await sha256(stableJson({offerId,...input}));
@@ -196,6 +201,7 @@ export class IdentityService {
   try {if(!unmappedDraft)input.fields=await prepareMembershipFields(this.db,base,input.fields);}catch(error){if(error instanceof MembershipError)throw new IdentityError(error.status,error.message);throw error;}
   const parsed=validateStoredOffer({...base,...input.fields,id:offerId,platformId:entity.platform_id});
   if(!parsed.success)throw new IdentityError(400,'edited offer is invalid');
+  if(parsed.data.endKind!==base.endKind)input.fields.endKind=parsed.data.endKind;
   let facts=canonicalTermsSchema.parse(input.identityFacts??JSON.parse(oldVersion.facts_json));
   const materialFields=Object.keys(input.fields).filter(key=>stableJson(input.fields[key])!==stableJson((base as Record<string,unknown>)[key])).filter(key=>!['title','steps','publishedAt','sourceTz','usdEstimate','usdMax','valuation'].includes(key));
   const selected=parsed.data.membershipRequirement;
@@ -231,7 +237,8 @@ export class IdentityService {
   // Display edits do not manufacture structured facts. Preserve the rest of the
   // baseline and mark affected slots unknown until an administrator supplies them.
   if(!input.identityFacts&&materialFields.length){const unknown={state:'unknown'} as const;
-   if(materialFields.some(k=>['valueText','models','modalities','creditValidity','type','tags'].includes(k)))facts.benefitPools=facts.benefitPools.map(pool=>({...pool,amount:unknown,cadence:unknown,models:unknown,modalities:unknown,creditValidity:unknown}));
+   if(dutyUpdate?.modelUpdate)facts.benefitPools=facts.benefitPools.map(pool=>({...pool,models:unknown}));
+   else if(materialFields.some(k=>['valueText','models','modalities','creditValidity','type','tags'].includes(k)))facts.benefitPools=facts.benefitPools.map(pool=>({...pool,amount:unknown,cadence:unknown,models:unknown,modalities:unknown,creditValidity:unknown}));
    if(materialFields.some(k=>['requirements','audience'].includes(k))) {
     const beforeRequirements=(base as OfferIn).requirements.filter(r=>!r.startsWith('member:'));
     const afterRequirements=parsed.data.requirements.filter(r=>!r.startsWith('member:'));
@@ -271,6 +278,8 @@ export class IdentityService {
   builder.insert('reviews',{offer_id:offerId,action:'edit',edited_fields:JSON.stringify(Object.keys(input.fields)),reviewer:input.actor,reason_code:'wrong_field'});
   if(!task||materialFields.length)builder.insert('identity_events',{id:crypto.randomUUID(),event_key:`review:${taskId}:${materialRevision}:telegram`,entity_id:entity.id,version_id:versionId,task_id:taskId,kind:'review',payload_json:JSON.stringify({taskId,materialRevision,channel:'telegram'})});
   builder.assertOwnership('review_tasks',taskId);
+  if(dutyUpdate?.modelUpdate)builder.insert('free_model_edits',{request_id:input.requestId,task_id:taskId,task_revision:revision,
+   business_revision:entity.business_revision+1,offer_updated_at:original.updatedAt,reviewer:input.actor,update_json:JSON.stringify(dutyUpdate.modelUpdate)});
   return this.commit(builder,expected,{taskId,revision,pendingUpdate:!!entity.current_approved_version_id});
  }
 
@@ -633,8 +642,8 @@ export class IdentityService {
   return this.commit(builder,expected,receipt);
  }
 
- async decideTask(taskId:string,raw:TaskDecisionInput,publicationGuard?:Predicate,transfer?:DutyTransfer):Promise<{decisionId:string;publicationRevision:number}> {
-  const input=decisionInput.parse(raw),hash=await sha256(stableJson({taskId,...input,...(transfer?{transfer}:{})})),command='decide:'+input.requestId;
+ async decideTask(taskId:string,raw:TaskDecisionInput,publicationGuard?:Predicate,transfer?:DutyTransfer,modelUpdate?:ModelUpdate):Promise<{decisionId:string;publicationRevision:number}> {
+  const input=decisionInput.parse(raw),hash=await sha256(stableJson({taskId,...input,...(transfer?{transfer}:{}),...(modelUpdate?{modelUpdate}:{})})),command='decide:'+input.requestId;
   if(transfer&&(input.action!=='reject'||input.reasonCode!=='wrong_platform'||input.actor!=='policy:duty-v1'||input.requestId!==transfer.id+':close'))throw new IdentityError(400,'invalid duty transfer');
   const previous=await readIdentityReceipt<{decisionId:string;publicationRevision:number}>(this.db,command,hash);if(previous){if(previous.status==='conflict')throw new IdentityError(409,'request payload conflict');return previous.value!;}
   if(input.role!=='admin'&&input.scope?.kind==='scoped_mechanism')throw new IdentityError(403,'scope expansion requires administrator');
@@ -727,7 +736,30 @@ export class IdentityService {
   if(transfer)stageDutyTransfer(builder,task,decisionId,transfer);
   builder.update('review_tasks',{state:'resolved',decision_id:decisionId,revision:task.revision+1,lease_token:null,lease_until:null},'id=?',[task.id]);
   if(original){
-   if(accepted)builder.update('offers',{...offerValues(accepted),review_state:'approved',...(restoring?{withdrawn_at:null,withdrawn_reason:null}:{}),updated_at:new Date().toISOString(),last_verified_at:new Date().toISOString(),verify_result:'审核员确认官方证据'},'id=?',[original.id]);
+   if(accepted && modelUpdate) {
+    // The catalog attests only to models. Do not refresh verification dates or reserialize other terms.
+    const {id,fields,sync}=modelUpdate, now=new Date().toISOString();
+    if(!fields.models || Object.keys(fields).some(k=>!['models','title','valueText'].includes(k))
+      || Object.keys(fields).some(k=>stableJson(fields[k as keyof typeof fields])!==stableJson(accepted![k as keyof typeof fields])))
+      throw new IdentityError(409,'名单更新字段与待批准版本不一致');
+    const previous=Object.fromEntries(Object.keys(fields).map(k=>[k,original[k as keyof typeof fields]]));
+    const values=offerValues(accepted);
+    builder.update('offers',{...Object.fromEntries(Object.keys(fields).map(k=>[columns[k],values[columns[k]]])),updated_at:now},'id=?',[original.id]);
+    if(sync){
+     builder.insert('auto_term_updates',{id,entity_id:entity.id,offer_id:original.id,base_version_id:task.base_version_id,kinds_json:'["free_models"]',
+      fields_json:JSON.stringify(fields),previous_json:JSON.stringify(previous),state:'applied',decision_id:decisionId,applied_at:now});
+     builder.update('free_model_sync',{local_models:sync.signature},'provider=?',[sync.provider]);
+     if(sync.rewrite){
+      const check={reason:'官方免费名单已更新，请按 models 重写标题和额度中的名单与数量，保留其他条款',requested_at:now,fingerprint:id};
+      builder.insert('duty_checks',{offer_id:original.id,...check},'nothing');
+      builder.update('duty_checks',check,"offer_id=? AND kind='models'",[original.id]);
+     }
+    }else{
+     builder.update('free_model_sync',{local_models:modelSignature(accepted.models)},'provider=?',[original.platformId]);
+     builder.update('auto_term_updates',{state:'undone',owner_actor:input.actor,owner_at:now},'id=?',[id]);
+     builder.update('duty_checks',{requested_at:''},'fingerprint=?',[id]);
+    }
+   } else if(accepted)builder.update('offers',{...offerValues(accepted),review_state:'approved',...(restoring?{withdrawn_at:null,withdrawn_reason:null}:{}),updated_at:new Date().toISOString(),last_verified_at:new Date().toISOString(),verify_result:'审核员确认官方证据'},'id=?',[original.id]);
    else if(!entity.current_approved_version_id)builder.update('offers',{review_state:'rejected',updated_at:new Date().toISOString()},'id=?',[original.id]);
    builder.insert('reviews',{offer_id:original.id,action:input.action,reviewer:input.actor,reason:input.reason??null,reason_code:input.reasonCode??'other',decision_id:decisionId});
    if(task.kind==='terms_change'||(task.kind==='evidence_reopen'&&proposal)){

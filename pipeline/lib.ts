@@ -1,3 +1,4 @@
+import {oembedPost} from '../src/shared/x-embed';
 // 采集管线的公共工具：网站写入接口、抓取（含 Jina Reader 兜底）、正文精简、关键词、哈希。
 import { EXA_MCP, parseExaMcp } from './exa-mcp';
 import { createHash } from 'node:crypto';
@@ -6,7 +7,7 @@ import { parseHTML } from 'linkedom';
 import { assertSafeUrl, fetchPublic, redirectTarget, UnsafeTargetError } from './safe-fetch';
 import { officialStatusKey, normUrl } from '../src/shared/dedupe';
 import {officialTier,type OfficialPlatform,type OfficialSource} from '../src/shared/official-review';
-import {platformMentioned,xPostTime} from '../src/shared/lead-scope';
+import {platformMentioned} from '../src/shared/lead-scope';
 
 export const UA = 'Mozilla/5.0 (compatible; ai-yangmao-bot/0.1; +https://ai-yangmao.com)';
 /**
@@ -66,13 +67,13 @@ async function fetchTextWithUrl(url: string, opts: { accept?: string; timeoutMs?
   return { text: await res.text(), finalUrl: res.url || url };
 }
 
+import { decodeHTML } from 'entities';
 export function htmlToText(html: string): string {
-  return html
+  return decodeHTML(html
     .replace(/<(script|style|noscript|svg|nav|footer)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<\/(p|div|li|tr|h[1-6]|section|article|br)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, ' ')).replace(/\u00a0/g, ' ')
     .replace(/[ \t\r\f\v]+/g, ' ')
     .replace(/\n\s*\n+/g, '\n')
     .trim();
@@ -97,33 +98,7 @@ export function syndicatedPostText(url:string,payload:unknown):string|null {
 }
 
 const X_OEMBED='https://publish.x.com/oembed';
-/**
- * X's documented oEmbed response, used since the syndication endpoint began returning 403 (2026-12). The post URL, author
- * and dated permalink must all match the request. oEmbed gives only a date, so the time comes from the post ID.
- * The text keeps the syndication layout (t.co links, whole seconds) so the same post reads the same through either.
- */
-export function oembedPost(url:string,payload:unknown):{text:string;shortLinks:string[];truncated:boolean}|null {
-  const key=officialStatusKey(url),at=xPostTime(url);if(!key||at==null||!payload||typeof payload!=='object')return null;
-  const post=payload as {url?:unknown;author_url?:unknown;html?:unknown};
-  if(typeof post.url!=='string'||officialStatusKey(post.url)!==key||typeof post.author_url!=='string'||typeof post.html!=='string')return null;
-  const handle=/^https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]+)$/.exec(post.author_url)?.[1];
-  if(!handle||handle.toLowerCase()!==key.split('/')[1])return null;
-  const {document}=parseHTML(`<html><body>${post.html}</body></html>`);
-  const quote=document.querySelector('blockquote.twitter-tweet'),body=quote?.querySelector('p');
-  const permalink=[...(quote?.querySelectorAll('a[href]')??[])].at(-1);
-  if(!body||!permalink||officialStatusKey(permalink.getAttribute('href')??'')!==key)return null;
-  const dated=Date.parse(`${permalink.textContent} UTC`);
-  if(!Number.isFinite(dated)||Math.abs(dated-at)>2*86400_000)return null;
-  const shortLinks:string[]=[];
-  for(const link of body.querySelectorAll('a[href]')){
-    const href=link.getAttribute('href')!;if(!/^https:\/\/t\.co\/\w+$/.test(href))continue;
-    if(!/^pic\./.test(link.textContent??''))shortLinks.push(href);
-    link.replaceWith(document.createTextNode(href));
-  }
-  for(const br of body.querySelectorAll('br'))br.replaceWith(document.createTextNode('\n'));
-  const content=(body.textContent??'').trim();if(!content)return null;
-  return {text:`@${handle}\n${new Date(Math.floor(at/1000)*1000).toISOString()}\n${content}`,shortLinks,truncated:/(?:…|\.\.\.)(?:\s*https:\/\/t\.co\/\w+)*$/.test(content)};
-}
+export {oembedPost};
 async function readOembed(url:string,timeoutMs?:number):Promise<FetchedPage|null> {
   const fetchedUrl=`${X_OEMBED}?${new URLSearchParams({url,omit_script:'1',dnt:'true'})}`;
   const response=await fetchTextWithUrl(fetchedUrl,{timeoutMs,tries:2,accept:'application/json'});
@@ -377,8 +352,8 @@ export function relevantText(text: string, max = 12000): string {
 /** 本次相关文本里上次没有的句子（按空白规整后逐行比较）。 */
 export function newRelevantLines(previous: string, current: string): string[] {
   const key = (l: string) => l.normalize('NFKC').replace(/\s+/g, ' ').trim();
-  const seen = new Set(previous.split('\n').map(key).filter(Boolean));
-  return current.split('\n').map(key).filter(l => l && !seen.has(l));
+  const seen = new Set(decodeHTML(previous).split('\n').map(key).filter(Boolean));
+  return decodeHTML(current).split('\n').map(key).filter(l => l && !seen.has(l));
 }
 
 export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');

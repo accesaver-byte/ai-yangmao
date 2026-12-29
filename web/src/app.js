@@ -389,6 +389,7 @@ function emptySheep(msg) {
 /* ---------- 图标 ---------- */
 const svgI = inner => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 const ICON = {
+  subscribe: svgI('<path d="M4 18h16l-2-4V9a6 6 0 0 0-12 0v5zM10 21h4"/>'),
   agent: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="6" width="16" height="13" rx="4"/><path d="M12 2v4M8 22v-3M16 22v-3M1 11h3M20 11h3M8 15h8"/><circle cx="8" cy="10" r="1"/><circle cx="16" cy="10" r="1"/></svg>',
   today: svgI('<circle class="ic-dot" cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>'),
   calendar: svgI('<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/><rect class="ic-dot" x="7" y="13" width="4" height="4" rx="1"/>'),
@@ -597,6 +598,7 @@ function ocard(o, hidden = false) {
       ${track}
       <div class="oc-meta"><span>${leftText(o)}</span><span class="row" style="gap:6px"><span class="score" title="${valueNumber(o) == null ? '价值未计入，按其余五项计算' : '六项薅度分'}">${score(o)}<small>薅度${valueNumber(o) == null ? ' · 5项' : ''}</small></span><button class="cmp" type="button" data-cmp="${o.id}" aria-pressed="${CMP.includes(o.id)}">对比</button></span></div>
       ${reqChips(o)}
+      ${offerVotes.card(o)}
     </div>
   </article>`;
 }
@@ -1265,7 +1267,7 @@ function pPlatform(id) {
   }).filter(x => x.value != null);
   if (platformValueGroups.length) pd[1] = 0; // enable the axis; each method supplies its own value below
   const platformDims = ['发放频率', '平均已计价价值', '门槛友好', '国内可用', '信源透明', '常驻额度'];
-  main().innerHTML = ribbon() + `<div class="crumb"><a href="#all">全部羊毛</a> / 平台</div>` + ph(esc(p.name), `${PTYPE[p.type].l} · 已准入白名单${p.x ? ` · 监控的 X 账号：${esc(p.x)}` : ''}`, p.site ? `<a class="btn" href="${p.site}" target="_blank" rel="noopener">打开官网 ↗</a>` : '') + `
+  main().innerHTML = ribbon() + `<div class="crumb"><a href="#all">全部羊毛</a> / 平台</div>` + ph(esc(p.name), `${PTYPE[p.type].l} · 已准入白名单${p.x ? ` · 监控的 X 账号：${esc(p.x)}` : ''}`, `<div class="row"><a class="btn" href="#subscribe-vendor-${encodeURIComponent(p.id)}">关注这家</a>` + (p.site ? `<a class="btn" href="${p.site}" target="_blank" rel="noopener">打开官网 ↗</a>` : '') + '</div>') + `
   <section class="kpis" style="margin-top:0">
     <div class="kpi"><span class="k-l">收录过的羊毛</span><span class="k-v">${list.length}<small>条</small></span></div>
     <div class="kpi"><span class="k-l">现在可领</span><span class="k-v">${list.filter(claimable).length}<small>条</small></span></div>
@@ -1492,11 +1494,14 @@ function pOffer(id) {
   <h1 class="dt-title">${esc(o.t)}</h1>
   <div class="row" style="margin:6px 0 18px">
     ${officialUrl ? `<a class="btn pri" href="${esc(officialUrl)}" target="_blank" rel="noopener">打开官方页面 ↗</a>` : ''}
+    <a class="btn" href="#subscribe-vendor-${encodeURIComponent(o.p)}">关注这家</a>
     <button class="btn" type="button" data-want="${o.id}" aria-pressed="${wanted}">${wanted ? '★ 想领' : '☆ 想领'}</button>
     <button class="btn" type="button" data-got="${o.id}" aria-pressed="${got}">${got ? '✓ 本月已领' : '记为本月已领'}</button>
     <button class="btn" type="button" data-cmp="${o.id}" aria-pressed="${CMP.includes(o.id)}">加入对比</button>
+    <button class="btn" type="button" data-copy-offer>复制链接</button>
     ${ADM.token ? '<button class="btn" type="button" data-online-edit>✏️ 在线编辑</button>' : ''}
   </div>
+  ${offerVotes.controls(o)}
   <div data-online-edit-box style="margin:-6px 0 18px"></div>
   <div class="dt-grid">
     <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
@@ -1528,6 +1533,11 @@ function pOffer(id) {
     </div>
   </div>
   ${same.length ? `<section>${secH(`${esc(o.plat.name)} 的其他羊毛`)}${ocards(same)}</section>` : ''}`;
+  $('[data-copy-offer]').onclick = async e => {
+    const button = e.currentTarget, url = 'https://ai-yangmao.com/offer/' + encodeURIComponent(o.id);
+    try { await navigator.clipboard.writeText(url); button.textContent = '已复制'; }
+    catch { window.prompt('请复制链接', url); }
+  };
   const modelSelect = $('#valueModel');
   modelSelect?.addEventListener('change', () => {
     const alternative = modelSelect.value === 'default' ? null : valuationAlternatives(o)[Number(modelSelect.value)];
@@ -1536,6 +1546,7 @@ function pOffer(id) {
     $('[data-detail-formula]').textContent = valuationText(alternative?.formula || valuationOf(o).formula);
     $('[data-model-note]').textContent = alternative ? `另一个使用方案：${alternative.model}。参考金额已按此活动的覆盖期与配额计算；全站仍按默认基准 ${valuationOf(o).baselineModel || '估值'} 排序、汇总和记录领取。` : '当前为默认基准。其他模型是另一个使用方案；金额已按此活动的覆盖期与配额计算。全站排序、汇总和领取记录使用默认估值。';
   });
+  offerVotes.setup(o);
   setupComments(o);
   // 修订记录按需读取
   const revisionBox = $('#revBox');
@@ -2492,7 +2503,11 @@ async function loadSpotCheck(body) {
   const group = (key, label, list, open) => list.length ? `<details ${open ? 'open' : ''} data-spot-group="${key}"><summary>${label} · ${list.length} 条</summary><p><button class="btn sm pri" data-spot-confirm>✅ 本组其余都关得对</button> <span role="status" data-spot-msg></span></p>${list.map(row).join('')}</details>` : '';
   const dutyRow = d => `<div data-duty-id="${esc(d.id)}" style="padding:8px 0;border-bottom:1px solid var(--line,#333)">
       <strong>${esc(d.line)}</strong> · ${esc(({same:'并入旧条目',reject:'不收',new:'新福利',update:'条款变更',ended:'结束',park:'搁置'})[d.verdict] || '')} · ${esc(({done:'已完成',waiting:'等待生效',asked:'待确认',parked:'已搁置',dropped:'未应用',undone:'已撤销'})[d.state] || '')}
-      <p>${esc(d.reason)}</p><details><summary>原文依据</summary>${d.quotes.map(q => `<blockquote>${esc(q)}</blockquote>`).join('')}</details>
+      <p>${esc(d.reason)}</p>
+      ${d.original ? `<div data-duty-original><strong>原判断（未通过核对） · ${esc(({same:'并入旧条目',reject:'不收',new:'新福利',update:'条款变更',ended:'结束',park:'搁置'})[d.original.verdict] || '')}</strong>
+        ${d.original.deadline ? ' · 截止 ' + esc(d.original.deadline) : ''}<p>${esc(d.original.reason)}</p>
+        ${d.original.quotes.map(q => `<blockquote>${esc(q)}</blockquote>`).join('')}</div>` : ''}
+      <details><summary>原文依据</summary>${d.quotes.map(q => `<blockquote>${esc(q)}</blockquote>`).join('')}</details>
       ${/^https?:\/\//i.test(d.officialUrl || '') ? `<a href="${esc(d.officialUrl)}" target="_blank" rel="noopener">官方原文</a>` : ''}
       ${d.offerId ? `<a href="#admin-offer-${encodeURIComponent(d.offerId)}">查看条目</a>` : ''}
       ${d.state === 'undone' || (d.state === 'dropped' && !['update','ended'].includes(d.verdict)) ? '' : '<button class="btn sm" data-duty-undo>↩ 撤销</button>'}</div>`;
@@ -2504,7 +2519,7 @@ async function loadSpotCheck(body) {
     <details open data-spot-duty><summary>值班编辑 · ${decisions.length} 条</summary>${dutyGroups}</details>
     ${cards.length ? `<details open data-spot-cards><summary>🤖 系统查重结案 · ${cards.length} 张</summary><p class="muted">模型判为与已上架活动重复、且没有新金额/模型/门槛的查重卡，已按重复结案。判错的点“不是重复”放回查重队列。</p>${cards.map(card => `<div data-spot-card="${esc(card.decisionId)}" class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-bottom:1px solid var(--line,#333)"><a href="${esc(card.url)}" target="_blank" rel="noopener" style="flex:1;min-width:220px">${esc(card.title)}</a><span class="muted">与已上架「<a href="#offer-${esc(card.offerId)}">${esc(card.offerTitle)}</a>」重复 · 置信度 ${esc(String(card.confidence))}</span><button class="btn sm" data-card-ok>✅ 关得对</button><button class="btn sm" data-card-undo>↩ 不是重复，放回队列</button></div>`).join('')}</details>` : ''}
     ${refusals.length ? `<details data-spot-refusals><summary>🧠 沿用你的拒绝自动结案 · ${refusals.length} 条</summary><p class="muted">同一页面的同一段内容你已经拒绝过、重读时也没有新金额/模型/门槛，系统按你当时的决定结案。不该沿用的点“恢复审核”，这段内容会回到查重队列，之后不再自动结案。</p>${refusals.map(r => `<div data-spot-refusal="${esc(r.decisionId)}" class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-bottom:1px solid var(--line,#333)"><a href="${esc(r.url)}" target="_blank" rel="noopener" style="flex:1;min-width:220px">${esc(r.title)}</a><span class="muted">重读结案 ${r.closedReads} 次 · 你的理由：${esc(r.reason.slice(0, 50))}</span><button class="btn sm" data-refusal-undo>↩ 不该沿用，恢复审核</button></div>`).join('')}</details>` : ''}
-    ${updates.length ? `<details open data-spot-updates><summary>🔄 自动条款更新 · ${updates.length} 条</summary><p class="muted">已上架活动的官方页面写明延期、提前结束或模型减少，系统已按原文更新（不含新金额、新模型或门槛变化）。不对的点“撤销”恢复原批准条款，该活动之后不再自动更新。</p>${updates.map(u => `<div data-spot-update="${esc(u.id)}" class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-bottom:1px solid var(--line,#333)"><a href="#offer-${esc(u.offerId)}" style="flex:1;min-width:220px">${esc(u.title || u.offerId)}</a><span class="muted">${u.kinds.map(k => ({ extend_deadline: '延期', end_earlier: '提前结束', fewer_models: '模型减少' })[k] || k).join('、')}${u.after.claimEnd !== undefined ? ` · 截止 ${esc(String(u.before.claimEnd ?? '常驻'))} → ${esc(String(u.after.claimEnd))}` : ''}${u.after.models ? ` · 模型 ${esc((u.before.models || []).join(', '))} → ${esc(u.after.models.join(', '))}` : ''}${u.state === 'failed' ? ` · 未能自动应用，已留待审：${esc(String(u.detail || '').slice(0, 60))}` : ''}</span>${u.state === 'applied' ? '<button class="btn sm" data-update-ok>✅ 没问题</button><button class="btn sm" data-update-undo>↩ 撤销，恢复原条款</button>' : ''}</div>`).join('')}</details>` : ''}
+    ${updates.length ? `<details open data-spot-updates><summary>🔄 自动条款更新 · ${updates.length} 条</summary><p class="muted">系统按官方页面更新期限或减少模型，按官方接口同步免费名单。撤销将恢复原条款，页面更新停止，名单同步跳过同一份变化。</p>${updates.map(u => `<div data-spot-update="${esc(u.id)}" class="row" style="gap:6px;flex-wrap:wrap;align-items:center;padding:4px 0;border-bottom:1px solid var(--line,#333)"><a href="#offer-${esc(u.offerId)}" style="flex:1;min-width:220px">${esc(u.title || u.offerId)}</a><span class="muted">${u.kinds.map(k => ({ extend_deadline: '延期', end_earlier: '提前结束', fewer_models: '模型减少', free_models: '免费名单同步' })[k] || k).join('、')}${u.after.claimEnd !== undefined ? ` · 截止 ${esc(String(u.before.claimEnd ?? '常驻'))} → ${esc(String(u.after.claimEnd))}` : ''}${u.after.models ? ` · 模型 ${esc((u.before.models || []).join(', '))} → ${esc(u.after.models.join(', '))}` : ''}${u.state === 'failed' ? ` · 未能自动应用，已留待审：${esc(String(u.detail || '').slice(0, 60))}` : ''}</span>${u.state === 'applied' ? '<button class="btn sm" data-update-ok>✅ 没问题</button><button class="btn sm" data-update-undo>↩ 撤销，恢复原条款</button>' : ''}</div>`).join('')}</details>` : ''}
     ${group('likely', '⚠️ 可能误关', likely, true)}${group('rest', '其余自动关闭', rest, false)}${data.items.length || cards.length || refusals.length || updates.length || decisions.length ? '' : '<p class="muted">最近 7 天没有待抽查的自动关闭线索。</p>'}`;
   const done = (el, text) => { el.style.opacity = .45; el.querySelectorAll('button,select').forEach(x => { x.disabled = true; }); if (text) el.insertAdjacentHTML('beforeend', `<span class="small">${esc(text)}</span>`); };
   body.querySelectorAll('[data-duty-undo]').forEach(button => {
@@ -2546,7 +2561,11 @@ async function loadSpotCheck(body) {
     const id = encodeURIComponent(el.dataset.spotUpdate), buttons = el.querySelectorAll('button');
     const act = (sel, path, text) => el.querySelector(sel)?.addEventListener('click', async () => {
       buttons.forEach(x => { x.disabled = true; });
-      try { await adm(`/screening/spot-check/updates/${id}/${path}`, {}); done(el, text); } catch (e) { buttons.forEach(x => { x.disabled = false; }); toast(e.message); }
+      try {
+        const url = `/screening/spot-check/updates/${id}/${path}`;
+        if ((await adm(url, {})).resume) await adm(url, {});
+        done(el, text);
+      } catch (e) { buttons.forEach(x => { x.disabled = false; }); toast(e.message); }
     });
     act('[data-update-ok]', 'confirm', '已确认');
     act('[data-update-undo]', 'undo', '已恢复原批准条款');
@@ -2897,11 +2916,11 @@ function pAgent() {
   });
   updateSystem();
 }
-const PAGES = { today: pToday, calendar: pCalendar, timeline: pTimeline, insights: pInsights, all: pAll, library: pLibrary, apply: pApply, models: pModels, mine: pMine, coverage: pCoverage, 'valuation-method': pValuationMethod, agent:pAgent, admin: pAdmin };
+const PAGES = { today: pToday, calendar: pCalendar, timeline: pTimeline, insights: pInsights, all: pAll, library: pLibrary, apply: pApply, models: pModels, mine: pMine, coverage: pCoverage, 'valuation-method': pValuationMethod, agent:pAgent, subscribe:()=>pSubscribe(), admin: pAdmin };
 const NAVS = [
   ['逛牧场', [['today', '今天'], ['calendar', '日历'], ['timeline', '时间线'], ['insights', '洞察']]],
   ['找羊毛', [['all', '全部羊毛'], ['library', '常驻额度库'], ['apply', '申请制'], ['models', '按模型找']]],
-  ['我', [['mine', '我的']]],
+  ['我', [['mine', '我的'], ['subscribe','订阅提醒']]],
   ['关于', [['agent','Agent 接入'], ['valuation-method', '参考价值怎么算'], ['coverage', '覆盖范围']]],
 ];
 const TITLES = Object.fromEntries(NAVS.flatMap(g => g[1]));
@@ -2936,7 +2955,7 @@ function closeSheet() {
 }
 function openCond() { openSheet('我的条件', condForm()); }
 function openMore() {
-  const items = [['all', '全部羊毛'], ['library', '常驻额度库'], ['apply', '申请制'], ['models', '按模型找'], ['mine', '我的'], ['agent','Agent 接入'], ['valuation-method', '参考价值怎么算'], ['coverage', '覆盖范围'], ...(ADM.token ? [['admin', '后台']] : [])];
+  const items = [['all', '全部羊毛'], ['library', '常驻额度库'], ['apply', '申请制'], ['models', '按模型找'], ['mine', '我的'], ['subscribe','订阅提醒'], ['agent','Agent 接入'], ['valuation-method', '参考价值怎么算'], ['coverage', '覆盖范围'], ...(ADM.token ? [['admin', '后台']] : [])];
   openSheet('更多', `<div class="more-nav">${items.map(([k, l]) => `<a href="#${k}" data-close>${ICON[k]}${l}</a>`).join('')}</div><div class="appearance-row"><span>外观</span>${window.YMTheme?.control() || ''}</div>`);
 }
 function drawTray() {
@@ -2963,6 +2982,7 @@ function openCompare() {
 let offerReturnHash = '#today';
 function route() {
   const h = decodeURIComponent(location.hash.slice(1)) || 'today';
+  if (h.startsWith('subscribe=') || h.startsWith('subscribe-vendor-')) return ['subscribe', null];
   if (h.startsWith('admin-offer-')) return ['admin', h.slice(12)];
   if (h.startsWith('offer-')) return ['offer', h.slice(6)];
   if (h.startsWith('platform-')) return ['platform', h.slice(9)];
@@ -2970,16 +2990,29 @@ function route() {
 }
 /** True while boot's first data load runs: a tab change must not draw a page from empty data. */
 let DATA_LOADING = false;
+// Hash views share the homepage response. Leave the static noindex intact when indexing is disabled.
+function syncPrivateView(name) {
+  const tag = document.getElementById('private-robots');
+  if (name !== 'admin' && name !== 'subscribe') { tag?.remove(); return; }
+  if (document.querySelector('meta[name="robots"]')) return;
+  const meta = document.createElement('meta');
+  meta.id = 'private-robots';
+  meta.name = 'robots';
+  meta.content = 'noindex';
+  document.head.append(meta);
+}
 function render(keepScroll) {
-  if (DATA_LOADING) { markNav(route()[0]); return; }
+  const [name, arg] = route();
+  syncPrivateView(name);
+  if (DATA_LOADING) { markNav(name); return; }
   CARD_WALL_SEQ = 0;
   NOW = new Date();
   TK = tk();
-  const [name, arg] = route();
-  if (name !== 'offer') offerReturnHash = location.hash || '#today';
+  if (name !== 'offer') offerReturnHash = name === 'subscribe' ? '#subscribe' : location.hash || '#today';
   CHARTS.forEach(c => c.dispose()); CHARTS.clear(); hideTip();
   const y = window.scrollY;
   if (name === 'offer') pOffer(arg); else if (name === 'platform') pPlatform(arg); else if (name === 'admin') pAdmin(arg); else PAGES[name]();
+  offerVotes.refresh();
   markNav(name === 'offer' || name === 'platform' ? '' : name);
   document.title = name === 'offer' && OMAP[arg] ? `${OMAP[arg].t} · AI 羊毛牧场` : name === 'platform' && PMAP[arg] ? `${PMAP[arg].name} · AI 羊毛牧场` : pageTitle(name);
   drawTray();
@@ -3042,7 +3075,7 @@ window.addEventListener('resize', () => {
 });
 let refreshInFlight = false, lastRefreshAt = Date.now();
 // 后台、接入说明和正在填表的页面保留操作状态；接入说明不依赖定期加载的活动数据。
-const keepPage = () => ['admin', 'agent'].includes(route()[0]) || (route()[0] === 'offer' && (NOTE_DRAFTS.has(route()[1]) || NOTE_SAVES.has(route()[1]) || COMMENT_STATE.get(route()[1])?.removing.size || !!$('[data-comment-delete-confirm]'))) || !!document.activeElement?.closest?.('form, textarea, input, select') || $$('[data-editform]:not([hidden])').length > 0 || !!$('[data-online-edit-box] [data-code]');
+const keepPage = () => ['admin', 'agent', 'subscribe'].includes(route()[0]) || (route()[0] === 'offer' && (NOTE_DRAFTS.has(route()[1]) || NOTE_SAVES.has(route()[1]) || COMMENT_STATE.get(route()[1])?.removing.size || !!$('[data-comment-delete-confirm]'))) || !!document.activeElement?.closest?.('form, textarea, input, select') || $$('[data-editform]:not([hidden])').length > 0 || !!$('[data-online-edit-box] [data-code]');
 async function refreshPage() {
   if (refreshInFlight) return;
   refreshInFlight = true;
@@ -3098,7 +3131,9 @@ new MutationObserver(reTheme).observe(document.documentElement, { attributes: tr
 
 (async function boot() {
   drawShell();
-  const agentLanding = route()[0] === 'agent';
+  const initialPage = route()[0];
+  syncPrivateView(initialPage);
+  const agentLanding = initialPage === 'agent';
   if (agentLanding) render(false);
   else main().innerHTML = emptySheep('正在把羊赶进草地…');
   DATA_LOADING = true;

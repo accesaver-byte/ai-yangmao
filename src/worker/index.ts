@@ -1,9 +1,19 @@
+import {expireReservations,readBudget,reserveBudget} from './run-budget';
+import {subscriptions} from './subscriptions/routes';
+import {subscriptionCron,deliverSubscriptions} from './subscriptions/deliver';
+import {warmFeeds,feedOffers,calendar} from './subscriptions/feeds';
+import { IdentityError } from './identity/store';
+import { observation } from '../shared/free-models';
+import { reconcile, finishModels } from './free-models';
+import {publicPages} from './public-pages';
+import {offerUrl} from '../shared/public-links';
 import {duty} from './duty/routes';
 import {resetEnvelope,resetEventReport,type ResetEventReport} from '../shared/reset-ledger';
 import {recordResets} from './reset-notices';
 import {aiHotResetRoutes} from './aihot-resets';
 import { sourceUnhealthy } from '../shared/source-health';
 import {readCollectionStatus} from './collection-status';
+import { voteRoutes } from './votes';
 import { commentRoutes } from './comments';
 import {publicationError} from './publication';
 import {agentRoutes,handleAgentMcp} from './agent';
@@ -53,6 +63,8 @@ import { feishuAdmin, runScheduled } from './feishu';
 import { fastTrackReviewInput, advanceFastTrack, claimFastTrack, FastTrackError, fastTrackQueue, submitFastTrackResult } from './fast-track';
 
 export interface Env {
+  SUBSCRIPTION_KEY?:string;
+  FREE_MODEL_SYNC?: string;
   DUTY_TOKEN?: string;
   RESET_NOTICE_PRODUCTS?: string;
   D1_DAILY_READ_LIMIT?: string;
@@ -61,6 +73,7 @@ export interface Env {
   AGENT_READ_KEY?:D1Database;
   D1_PUBLIC_SNAPSHOT_UNTIL?:string;
   D1_REPAIR_RELATED_INDEXES?:string;
+  SEARCH_INDEXING?: string;
   ASSETS: Fetcher;
   INGEST_TOKEN: string;
   IDENTITY_MODE?: 'off' | 'shadow' | 'enforce';
@@ -96,6 +109,11 @@ const app = new Hono<{ Bindings: Env }>();
 const db = (env: Env) => drizzle(env.DB, { schema: s });
 type OfferRow = typeof s.offers.$inferSelect;
 
+app.route('/', publicPages);
+app.use('/api/*',async(c,next)=>{
+ await next();
+ c.header('X-Robots-Tag','noindex');
+});
 app.use('/api/*',async(c,next)=>{
  if(snapshotActive(c.env.D1_PUBLIC_SNAPSHOT_UNTIL)||quotaCircuitOpen()){
   if(c.req.path==='/api/mcp'||c.req.path.startsWith('/api/agent')){c.env={...c.env,AGENT_FORCE_SNAPSHOT:true};return next();}
@@ -116,7 +134,6 @@ app.onError(async(error,c)=>{
 app.use('/api/*', async (c, next) => {
   if(c.env.IDENTITY_MODE==='enforce'||/\/api\/(?:ingest\/(?:identity-|observations|candidates)|admin\/identity)/.test(c.req.path))c.env={...c.env,AGENT_READ_KEY:c.env.DB,DB:withIdentityQueryBudget(c.env.DB)};
   await next();
-  c.header('X-Robots-Tag', 'noindex');
   if(c.req.method==='GET'&&c.req.path.startsWith('/api/offers')&&c.res.headers.get('Cache-Control')!=='no-store')c.header('Cache-Control','no-cache');
   if (c.req.method === 'GET' && !c.res.headers.get('Cache-Control')) c.header('Cache-Control', 'public, max-age=60');
 });
@@ -124,10 +141,11 @@ app.use('/api/*', async (c, next) => {
 // 公开的羊毛和平台列表在 Cloudflare 边缘缓存 5 分钟：访客再多，数据库每 5 分钟每个地址只查一次（D1 免费版每天限读 500 万行）。
 // 审核通过后最多 5 分钟出现在网站上。
 const EDGE_TTL = 300;
-for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage']) app.use(path, async (c, next) => {
+for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage', '/api/votes']) app.use(path, async (c, next) => {
   if (c.req.method !== 'GET' || typeof caches === 'undefined') return next();
   // Schema changes must not serve a cached pre-valuation response to the new UI.
   const cacheUrl = new URL(c.req.url);
+  if (path === '/api/votes') cacheUrl.search = '';
   cacheUrl.searchParams.delete('fresh');
   cacheUrl.searchParams.set('__response_schema', 'valuation-v2-public-inputs');
   if(path==='/api/meta'||path==='/api/coverage')cacheUrl.searchParams.set('__collection_schema','partial-fetch-v1');
@@ -138,15 +156,17 @@ for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage
   const hit = await edgeCache.match(key);
   if (hit) return new Response(hit.body, hit);
   await next();
-  if (c.res.status !== 200) return;
+  if (c.res.status !== 200 || c.res.headers.get('Cache-Control') === 'no-store') return;
   const res = new Response(c.res.clone().body, c.res);
-  res.headers.set('Cache-Control', `public, max-age=60, s-maxage=${EDGE_TTL}`);
+  res.headers.set('Cache-Control', `public, max-age=60, s-maxage=${path === '/api/votes' ? 60 : EDGE_TTL}`);
   c.executionCtx.waitUntil(edgeCache.put(key, res));
 });
 
 // 公开接口不输出内部核验记录
 app.route('/api/agent',agentRoutes);
 app.route('/api', commentRoutes);
+app.route('/api', voteRoutes);
+app.route('/api/subscriptions',subscriptions);
 app.all('/api/mcp',c=>{let ctx:Pick<ExecutionContext,'waitUntil'>|undefined;try{ctx=c.executionCtx;}catch{}return handleAgentMcp(c.req.raw,c.env,ctx);});
 
 const withStatus = (o: OfferRow, now: Date) => {
@@ -164,7 +184,7 @@ app.get('/api/meta', async c => c.json(await readCollectionStatus(c.env.DB)));
 /** 覆盖范围页：监控了哪些渠道、健康状况。不含任何密钥或内部地址以外的信息。 */
 app.get('/api/coverage', async c => {
   const d = db(c.env);
-  const srcs = await d.select({ kind: s.sources.kind, enabled: s.sources.enabled, failStreak: s.sources.failStreak, lastOkAt: s.sources.lastOkAt, createdAt: s.sources.createdAt, platformId: s.sources.platformId, url: s.sources.url, config: s.sources.config }).from(s.sources);
+  const srcs = await d.select({ kind: s.sources.kind, enabled: s.sources.enabled, failStreak: s.sources.failStreak, lastOkAt: s.sources.lastOkAt, createdAt: s.sources.createdAt, platformId: s.sources.platformId, url: s.sources.url, config: s.sources.config }).from(s.sources).where(sql`kind not in ('peer','reset_peer','help_index')`);
   const [{ n: platforms }] = await d.select({ n: sql<number>`count(*)` }).from(s.platforms).where(eq(s.platforms.status, 'approved'));
   const collection = await readCollectionStatus(c.env.DB);
   const byKind: Record<string, { total: number; enabled: number; failing: number }> = {};
@@ -192,11 +212,17 @@ app.get('/api/offers', async c => {
   const { view, type, modality, platform, on, tz } = q.data;
   const now = new Date();
   const d = db(c.env);
-  const approvedPlatforms = new Set((await d.select({ id: s.platforms.id }).from(s.platforms).where(eq(s.platforms.status, 'approved'))).map(p => p.id));
+  const vendors=await d.select({id:s.platforms.id,name:s.platforms.name}).from(s.platforms).where(eq(s.platforms.status,'approved'));
+  const approvedPlatforms=new Set(vendors.map(p=>p.id));
   const conds = [eq(s.offers.reviewState, 'approved'),canonicalOffers];
   if (type) conds.push(eq(s.offers.type, type as OfferRow['type']));
   if (platform) conds.push(eq(s.offers.platformId, platform));
-  let rows = (await d.select().from(s.offers).where(and(...conds))).filter(o => approvedPlatforms.has(o.platformId)).map(o => withStatus(o, now));
+  const raw=await d.select().from(s.offers).where(and(...conds));
+  if(!type&&!platform){
+    const pending=warmFeeds(c.env,raw,vendors);
+    if(pending)c.executionCtx.waitUntil(pending);
+  }
+  let rows = raw.filter(o => approvedPlatforms.has(o.platformId)).map(o => withStatus(o, now));
   if (modality) rows = rows.filter(o => o.modalities.includes(modality));
   if (on) rows = rows.filter(o => o.status !== 'stale' && activeOnDate(o, on, tz));
   else if (view === 'claimable') rows = rows.filter(o => isClaimable(o.status));
@@ -229,12 +255,14 @@ app.get('/api/platforms/:id', async c => {
 });
 
 const xml = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char]!);
+app.get('/calendar.ics',async c=>{
+ const now=new Date();
+ const list=await feedOffers(c.env,new URL(c.req.url).searchParams,now,false);
+ return c.body(calendar(list,now),200,{'Content-Type':'text/calendar; charset=utf-8','Cache-Control':'no-cache','X-Robots-Tag':'noindex'});
+});
 app.get('/rss.xml', async c => {
-  const now = new Date();
-  const approvedPlatforms = new Set((await db(c.env).select({ id: s.platforms.id }).from(s.platforms).where(eq(s.platforms.status, 'approved'))).map(p => p.id));
-  const offers = (await db(c.env).select().from(s.offers).where(and(eq(s.offers.reviewState, 'approved'),canonicalOffers)).orderBy(desc(s.offers.discoveredAt)).limit(100))
-    .filter(offer => approvedPlatforms.has(offer.platformId) && isClaimable(liveStatus(offer, now)));
-  const items = offers.map(offer => `<item><title>${xml(offer.title)}</title><link>https://ai-yangmao.com/#offer-${xml(offer.id)}</link><guid isPermaLink="false">${xml(offer.id)}</guid><pubDate>${new Date(offer.discoveredAt).toUTCString()}</pubDate><description>${xml(`${offer.valueText}；领取证据：${offer.evidence.url}`)}</description></item>`).join('');
+  const offers = await feedOffers(c.env,new URL(c.req.url).searchParams,new Date(),true);
+  const items = offers.map(offer => `<item><title>${xml(offer.title)}</title><link>${xml(offerUrl(offer.id))}</link><guid isPermaLink="false">${xml(offer.id)}</guid><pubDate>${new Date(offer.discoveredAt).toUTCString()}</pubDate><description>${xml(`${offer.valueText}；领取证据：${offer.url}`)}</description></item>`).join('');
   return c.body(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>AI 羊毛牧场 · 当前可领</title><link>https://ai-yangmao.com/</link><description>经过审核且仍可领取的 AI 额度与权益</description>${items}</channel></rss>`, 200, { 'Content-Type': 'application/rss+xml; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Robots-Tag': 'noindex' });
 });
 
@@ -248,6 +276,20 @@ ingest.use('*', async (c, next) => {
 });
 
 ingest.route('/', identityIngestRoutes);
+ingest.post('/free-models', async c => {
+  if (c.env.FREE_MODEL_SYNC === 'off') return c.json({status:'disabled'});
+  const parsed = observation.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({error:'invalid catalog'},400);
+  const result = await reconcile(c.env.DB, parsed.data);
+  return c.json(typeof result === 'string' ? {status:result} : result);
+});
+ingest.post('/free-models/:revision', async c => {
+  if (c.env.FREE_MODEL_SYNC === 'off') return c.json({status:'disabled'});
+  const revision=c.req.param('revision');
+  if (!/^[0-9a-f-]{36}$/.test(revision)) return c.json({error:'invalid revision'},400);
+  try { return c.json({status:await finishModels(c.env.DB,revision)}); }
+  catch (e) { if(e instanceof IdentityError) return c.json({error:e.message},e.status); throw e; }
+});
 ingest.route('/aihot-resets',aiHotResetRoutes);
 ingest.post('/reset-events',async c=>{
  // AIHOT 也提供精确到分钟的 ISO 时间；补零秒后仍由共享合同校验。
@@ -357,10 +399,13 @@ ingest.post('/offers', async c => {
   if (!body.success) return c.json({ error: '数据格式不正确', issues: body.error.issues }, 400);
   if(c.env.IDENTITY_MODE==='enforce'&&body.data.length>1)return c.json({error:'enforce intake accepts one item per request to stay within the D1 query budget'},400);
   const d = db(c.env);
+  const leadIds = body.data.flatMap(o => o.leadId ? [o.leadId] : []);
+  if (leadIds.length && await c.env.DB.prepare("select 1 from leads where id in (select value from json_each(?)) and origin in ('peer','promo')")
+    .bind(JSON.stringify(leadIds)).first()) return c.json({error:'仅供值班编辑处理'},409);
   const pids = [...new Set(body.data.map(o => o.platformId))];
   const plats = pids.length ? await d.select().from(s.platforms).where(inArray(s.platforms.id, pids)) : [];
   const sids = [...new Set(body.data.map(o => o.sourceId).filter((x): x is string => !!x))];
-  const srcs = sids.length ? await d.select().from(s.sources).where(inArray(s.sources.id, sids)) : [];
+  const srcs = sids.length ? await d.select().from(s.sources).where(and(inArray(s.sources.id, sids),sql`kind not in ('peer','reset_peer','help_index')`)) : [];
   const results: Record<string,unknown>[] = [];
   const legacyProducts=pids.filter(id=>!identitySelected(c.env,id));
   const mergedProducts=new Set(legacyProducts.length?(await c.env.DB.prepare('SELECT value platformId FROM json_each(?) product WHERE EXISTS(SELECT 1 FROM benefit_entities e WHERE e.platform_id=product.value AND e.routing_generation>0)').bind(JSON.stringify(legacyProducts)).all<{platformId:string}>()).results.map(r=>r.platformId):[]);
@@ -530,6 +575,7 @@ ingest.post('/offers', async c => {
     // Retaining approved fields can make an individually valid extraction invalid after merge.
     const merged = offerIn.safeParse({...row,sourceId:row.sourceId ?? undefined,firstChannel:row.firstChannel ?? undefined});
     if (!merged.success) { results.push({id:o.id,error:'合并已审核字段后未通过完整校验：'+merged.error.issues.map(x=>x.message).join('；')});continue; }
+    row.endKind = merged.data.endKind;
     const diff: {field:string;from:unknown;to:unknown}[] = reviewChanges(prev, row);
     const baseCurrent=sql`EXISTS (SELECT 1 FROM offers WHERE id=${o.id} AND updated_at=${prev.updatedAt} AND review_state=${prev.reviewState})`;
     const jobCurrent=o.officialReviewJobId?sql`json_extract(${s.offers.officialReview},'$.jobId')=${o.officialReviewJobId} AND json_extract(${s.offers.officialReview},'$.status')='checking'`:undefined;
@@ -602,7 +648,7 @@ ingest.post('/offers', async c => {
 /** 管线取待抓的信源，附带上次的内容哈希，用于判断有没有变化。 */
 ingest.get('/sources', async c => {
   const d = db(c.env);
-  const rows = await d.select().from(s.sources).where(eq(s.sources.enabled, true));
+  const rows = await d.select().from(s.sources).where(and(eq(s.sources.enabled, true),sql`kind not in ('peer','reset_peer','help_index')`));
   const last = await c.env.DB.prepare(
     'SELECT source_id, hash, text FROM snapshots WHERE id IN (SELECT MAX(id) FROM snapshots GROUP BY source_id)',
   ).all<{ source_id: string; hash: string; text: string | null }>();
@@ -636,16 +682,16 @@ ingest.post('/snapshots', async c => {
   }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: '数据格式不正确', issues: body.error.issues }, 400);
   const b = body.data, d = db(c.env), nowIso = new Date().toISOString();
-  const [src] = await d.select().from(s.sources).where(eq(s.sources.id, b.sourceId));
+  const [src] = await d.select().from(s.sources).where(and(eq(s.sources.id, b.sourceId),sql`kind not in ('peer','reset_peer','help_index')`));
   if (!src) return c.json({ error: '没有这个信源' }, 404);
   if (!b.ok) {
-    await d.update(s.sources).set({ failStreak: src.failStreak + 1, lastError: b.error ?? '抓取失败' }).where(eq(s.sources.id, b.sourceId));
+    await d.update(s.sources).set({ failStreak: src.failStreak + 1, lastError: b.error ?? '抓取失败' }).where(and(eq(s.sources.id, b.sourceId),sql`kind not in ('peer','reset_peer','help_index')`));
     return c.json({ failStreak: src.failStreak + 1 });
   }
   // deferCount：内容有变化但这一轮没能抽取（免费模型都不可用）的连续次数，用来决定是否动用付费兜底
   const cfg = { ...(src.config ?? {}) } as Record<string, unknown>;
   cfg.deferCount = b.deferred ? Number(cfg.deferCount ?? 0) + 1 : b.hash ? 0 : Number(cfg.deferCount ?? 0);
-  await d.update(s.sources).set({ failStreak: 0, lastError: null, lastOkAt: nowIso, config: cfg }).where(eq(s.sources.id, b.sourceId));
+  await d.update(s.sources).set({ failStreak: 0, lastError: null, lastOkAt: nowIso, config: cfg }).where(and(eq(s.sources.id, b.sourceId),sql`kind not in ('peer','reset_peer','help_index')`));
   if (!b.hash) return c.json({ changed: false, deferCount: cfg.deferCount });
   const [prev] = await d.select({ hash: s.snapshots.hash }).from(s.snapshots).where(eq(s.snapshots.sourceId, b.sourceId)).orderBy(desc(s.snapshots.id)).limit(1);
   if (prev?.hash === b.hash) return c.json({ changed: false });
@@ -657,13 +703,13 @@ ingest.post('/snapshots', async c => {
 ingest.get('/leads', async c => {
   const requested = Number(c.req.query('limit') ?? 50);
   const limit = Number.isFinite(requested) ? Math.max(1, Math.min(100, Math.floor(requested))) : 50;
-  const rows = await db(c.env).select().from(s.leads).where(eq(s.leads.status, 'new'));
+  const rows = await db(c.env).select().from(s.leads).where(and(eq(s.leads.status, 'new'),sql`origin not in ('peer','promo')`));
   return c.json({ leads: selectLeads(rows, limit), backlog: rows.length });
 });
 ingest.post('/leads/:id/status', async c => {
   const b = z.object({ status: z.enum(['linked', 'rejected', 'reviewing']), offerId: z.string().optional(), note: z.string().max(500).optional() }).safeParse(await c.req.json().catch(() => null));
   if (!b.success) return c.json({ error: '数据格式不正确' }, 400);
-  const [lead] = await db(c.env).select().from(s.leads).where(eq(s.leads.id, Number(c.req.param('id'))));
+  const [lead] = await db(c.env).select().from(s.leads).where(and(eq(s.leads.id, Number(c.req.param('id'))),sql`origin not in ('peer','promo')`));
   if (!lead) return c.json({ error: '没有这条线索' }, 404);
   const identity=await aggregateIdentityLead(c.env.DB,lead.id,b.data.status==='reviewing');
   if(identity)return c.json({ok:true,identityHandled:true,...identity});
@@ -778,23 +824,9 @@ ingest.post('/model-budget/reserve', async c => {
   const stats = JSON.stringify({ state: 'reserved', provider: body.data.provider, line, pool: body.data.pool ?? null, purpose: body.data.purpose ?? null });
   const nonUrgentCap = Math.max(0, freeDaily - urgentReserve);
   // 模型调用最长 90 秒；一小时仍未结算的预留来自被中断的运行，不再占用额度（2026-11 有 ¥9 因此虚耗）。
-  await c.env.DB.prepare(`UPDATE runs SET tokens=0,cost_cny=0,stats=json_set(stats,'$.state','expired') WHERE kind='model' AND json_extract(stats,'$.state')='reserved' AND started_at<?`).bind(new Date(Date.now()-3600_000).toISOString()).run();
+  await c.env.DB.prepare(expireReservations).bind(new Date(Date.now()-3600_000).toISOString()).run();
   // 一条 INSERT ... WHERE 同时判定与占用余额，多个并发采集任务也不能越过上限。
-  const reserved = await c.env.DB.prepare(`INSERT INTO runs (kind,started_at,finished_at,ok,stats,tokens,cost_cny)
-    SELECT 'model', ?1, ?1, 0, ?2, ?3, ?4
-    WHERE (?6 = 0 OR (SELECT COALESCE(SUM(tokens),0) FROM runs WHERE substr(started_at,1,10)=?5) + ?3 <= ?6)
-      AND (?4 = 0 OR (SELECT COALESCE(SUM(cost_cny),0) FROM runs WHERE substr(started_at,1,7)=?7 AND (
-        (?9 = 'screening' AND json_extract(stats,'$.line')='screening')
-        OR (?9 <> 'screening' AND (json_extract(stats,'$.line') IS NULL OR json_extract(stats,'$.line')='extraction'))
-      )) + ?4 <= ?8)
-      AND (?9 <> 'screening' OR ?4 = 0 OR (SELECT COALESCE(SUM(cost_cny),0) FROM runs
-        WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.line')='screening') + ?4 <= ?15)
-      AND (?10 IS NULL OR (
-        (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free') + 1 <= ?11
-        AND (?12 = 'urgent' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose') IN ('normal','backfill')) + 1 <= ?13)
-        AND (?12 <> 'backfill' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose')='backfill') + 1 <= ?14)
-      ))
-    RETURNING id`).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily, body.data.dailyCny ?? 0.2).first<{ id: number }>();
+  const reserved = await c.env.DB.prepare(reserveBudget).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily, body.data.dailyCny ?? 0.2).first<{ id: number }>();
   if (reserved) return c.json({ id: reserved.id });
   const poolFull = body.data.pool === 'openrouter-free';
   return c.json({ error: '模型预算不足，本次调用已推迟', quota: poolFull ? 'pool_exhausted' : 'cost_exhausted' }, 429);
@@ -818,9 +850,7 @@ ingest.post('/model-budget/:id/settle', async c => {
 
 ingest.get('/budget', async c => {
   const today = new Date().toISOString().slice(0, 10), month = today.slice(0, 7);
-  const r = await c.env.DB.prepare(
-    "SELECT COALESCE(SUM(CASE WHEN substr(started_at,1,10)=?1 THEN tokens END),0) AS tokens_today, COALESCE(SUM(CASE WHEN substr(started_at,1,7)=?2 AND (json_extract(stats,'$.line') IS NULL OR json_extract(stats,'$.line')='extraction') THEN cost_cny END),0) AS cost_month FROM runs",
-  ).bind(today, month).first<{ tokens_today: number; cost_month: number }>();
+  const r = await c.env.DB.prepare(readBudget).bind(today, month).first<{ tokens_today: number; cost_month: number }>();
   return c.json({ tokensToday: r?.tokens_today ?? 0, costMonthCny: r?.cost_month ?? 0 });
 });
 
@@ -859,5 +889,15 @@ app.all('/api/*', c => c.json({ error: '没有这个接口' }, 404));
 export default {
   fetch: (req, env, ctx) => app.fetch(req, env, ctx),
   // 定时任务：飞书日报（东京 09:00）、每小时加急检查、每 6 小时触发采集
-  scheduled: (controller, env, ctx) => { if(snapshotActive(env.D1_PUBLIC_SNAPSHOT_UNTIL)||quotaCircuitOpen())return;ctx.waitUntil((async()=>{if(env.D1_REPAIR_RELATED_INDEXES==='1')await ensureRelatedReadIndexes(env.DB);await runScheduled(controller.cron, env);})()); },
+  scheduled: (controller, env, ctx) => {
+    if (snapshotActive(env.D1_PUBLIC_SNAPSHOT_UNTIL) || quotaCircuitOpen()) return;
+    if (controller.cron === subscriptionCron) {
+      ctx.waitUntil(deliverSubscriptions(env, new Date(controller.scheduledTime || Date.now())));
+      return;
+    }
+    ctx.waitUntil((async () => {
+      if (env.D1_REPAIR_RELATED_INDEXES === '1') await ensureRelatedReadIndexes(env.DB);
+      await runScheduled(controller.cron, env);
+    })());
+  },
 } satisfies ExportedHandler<Env>;

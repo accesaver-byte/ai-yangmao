@@ -25,6 +25,7 @@ it.each([true, false])('sets the optional reader credential only when configured
     testRun.run.mockImplementation(async () => ({ ok: true }));
     await import('../scripts/duty');
     expect(testRun.run).toHaveBeenCalledOnce();
+    expect(testRun.run.mock.calls[0][1].maxCalls).toBe(90);
     expect(process.env.EXA_API_KEY).toBe(present ? 'synthetic-reader-only' : undefined);
     expect(log).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();

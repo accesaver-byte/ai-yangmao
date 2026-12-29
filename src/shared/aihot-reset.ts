@@ -100,11 +100,23 @@ function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHot
  const scope=event.scope?.trim();
  return {banked,number,eventDay:resetPacificDay(new Date(at)),...(landsBy?{landsBy}:{}),...(scope?{scope}:{})};
 }
-/** Older candidates carry no AIHOT event; their English post is read as before. */
-function readStaffText(body:string,timestamp:number):ResetReading {
+/** Internal only. The ingestion endpoint cannot supply external corroboration. */
+export type PeerReading={at:number;credit:boolean;both?:boolean;alsoAt?:number[]};
+export const mentionsReset=(text:string)=>/\breset(?:s|ting)?\b/i.test(text.replace(/https?:\/\/\S+|\breset (?:your |a |the )?password\b/gi,''));
+export function deniesReset(text:string){
+ return text.split(/[.!?;\n]/).some(sentence=>
+  !/\b(?:next|second|another|yesterday|previous) reset\b/i.test(sentence)&&
+  /\b(?:no (?:more |extra |global |usage |quota |limit |banked |additional )*resets?\b|(?:won['’]t|will not|not going to|cannot|didn['’]t|not) (?:be |do a |doing a |issue a |issuing a )?reset(?:ting)?\b|(?:cancel(?:ling|led|ing|ed)?|postpon\w*|delay\w*) (?:the |this |today['’]s |our )*reset\b|reset(?:s)? (?:is |was |has been |will be |for today |today )*(?:cancelled|canceled|postponed|delayed|not happening|won['’]t happen|will not happen)\b)/i.test(sentence));
+}
+function readStaffText(body:string,timestamp:number,peer?:PeerReading):ResetReading {
  // Employee announcements can include conversational text and line breaks before the reset.
  const numbered=/\bday\s*(\d+)\s*\/[\s\S]*?\breset\b/i.exec(body);
  const banked=/\b(?:loading|issuing|giving|granting|adding)\b[\s\S]{0,180}\bbanked reset\b/i.test(body);
+ if(peer){
+  if(timestamp<peer.at-36*3600000||timestamp>peer.at+12*3600000||deniesReset(body)||!peer.both&&!mentionsReset(body))
+   throw new AiHotResetReviewRequired('原帖未确认本次重置');
+  return {banked:peer.credit,number:numbered?.[1]??null,eventDay:resetPacificDay(new Date(peer.at))};
+ }
  if(!numbered&&!banked&&!/\bglobal reset\b/i.test(body))throw new AiHotResetReviewRequired('只有进度、计划或未知重置形式，保留常规审核');
  // Check the whole sentence so admitting longer announcements cannot hide a distant denial.
  const statements=body.replace(/\.{2,}|…+/g,' ').replace(/\s+/g,' ');
@@ -133,7 +145,7 @@ export function useByDays(body:string,eventDay:string):string[] {
  }
  return days;
 }
-function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:AiHotEvent){
+function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:AiHotEvent,peer?:PeerReading){
  const key=officialStatusKey(input.url),id=key?.split('/').at(-1),author=key?.split('/')[1]??'',at=xPostTime(input.url);
  if(!id||!profile.handles.includes(author)||at==null)throw Error(profile.product==='codex'?'不是登记的 Tibo 重置原帖':`不是登记的 ${profile.label} 重置原帖`);
  const lines=input.sourceText.split('\n');
@@ -147,25 +159,29 @@ function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:Ai
  if(input.sourceFetch?.truncated){
   const fetched=new URL(input.sourceFetch.fetchedUrl),own=event?.posts.find(p=>p.id===id);
   if(input.sourceFetch.method!=='first_party_embed'||fetched.origin!=='https://publish.x.com'||fetched.pathname!=='/oembed'||
-   !/(?:…|\.\.\.)(?:\s*https:\/\/t\.co\/\w+)*$/.test(body)||!/\breset(?:s|t?ing)?\b/i.test(own?.fullOriginalText||own?.originalText||''))
+   !/(?:…|\.\.\.)(?:\s*https:\/\/t\.co\/\w+)*$/.test(body)||!(peer?peer.both||mentionsReset(body):/\breset(?:s|t?ing)?\b/i.test(own?.fullOriginalText||own?.originalText||'')))
    throw new PostMismatch('官方原帖正文被截断，保留常规审核');
  }
- const reading=event?readAiHotEvent(event,id,body,profile,author):readStaffText(body,timestamp);
+ const reading=event?readAiHotEvent(event,id,body,profile,author):readStaffText(body,timestamp,peer);
  return {reading,id,author,lines,body,timestamp};
 }
 const monthDay=(value:string)=>`${Number(value.slice(5,7))} 月 ${Number(value.slice(8,10))} 日`;
 /** A deterministic template for independent announcements, never model-generated fields or progress replies. */
-export function readAiHotReset(input:AiHotResetInput):{offer:OfferIn;scope?:string} {
+export function readAiHotReset(input:AiHotResetInput,peer?:PeerReading):{offer:OfferIn;scope?:string} {
  const profile=AIHOT_RESET_PROFILES[input.product??'codex'],codex=profile.product==='codex';
- if(!input.aihotEvent&&!codex)throw new AiHotResetReviewRequired('没有 AIHOT 事件判定，保留常规审核');
- const {reading:{banked,number,eventDay,landsBy,scope},id,author,lines,body,timestamp}=readPost(input,profile,input.aihotEvent);
+ if(!input.aihotEvent&&!codex&&!peer)throw new AiHotResetReviewRequired('没有 AIHOT 事件判定，保留常规审核');
+ const {reading:{banked,number,eventDay,landsBy,scope},id,author,lines,body,timestamp}=readPost(input,profile,input.aihotEvent,peer);
  const presentation=input.aihotEvent?.presentation;
- let quote=body,useBy:string|null=null,termsBenefit=false;
+ // Short confirmations need their verified author and publication time for context.
+ let quote=peer&&body.length<12?input.sourceText:body,useBy:string|null=null,termsBenefit=false;
  if(banked&&(profile.product==='antigravity'||profile.product==='grok'))throw new AiHotResetReviewRequired(`${profile.label} 重置卡没有自动模板，保留常规审核`);
  if(banked&&profile.product==='claude'){
   const deadline=presentation?.redeemBefore;
   const dates=useByDays(body,eventDay);
-  if(deadline){
+  if(peer){
+   const unique=[...new Set(dates)];
+   if(unique.length===1&&unique[0]>=eventDay)useBy=unique[0];
+  }else if(deadline){
    for(const other of input.supportingPosts??[])dates.push(...useByDays(readPost(other,profile,input.aihotEvent).body,eventDay));
    const terms=dates.length?'':input.terms?.sourceText??'';
    dates.push(...useByDays(terms,eventDay));
@@ -177,7 +193,7 @@ export function readAiHotReset(input:AiHotResetInput):{offer:OfferIn;scope?:stri
     quote=excerpt;termsBenefit=true;
    }
   }else useBy=dates[0]??null;
-  if(!dates.length)throw new AiHotResetReviewRequired('Claude 重置卡未写明使用期限，保留常规审核');
+  if(!peer&&!dates.length)throw new AiHotResetReviewRequired('Claude 重置卡未写明使用期限，保留常规审核');
  }
  const claimEnd=useBy??eventDay;
  const known=<T>(value:T)=>({state:'known' as const,value,evidenceRefs:['benefit']});
@@ -214,11 +230,12 @@ export function readAiHotReset(input:AiHotResetInput):{offer:OfferIn;scope?:stri
  if(termsBenefit){
   common.sourceText=input.terms!.sourceText;common.sourceFetch=input.terms!.sourceFetch;
  }
+ const undatedPeerCard=peer&&banked&&!useBy;
  const who=termsBenefit?'Claude 官方':author==='claudedevs'?'Claude 官方':'Anthropic 员工 Lydia Hallie';
  return {offer:offerIn.parse({id:offerId,...common,audience,
-  title:useBy?`Claude 免费重置卡发放（${monthDay(useBy)}前使用）`:`Claude 用量限额重置（${monthDay(eventDay)}）`,
-  valueText:useBy?`${who}宣布发放一次可自选时间使用的用量重置，须在太平洋时间 ${monthDay(useBy)}截止前使用；适用套餐见资格要求，具体以 Claude 用量页面为准。${condition}`:`${who}宣布一次 Claude 用量限额重置；适用账号与恢复后可用量以 Claude 用量页面为准。`,
-  steps:useBy?['登录 Claude，在 Settings → Usage 查看可用的重置。',`在太平洋时间 ${monthDay(useBy)}截止前选择使用重置。`]:['登录 Claude，在 Settings → Usage 查看重置后的用量限额。'],
+  title:undatedPeerCard?`Claude 免费重置卡发放（${monthDay(eventDay)}）`:useBy?`Claude 免费重置卡发放（${monthDay(useBy)}前使用）`:`Claude 用量限额重置（${monthDay(eventDay)}）`,
+  valueText:undatedPeerCard?`${who}宣布发放用量重置卡，适用账号和使用期限以账号用量页面为准。`:useBy?`${who}宣布发放一次可自选时间使用的用量重置，须在太平洋时间 ${monthDay(useBy)}截止前使用；适用套餐见资格要求，具体以 Claude 用量页面为准。${condition}`:`${who}宣布一次 Claude 用量限额重置；适用账号与恢复后可用量以 Claude 用量页面为准。`,
+  steps:undatedPeerCard?['登录 Claude，在 Settings → Usage 查看可用的重置和使用期限。']:useBy?['登录 Claude，在 Settings → Usage 查看可用的重置。',`在太平洋时间 ${monthDay(useBy)}截止前选择使用重置。`]:['登录 Claude，在 Settings → Usage 查看重置后的用量限额。'],
   evidence:termsBenefit?{...evidence('official'),url:input.terms!.sourceFetch.finalUrl}:evidence(author==='claudedevs'?'official':'staff')}),...(scope?{scope}:{})};
 }
 export const buildAiHotReset=(input:AiHotResetInput):OfferIn=>readAiHotReset(input).offer;

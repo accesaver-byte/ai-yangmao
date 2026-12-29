@@ -1,3 +1,5 @@
+import {reqText,AUD,CLAIM} from '../shared/offer-labels';
+import {crosscheckResets} from './reset-crosscheck';
 import { applyQueuedAutoTermUpdates } from './identity/auto-update';
 // 飞书群日报与加急提醒（Cloudflare Worker 定时任务发送，不依赖本地机器），以及每 6 小时触发一次 GitHub 采集。
 // 发送沿用通知台账：先占位（claimNotice），飞书返回成功后才记为已发送（ackDelivery）。
@@ -19,13 +21,6 @@ const db = (env: Env) => drizzle(env.DB, { schema: s });
 const SITE = 'https://ai-yangmao.com';
 
 /* ---------- 中文标签 ---------- */
-const REQ: Record<string, string> = {
-  none: '零门槛', unknown: '条件官方未写明', phone: '需海外手机号', card: '需海外信用卡 / PayPal', net: '需海外网络',
-  realname: '需实名认证', biz: '需企业认证', student: '需学生认证', invite: '需邀请码', targeted: '定向发放（仅部分账号）',
-};
-const reqText = (r: string) => (r.startsWith('pay:') ? `需充值（${r.slice(4)}）` : r.startsWith('member:') ? `需会员（${r.slice(7)}）` : REQ[r] ?? r);
-const AUD: Record<string, string> = { new: '新用户', old: '老用户', all: '所有用户', unclear: '官方未写明适用对象' };
-const CLAIM: Record<string, string> = { auto: '自动到账，无需操作', signup: '注册即送', app: '下载应用并登录（App / 桌面端 / 命令行工具）', form: '邮件或表单申请', topup: '充值后赠送', member: '会员自动生效', code: '兑换码 / 邀请链接' };
 const MODAL: Record<string, string> = { text: '文本·编程', code: '文本·编程', image: '图像', video: '视频', audio: '音乐·语音' };
 const TIER: Record<string, string> = { site: '官网', docs: '官方文档', official: '官方账号', staff: '官方员工账号', media: '媒体 / 社区转述，请以官方为准', tested: '管理员亲测可领（官方未公开发布文字公告）' };
 const TZ: Record<string, string> = { 'Asia/Shanghai': '北京时间', 'America/Los_Angeles': '美西时间', 'America/New_York': '美东时间', UTC: 'UTC', 'Asia/Tokyo': '东京时间' };
@@ -278,9 +273,13 @@ export async function runScheduled(cron: string, env: Env, now = new Date()) {
       catch (error) { console.warn('飞书日报补跑失败', String(error)); }
     }
   }
+  let prepared=false;
+  if (cron === CRON.leads) {
+    try { prepared=await crosscheckResets(env,now); } catch { console.warn('外部重置记录对账未完成'); }
+  }
   if (cron === CRON.leads) console.log('触发快速线索研判', JSON.stringify(await scheduledCollect(env, undefined, true)));
   // 2026-11-24 (admin): queued automatic term updates of approved perks; a failure leaves an ordinary update card.
-  if (cron === CRON.leads) { try { console.log('自动条款更新', JSON.stringify(await applyQueuedAutoTermUpdates(env.DB))); } catch (error) { console.warn('自动条款更新失败', String(error)); } }
+  if (cron === CRON.leads && !prepared) { try { console.log('自动条款更新', JSON.stringify(await applyQueuedAutoTermUpdates(env.DB))); } catch (error) { console.warn('自动条款更新失败', String(error)); } }
   if (cron === CRON.collect) console.log('触发采集', JSON.stringify(await scheduledCollect(env)));
 }
 

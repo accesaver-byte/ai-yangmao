@@ -1,3 +1,4 @@
+import { voteCheckCounts } from '../votes';
 import { ASPECTS } from '../../shared/duty';
 import { IdentityService } from '../identity/service';
 import { IdentityError } from '../identity/store';
@@ -67,6 +68,7 @@ export async function listDuty(db: D1Database, days: number) {
       line: decisionLine(r, d),
       verdict: r.verdict,
       state: r.state,
+      ...(d.original ? { original: d.original } : {}),
       reason: [
         a?.reason,
         ...(a?.explained ?? []).map((x) => x.fact + '：' + x.why),
@@ -259,7 +261,7 @@ function stageChange(before?: Stage, after?: Stage) {
     notes.push(after.newWaitHours ? '新福利恢复等待 20 小时' : '新福利改为当天上架');
   return notes.join('，') || null;
 }
-export async function dutyDigest(db: D1Database, now: Date) {
+export async function dutyDigest(db: D1Database, now: Date, heldVotes?: string[]) {
   const runs = await db
     .prepare(
       `select id,started_at,finished_at,ok,stats_json,note,(select count(*) from offer_passages where fails>=3) unreadable from duty_runs order by started_at desc limit 2`,
@@ -275,6 +277,7 @@ export async function dutyDigest(db: D1Database, now: Date) {
     }>();
   const [r, last] = runs.results;
   if (!r) return null;
+  heldVotes ??= (await voteCheckCounts(db)).held;
   const today = ny(now),
     ran = !!r.ok && !!r.finished_at && ny(new Date(r.finished_at)) === today;
   const stats = JSON.parse(r.stats_json ?? '{}'),
@@ -303,7 +306,7 @@ export async function dutyDigest(db: D1Database, now: Date) {
       });
   const current = rows.results.filter((x) => x.run_id === r.id && ny(new Date(r.started_at)) === today);
   // Deduplicate by the normalized evidence address over all runs, including those before this week's window.
-  const newVendors: { title: string; url: string }[] = [];
+  const newVendors: { title: string; url: string; reason: string }[] = [];
   if (
     current.some((x) => x.state === 'parked' && x.verdict === 'new' && (x.ref.startsWith('lead:') || x.ref.startsWith('card:')))
   ) {
@@ -319,7 +322,10 @@ export async function dutyDigest(db: D1Database, now: Date) {
     for (const row of current) {
       if (!ids.has(row.id) || row.state !== 'parked') continue;
       const { answer }: Detail = JSON.parse(row.detail_json);
-      if (answer.officialUrl && answer.fields?.title) newVendors.push({ title: answer.fields.title, url: answer.officialUrl });
+      if (answer.officialUrl && answer.fields?.title) newVendors.push({
+        title: answer.fields.title, url: answer.officialUrl,
+        reason: answer.reason.replace(/^新厂商，等你决定收不收。/, '').split(/(?<=[。！？]|[.!?](?=\s))|\n/)[0].trim(),
+      });
     }
   }
   const weekStart = new Date(Date.parse(today) - 7 * 86400000).toISOString().slice(0, 10);
@@ -357,9 +363,12 @@ export async function dutyDigest(db: D1Database, now: Date) {
     }),
     same: current.filter((x) => x.state === 'done' && x.verdict === 'same' && !x.ref.startsWith('offer:')).length,
     rejected: current.filter((x) => x.state === 'done' && x.verdict === 'reject').length,
-    parked: current.filter((x) => x.state === 'parked').length,
+    parked: new Set([...heldVotes, ...current.filter((x) => x.state === 'parked').map(x => x.ref)]).size,
     left: ny(new Date(r.started_at)) === today ? (stats.left ?? 0) : 0,
     unreadable: r.unreadable,
+    unreadableDirectories:(await db.prepare("select host from duty_promo_sites where matched is not null and fails>=3 order by host").all<{host:string}>()).results.map(s=>s.host),
+    unreadablePeers: (await db.prepare(`select source_id from duty_scout_reads join sources on sources.id=source_id
+      where kind='peer' and enabled=1 and fails>=3 order by source_id`).all<{source_id:string}>()).results.map(x=>x.source_id),
     stageChange: ny(new Date(r.started_at)) === today ? stageChange(previous.stage, stats.stage) : null,
     week,
   };

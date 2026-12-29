@@ -58,7 +58,7 @@ export async function readUrgentReviews(db: D1Database, now = new Date(), key?: 
       OR EXISTS(SELECT 1 FROM benefit_entities e JOIN review_tasks t ON t.entity_id=e.id
         WHERE e.canonical_offer_id=${s.offers.id} AND e.state='active' AND t.state IN ('open','checking','manual')))`)),
     kind === 'lead' ? Promise.resolve([]) : d.select().from(s.offerProposals).where(proposalScope),
-    key && kind !== 'lead' ? Promise.resolve([]) : d.select().from(s.leads).where(and(inArray(s.leads.status, ['new', 'reviewing']), key ? eq(s.leads.id, Number(id)) : undefined)),
+    key && kind !== 'lead' ? Promise.resolve([]) : d.select().from(s.leads).where(and(inArray(s.leads.status, ['new', 'reviewing']), sql`origin not in ('peer','promo')`, key ? eq(s.leads.id, Number(id)) : undefined)),
     db.prepare(`SELECT t.id,t.kind,t.state,t.material_revision,t.created_at,e.canonical_offer_id,rd.basis_json,
       v.display_candidate_json,c.raw_candidate_json,c.id candidate_id
       FROM review_tasks t LEFT JOIN benefit_entities e ON e.id=t.entity_id

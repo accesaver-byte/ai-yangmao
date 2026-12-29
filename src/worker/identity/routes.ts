@@ -38,6 +38,8 @@ identityIngestRoutes.post('/candidates',async c=>{
   const body=candidateBatchInputSchema.safeParse(await c.req.json().catch(()=>null));
   if(!body.success)return c.json({error:'invalid candidates'},400);
   if(body.data.candidates.length>1)return c.json({error:'candidate intake accepts one item per request under the default D1 budget'},400);
+  if (body.data.leadIds.length && await c.env.DB.prepare("select 1 from leads where id in (select value from json_each(?)) and origin in ('peer','promo')")
+    .bind(JSON.stringify(body.data.leadIds)).first()) return c.json({error:'仅供值班编辑处理'},409);
   const receipts=await new IdentityStore(c.env.DB).recordCandidates(body.data);
   return c.json({receipts,mode:c.env.IDENTITY_MODE??'shadow',resolutionRequired:c.env.IDENTITY_MODE==='enforce'});
 

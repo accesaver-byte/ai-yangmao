@@ -2,6 +2,7 @@ import { isCloudReset } from '../../shared/aihot-reset';
 import { terms } from '../fast-track';
 import { withMembershipFacts } from '../../shared/identity/membership';
 import { membershipSchema } from '../../shared/membership';
+import { recordLead, checkListingLead, linkListing } from './lead';
 import { dutyStage } from './stage';
 import { settle } from './settle';
 import { z } from 'zod';
@@ -14,16 +15,17 @@ import {
   benefitFacts,
   lostHeadlineNumbers,
   leadVendor,
+  mentionedVendors,
   checkAnswer,
   dutyAnswer,
   page,
   type DutyAnswer,
+  type OtherVendorMatch,
   type DutyEntry,
 } from '../../shared/duty';
 import { sourceFetchSchema } from '../../shared/identity/fetch-evidence';
 import { pageContains } from '../../shared/identity/perk-anchors';
 import { stableJson } from '../../shared/identity/normalize';
-import { platformMentioned } from '../../shared/lead-scope';
 import { leadReviewVersion } from '../../shared/lead-review';
 import { reasonCodeForCategory } from '../../shared/screening/types';
 import { offerIn, type OfferIn } from '../../shared/ingest';
@@ -37,17 +39,24 @@ import { closeIdentityLead } from '../identity/lead-closure';
 import { prepareMembershipFields, readMembershipCatalog, MembershipError } from '../membership';
 import { vendor, vendors, work, rememberPassages, type Work } from './work';
 
+const refusedAnswer = z.object({
+  verdict: z.enum(['same', 'update', 'ended', 'new', 'reject', 'park']),
+  reason: z.string(),
+  quotes: z.array(z.string()),
+  deadline: z.string().nullable(),
+});
 export const submission = z.object({
   runId: z.string().min(1).max(100),
   vendorId: z.string().nullable().optional(),
   item: z.object({ ref: z.string().regex(/^(card|offer|lead):.+/), revision: z.string() }),
   answer: dutyAnswer,
+  original: refusedAnswer.optional(),
   pages: z.array(z.object({ sourceText: z.string().max(250000), sourceFetch: sourceFetchSchema })).max(10),
 });
 type Input = z.infer<typeof submission>;
 export const actor = 'policy:duty-v1';
 type State = 'done' | 'waiting' | 'asked' | 'parked' | 'dropped' | 'refused';
-type Result = { state: State; problems: string[]; more?: true };
+type Result = { state: State; problems: string[]; more?: true; otherVendors?: OtherVendorMatch[] };
 const refuse = (...problems: string[]): Result => ({ state: 'refused', problems });
 const dropped: Result = { state: 'dropped', problems: [] };
 export type Detail = {
@@ -55,12 +64,15 @@ export type Detail = {
   newVendorKey?: string;
   transfer?: { platformId: string; url: string; title: string; note: string };
   answer: DutyAnswer;
+  original?: z.infer<typeof refusedAnswer>;
+  uncapped?: true;
   source: Work;
   target?: DutyEntry;
 
   fields?: Record<string, unknown>;
   previous?: Record<string, unknown>;
-  step?: 'close' | 'resolve' | 'fill';
+  identityTask?: string;
+  step?: 'intake' | 'close' | 'resolve' | 'fill';
   sourceDecision?: string;
   problems: string[];
   linked?: string;
@@ -189,7 +201,38 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
       // The identity batch has already finalized the duty record together with the lead and the refusal.
       return { state: 'done', problems: [] };
     }
-    if (d.step === 'close') {
+    if (d.step === 'intake') {
+      const lead = await checkListingLead(db, Number(id), item.revision, r.id);
+      const result = d.identityTask
+        ? await service.resolveIdentityTask(d.identityTask, {
+            requestId: r.id,
+            expectedRevision: 0,
+            action: 'new',
+            actor,
+            candidateId: w.candidateId!,
+            reason: a.reason,
+          })
+        : await service.resolveCandidate(w.candidateId!, r.id);
+      if (result.retryable) return save(db, r, d);
+      if (
+        !d.identityTask &&
+        result.outcome === 'needs_identity_review' &&
+        result.taskId &&
+        !result.reasonCodes.includes('grouped_with_open_card') &&
+        (await db.prepare("select 1 from review_tasks where id=? and kind='identity' and revision=0").bind(result.taskId).first())
+      ) {
+        d.identityTask = result.taskId;
+        return save(db, r, d);
+      }
+      if (result.outcome !== 'created_pending' || !result.canonicalOfferId || !result.taskId)
+        throw new IdentityError(409, 'not new');
+      await linkListing(db, lead, r.id, result.canonicalOfferId);
+      r.offer_id = result.canonicalOfferId;
+      r.task_id = result.taskId;
+      r.task_revision = 0;
+      r.state = 'waiting';
+      delete d.step;
+    } else if (d.step === 'close') {
       if (
         r.task_id &&
         !(await db
@@ -242,11 +285,6 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
       if (item.kind === 'offer' && (a.verdict === 'park' || d.problems.includes('delist')) && a.snippets.length) {
         if (!(await rememberPassages(db, w, a.officialUrl!, a.snippets))) throw new IdentityError(409, 'evidence changed');
       }
-      if (a.verdict === 'new' && item.kind === 'lead' && item.platformId && a.officialUrl)
-        await db
-          .prepare("insert or ignore into leads(origin,url,title,raw) values('telegram',?,?,?)")
-          .bind(a.officialUrl, item.title, JSON.stringify({ note: a.reason, platformId: item.platformId }))
-          .run();
     } else if (a.verdict === 'update' || a.verdict === 'ended') {
       if (!d.reuse) {
         const current = await entity(db, target!.id);
@@ -261,7 +299,12 @@ async function apply(db: D1Database, r: Row, d: Detail): Promise<Result> {
             : undefined;
         const edit = await service.editManagedOffer(
           target!.id,
-          { requestId: r.id, actor, fields: d.fields!, expectedOfferVersion: entityOfferVersion(current, current.updated_at) },
+          {
+            requestId: r.id,
+            actor,
+            fields: d.fields!,
+            expectedOfferVersion: entityOfferVersion(current, current.updated_at),
+          },
           { source },
         );
         r.task_id = edit.taskId;
@@ -316,8 +359,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
   const delist = i.kind === 'offer' && a.verdict === 'reject' && a.rejectCategory === 'paid_bundle';
   if (i.kind === 'offer' && a.verdict !== 'park' && (!(edit || same || delist) || a.entryId !== w.offerId))
     return refuse('entry_unknown');
-  if (i.kind !== 'offer' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform')
-    return refuse('vendor_guess_wrong');
+  if (i.kind !== 'offer' && a.verdict === 'reject' && a.rejectCategory === 'wrong_platform') return refuse('vendor_guess_wrong');
   const original = i.platformId;
   // Presence signals a reassessment. The hint itself cannot choose a card's destination.
   const reassigned = i.kind === 'card' && (input.vendorId !== undefined || !original);
@@ -328,7 +370,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       i.platformId = await db.prepare('select platform_id from offers where id=?').bind(a.entryId).first<string>('platform_id');
     } else {
       const catalog = await vendors(db);
-      const mentioned = catalog.filter((p) => platformMentioned(i.title + ' ' + i.text, p));
+      const mentioned = mentionedVendors(i,catalog,true);
       const guess = mentioned.length === 1 ? mentioned[0].id : null;
       if (a.officialUrl)
         i.platformId = leadVendor(i, a.officialUrl, input.vendorId === undefined ? guess : input.vendorId, catalog);
@@ -339,26 +381,36 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     }
   }
   const watchPark = i.kind === 'offer' && a.verdict === 'park';
-  const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId) : null;
+  const v = i.platformId && (a.verdict !== 'park' || watchPark) ? await vendor(db, i.platformId, fresh) : null;
   const entries = v?.entries.filter((e) => !(w.offerId === e.id && e.status === 'pending')) ?? [],
     target = entries.find((e) => e.id === a.entryId);
   if (target?.cloudReset && !same && a.verdict !== 'park' && !(a.verdict === 'reject' && a.rejectCategory === 'duplicate'))
     return refuse('reset');
   const approved = i.kind === 'offer' && (same || watchPark || delist) ? entries.find((e) => e.id === w.offerId) : undefined;
   const d: Detail = { answer: a, source: w, target, problems: [] };
+  // The refused answer is for the owner's review only. Never reuse its evidence for publication.
+  if (a.verdict === 'park' && input.original) d.original = input.original;
   let state: State = 'done',
     due: string | null = null,
     task: string | null = null,
     rev: number | null = null;
   const now = new Date().toISOString();
   const admission = fresh && (i.kind === 'lead' || reassigned) && !v && !!a.officialUrl;
+  let listing: OfferIn | undefined;
   const checked = [];
   if (a.verdict !== 'park' && (!fresh || v || admission)) {
     for (const { sourceText: text, sourceFetch: p } of input.pages) {
       const candidate = admission && page(p.originalUrl) === page(a.officialUrl);
       const proof = await verifyDutyPage(p, p.originalUrl, text, v, approved, candidate);
       if (!proof.valid) return refuse('invalid_hash');
-      checked.push({ url: p.originalUrl, text, truncated: p.truncated, official: proof.official, tier: proof.tier });
+      checked.push({
+        proof: p,
+        url: p.originalUrl,
+        text,
+        truncated: p.truncated,
+        official: proof.official,
+        tier: proof.tier,
+      });
     }
   }
   const official = checked.find((p) => p.official && page(p.url) === page(a.officialUrl));
@@ -409,7 +461,9 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         else a.fields.steps = [suffix, ...(a.fields.steps ?? i.terms?.steps ?? [])].slice(0, 10);
       }
     }
+    const otherVendors = fresh && official ? await matchingExcerpts(db,i.platformId,a,official.text) : [];
     const problems = checkAnswer({
+      otherVendors,
       item: reassigned && fresh && original !== i.platformId ? { ...i, terms: null } : i,
       answer: a,
       entries,
@@ -418,7 +472,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       vendor: v,
       today: new Date(now).toLocaleDateString('sv-SE', { timeZone: target?.terms.sourceTz || 'UTC' }),
     });
-    if (problems.length) return refuse(...problems);
+    if (problems.length) {
+      const matches = otherVendors.filter(e=>problems.includes('similar_unexplained:'+e.id));
+      return {...refuse(...problems), ...(matches.length ? {otherVendors:matches} : {})};
+    }
     const sourceTz = a.fields?.sourceTz || target?.terms.sourceTz || 'UTC';
     const end = dutyDeadline(a.fields?.claimEnd, sourceTz);
     if (fresh && end && +end < Date.now()) return refuse('ended_already');
@@ -502,9 +559,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       }
       const keep = (key: 'benefit' | 'eligibility' | 'claim' | 'validity') => {
         const quote = old?.evidence.excerpts[key];
-        return quote && !quote.startsWith('管理员提供的主要权益：') && pageContains(evidence.text, quote)
-          ? quote
-          : undefined;
+        return quote && !quote.startsWith('管理员提供的主要权益：') && pageContains(evidence.text, quote) ? quote : undefined;
       };
       const changedQuote = (key: keyof DutyAnswer['aspects']) =>
         a.aspects[key].state === 'changed' ? a.aspects[key].quote : null;
@@ -525,15 +580,21 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       const originalPage =
         old &&
         checked.find(
-          (p) =>
-            p.official && p.url === old.evidence.url && Object.values(excerpts).every((q) => !q || pageContains(p.text, q)),
+          (p) => p.official && p.url === old.evidence.url && Object.values(excerpts).every((q) => !q || pageContains(p.text, q)),
         );
       const source = originalPage || evidence;
       const capture = { url: source.url, tier: source.tier, capturedAt: now, excerpts };
       if (old) {
         const { cautions, apiAccess, upcoming, landsBy, claimEndDerivation }: OfferIn['evidence'] = old.evidence;
         const sameEnd = !Object.hasOwn(d.fields, 'claimEnd') || d.fields.claimEnd === old.claimEnd;
-        d.fields.evidence = { ...capture, cautions, apiAccess, upcoming, landsBy, ...(sameEnd ? { claimEndDerivation } : {}) };
+        d.fields.evidence = {
+          ...capture,
+          cautions,
+          apiAccess,
+          upcoming,
+          landsBy,
+          ...(sameEnd ? { claimEndDerivation } : {}),
+        };
       } else d.fields.evidence = capture;
       if (a.verdict === 'ended' && old && !old.claimStart && !a.fields?.claimStart) {
         const discovered = new Date(old.discoveredAt).toLocaleDateString('sv-SE', { timeZone: old.sourceTz });
@@ -600,8 +661,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       if (fresh) {
         const blocks = blocking(checkOffer(parsed.data));
         if (blocks.length) return refuse(...blocks.map((b) => 'block:' + b.field));
-        if (i.kind === 'lead') state = 'parked';
-        else if (moved) {
+        if (moved) {
           d.transfer = { url: evidence.url, platformId: v.platform.id, title: parsed.data.title, note: a.reason };
           a.reason = '实际发放方是 ' + v.platform.name + '，已转过去重新收录。' + a.reason;
         } else {
@@ -610,7 +670,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
             (await dutyStage(db)).newWaitHours === 0 || (end && +end <= Date.now() + 48 * 3600000)
               ? now
               : new Date(Date.now() + 72000000).toISOString();
-          if (w.taskKind === 'initial') {
+          if (i.kind === 'lead') {
+            listing = { ...parsed.data, id: 'duty-' + ref.slice(5) };
+            d.step = 'intake';
+          } else if (w.taskKind === 'initial') {
             task = ref.slice(5);
             rev = Number(revision);
             d.step = 'fill';
@@ -651,9 +714,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
           if (restricted) {
             state = 'parked';
             d.problems = ['facts'];
-          } else if (
-            refused.results.some((row) => row.fields && comparable(JSON.parse(row.fields)) === comparable(d.fields!))
-          )
+          } else if (refused.results.some((row) => row.fields && comparable(JSON.parse(row.fields)) === comparable(d.fields!)))
             state = 'parked';
           else if (open) {
             const priorFields = JSON.parse(open.detail_json ?? '{}').fields;
@@ -673,8 +734,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     state = 'waiting';
     due = new Date(Date.now() + 72000000).toISOString();
   }
-  const lane =
-    state === 'parked' ? null : d.transfer ? 'close' : fresh ? 'new' : edit && a.verdict !== 'same' ? 'update' : 'close';
+  const exempt = state === 'parked' || state === 'asked' || (i.kind === 'offer' && a.verdict === 'same');
+  // Preserve the exemption while the reservation is 'dropped' and after owner approval.
+  if (exempt) d.uncapped = true;
+  const lane = exempt ? null : d.transfer ? 'close' : fresh ? 'new' : edit && a.verdict !== 'same' ? 'update' : 'close';
   const id = crypto.randomUUID(),
     offerId = fresh ? (w.offerId ?? null) : (target?.id ?? w.offerId ?? null);
   const line = d.transfer?.title ?? (target ? '[' + target.code + '] ' + target.terms.title : i.title);
@@ -683,7 +746,9 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     .prepare(
       `insert or ignore into duty_decisions(id,run_id,ref,revision,verdict,offer_id,line_zh,detail_json,state,created_at)
  select ?,?,?,?,?,?,?,?,'dropped',? where exists(select 1 from duty_runs where id=? and finished_at is null and started_at>?) and
- (? is null or (select count(*) from duty_decisions where run_id=? and state!='parked' and case verdict when 'new' then 'new' when 'update' then 'update' when 'ended' then 'update' else 'close' end=?)<?)`,
+ (? is null or (select count(*) from duty_decisions where run_id=? and state not in ('parked','asked')
+ and not (ref like 'offer:%' and verdict='same') and json_extract(detail_json,'$.uncapped') is not 1
+ and case verdict when 'new' then 'new' when 'update' then 'update' when 'ended' then 'update' else 'close' end=?)<?)`,
     )
     .bind(
       id,
@@ -714,9 +779,64 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     decision_id: null,
     due_at: due,
   };
-  if (d.step === 'resolve') {
+  if (listing && official) {
+    try {
+      w.candidateId = await recordLead(db, id, Number(ref.slice(5)), listing, official.text, official.proof);
+    } catch (error) {
+      await db.prepare("delete from duty_decisions where id=? and state='dropped'").bind(id).run();
+      if (error instanceof IdentityError) return refuse('identity_guard');
+      throw error;
+    }
+  }
+  if (d.step === 'resolve' || d.step === 'intake') {
     r.state = 'dropped';
     return save(db, r, d);
   }
   return apply(db, r, d);
+}
+
+// Match Unicode whitespace like JS /\s/u, without returning the entire catalog to the Worker.
+const whitespace = [
+  9,
+  10,
+  11,
+  12,
+  13,
+  32,
+  160,
+  5760,
+  ...Array.from({ length: 11 }, (_, i) => 8192 + i),
+  8232,
+  8233,
+  8239,
+  8287,
+  12288,
+  65279,
+];
+const compactExcerpt = whitespace.reduce((sql, code) => `replace(${sql},char(${code}),'')`, 'excerpt.value');
+
+// Match each verified quotation inside one excerpt. Never concatenate unrelated evidence.
+async function matchingExcerpts(db: D1Database, platformId: string | null, answer: DutyAnswer, official: string) {
+  const quotes = [...answer.snippets, ...Object.values(answer.aspects).map((a) => a.quote)];
+  const compact = [
+    ...new Set(
+      quotes.flatMap((q) => {
+        if (!q) return [];
+        const text = q.replace(/\s/gu, '');
+        return Array.from(text).length >= 40 && pageContains(official, q) ? [text] : [];
+      }),
+    ),
+  ];
+  if (!compact.length) return [];
+  const rows = await db
+    .prepare(
+      `SELECT o.id,o.title,p.name vendor FROM offers o JOIN platforms p ON p.id=o.platform_id
+    WHERE o.review_state='approved' AND p.status='approved' AND o.platform_id<>?
+    AND EXISTS (SELECT 1 FROM json_each(o.evidence,'$.excerpts') excerpt, json_each(?) quote
+      WHERE excerpt.type='text' AND instr(${compactExcerpt},quote.value)>0)
+    ORDER BY o.id LIMIT 5`,
+    )
+    .bind(platformId ?? '', JSON.stringify(compact))
+    .all<OtherVendorMatch>();
+  return rows.results;
 }

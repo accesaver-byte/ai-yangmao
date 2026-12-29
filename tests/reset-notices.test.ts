@@ -28,7 +28,7 @@ it('preserves publication, distinguishes shared posts and blocks unknown deliver
  await ingest({...event,lane:'published',offerId:'one'}, {...event,eventId:'two'}, {...event,eventId:'expired',useBefore:event.announcedAt});
  await ingest(event);
  const n=await claim();expect(n.resetAlerts).toHaveLength(2);
- expect(n.resetAlerts.map(x=>x.line).join()).toContain('已上架 https://ai-yangmao.com/#offer-one');
+ expect(n.resetAlerts.map(x=>x.line).join()).toContain('已上架 https://ai-yangmao.com/offer/one');
  await ackDelivery(env(),n.deliveryId!,'unknown');
  expect((await preview()).resetAlerts).toEqual([]);
  expect(f.sqlite.prepare('SELECT count(announced_notice_at) n FROM reset_events').get()).toEqual({n:0});
@@ -90,7 +90,7 @@ it('announces a published direct reset once without requiring a deadline',async(
  const published={...event,kind:'direct_reset',product:'grok',lane:'published',useBefore:null,offerId:'grok-1'};
  await ingest(published,{...published,eventId:'old',announcedAt:'2026-12-19T07:59:59Z'});
  const first=await claim();
- expect(first.resetAlerts.map(x=>x.line)).toEqual(['🚨 Grok Bot 额度重置：无截止说明｜Pro、Max、Ultra、Team｜https://x.com/example｜已上架 https://ai-yangmao.com/#offer-grok-1']);
+ expect(first.resetAlerts.map(x=>x.line)).toEqual(['🚨 Grok Bot 额度重置：无截止说明｜Pro、Max、Ultra、Team｜https://x.com/example｜已上架 https://ai-yangmao.com/offer/grok-1']);
  await ackDelivery(env(),first.deliveryId!,'sent');
  await ingest(published);
  expect((await preview()).resetAlerts).toEqual([]);
@@ -197,7 +197,7 @@ it('links only the matching Pacific deadline on an approved same-platform post',
  listing('other','2026-11-16','anthropic','approved',post+'0');
  await ingest(march,november);
  expect(stored()).toEqual([{lane:'published',offer_id:'manual',reason:null},{lane:'held',offer_id:null,reason:'待确认'}]);
- expect((await preview()).resetAlerts[0].line).toContain('已上架 https://ai-yangmao.com/#offer-manual');
+ expect((await preview()).resetAlerts[0].line).toContain('已上架 https://ai-yangmao.com/offer/manual');
 });
 it('uses dates to disambiguate listings and leaves missing or unmatched dates alone',async()=>{
  listing('march','2027-03-08');listing('nov','2026-11-16');
@@ -215,3 +215,30 @@ it('skips the offer lookup for fully published batches',async()=>{
  await ingest({...march,lane:'published',offerId:'listed'});
  expect(queries.some(q=>/\boffers\b/i.test(q))).toBe(false);
 });
+
+it.each(['headers','body'])('keeps health and digest complete within four seconds when analytics stalls at %s',async phase=>{
+ const read=async(path:string,token?:string)=>{
+  const response=await worker.fetch(new Request('https://local.test/api/admin/'+path,{headers:{Authorization:'Bearer '+env().ADMIN_TOKEN}}),
+   {...env(),CF_ANALYTICS_TOKEN:token},{} as any);
+  expect(response.status).toBe(200);
+  return response.json() as Promise<Record<string,unknown>>;
+ };
+ const digest='notify?kind=digest&channel=telegram';
+ const health=await read('health'),notice=await read(digest);
+ const token='private-analytics-fixture';
+ const stalled=vi.fn((_url:string,_init:RequestInit)=>{
+  const pending=new Promise<Response>(()=>{});
+  return phase==='headers'?pending:{json:()=>pending};
+ });
+ vi.stubGlobal('fetch',stalled);
+ try{
+  const start=performance.now();
+  const [report,summary]=await Promise.all([read('health',token),read(digest,token)]);
+  expect(performance.now()-start).toBeLessThan(4000);
+  expect(stalled).toHaveBeenCalledTimes(2);
+  for(const [,init] of stalled.mock.calls) expect(init.signal?.aborted).toBe(true);
+  expect(report).toEqual({...health,d1Usage:{configured:true,limits:expect.any(Object),error:'D1 analytics timeout'}});
+  expect(summary).toEqual(notice);
+  expect(JSON.stringify([report,summary])).not.toContain(token);
+ }finally{vi.unstubAllGlobals();}
+},5000);

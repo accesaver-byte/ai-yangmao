@@ -7,6 +7,7 @@ export const duty = new Hono<{ Bindings: Env }>();
 export const caps = { new: 15, update: 15, close: 60 };
 export const runId = z.string().min(1).max(100);
 duty.use('*', async (c, next) => {
+  c.header('Cache-Control', 'private, no-store');
   const key = c.env.DUTY_TOKEN;
   if (
     !key ||
@@ -54,7 +55,7 @@ duty.post('/runs', async (c) => {
 });
 duty.get('/vendors', async (c) => c.json({ platforms: await vendors(c.env.DB) }));
 duty.get('/vendors/:id', async (c) => {
-  const v = await vendor(c.env.DB, c.req.param('id'));
+  const v = await vendor(c.env.DB, c.req.param('id'), c.req.query('history') === 'all');
   return v ? c.json(v) : c.json({ error: 'missing' }, 404);
 });
 duty.get('/work', async (c) => {
@@ -124,3 +125,22 @@ duty.post('/decisions', async (c) => {
 import { dutyStage, refreshOutcomes } from './stage';
 import { settle } from './settle';
 duty.post('/settle', async (c) => c.json(await settle(c.env.DB, z.object({ runId }).parse(await c.req.json()).runId)));
+
+import { updatePromos } from './promo';
+import { receiveLeads } from './receive-leads';
+import { updateScout, scoutInfo } from './scout';
+duty.get('/scout', async (c) => c.json(await scoutInfo(c.env.DB)));
+for (const [path, handle] of [
+  ['/scout', updateScout],
+  ['/scout/promo',updatePromos],
+  ['/leads', receiveLeads],
+] as const) {
+  duty.post(path, async (c) => {
+    try {
+      return c.json(await handle(c.env.DB, await c.req.json()));
+    } catch (e) {
+      if (e instanceof z.ZodError || e instanceof SyntaxError) return c.json({ error: 'invalid' }, 400);
+      throw e;
+    }
+  });
+}
