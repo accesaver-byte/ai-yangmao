@@ -2990,12 +2990,24 @@ function route() {
 }
 /** True while boot's first data load runs: a tab change must not draw a page from empty data. */
 let DATA_LOADING = false;
+// Hash views share the homepage response. Leave the static noindex intact when indexing is disabled.
+function syncPrivateView(name) {
+  const tag = document.getElementById('private-robots');
+  if (name !== 'admin' && name !== 'subscribe') { tag?.remove(); return; }
+  if (document.querySelector('meta[name="robots"]')) return;
+  const meta = document.createElement('meta');
+  meta.id = 'private-robots';
+  meta.name = 'robots';
+  meta.content = 'noindex';
+  document.head.append(meta);
+}
 function render(keepScroll) {
-  if (DATA_LOADING) { markNav(route()[0]); return; }
+  const [name, arg] = route();
+  syncPrivateView(name);
+  if (DATA_LOADING) { markNav(name); return; }
   CARD_WALL_SEQ = 0;
   NOW = new Date();
   TK = tk();
-  const [name, arg] = route();
   if (name !== 'offer') offerReturnHash = name === 'subscribe' ? '#subscribe' : location.hash || '#today';
   CHARTS.forEach(c => c.dispose()); CHARTS.clear(); hideTip();
   const y = window.scrollY;
@@ -3119,7 +3131,9 @@ new MutationObserver(reTheme).observe(document.documentElement, { attributes: tr
 
 (async function boot() {
   drawShell();
-  const agentLanding = route()[0] === 'agent';
+  const initialPage = route()[0];
+  syncPrivateView(initialPage);
+  const agentLanding = initialPage === 'agent';
   if (agentLanding) render(false);
   else main().innerHTML = emptySheep('正在把羊赶进草地…');
   DATA_LOADING = true;

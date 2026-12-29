@@ -10,6 +10,7 @@ import {withIdentityQueryBudget} from '../src/worker/identity/budget';
 import {identityDb} from './fixtures/identity/db';
 import {displayOffer} from './fixtures/identity/offer';
 import {fixture,publicOffer} from './fixtures/frontend';
+import {management} from '../src/worker/subscriptions/hooks';
 import {formatNotice} from '../scripts/notice-client';
 
 let f:ReturnType<typeof identityDb>;
@@ -67,7 +68,8 @@ it('redirects merged and alias IDs only after validating the target',async()=>{
  for(const path of ['/offer/old','/offer/welcome','/offer/absent','/vendor/absent']){
   const response=await get(path,{SEARCH_INDEXING:'on'});
   expect(response.status).toBe(404);expect(response.headers.get('X-Robots-Tag')).toBe('noindex');
-  expect(await response.text()).toContain('返回首页');
+  const html=await response.text();expect(html).toContain('返回首页');
+  expect(html).toContain('<meta name="robots" content="noindex">');
  }
 });
 it('includes current and recently ended listings only, excluding unpublished and hidden vendors',async()=>{
@@ -99,15 +101,23 @@ it.each(['off','on'])('builds static home and serves public routes with indexing
  try{
   mkdirSync(join(dir,'public'));symlinkSync(resolve('web'),join(dir,'web'),'dir');
   writeFileSync(join(dir,'public/index.html'),readFileSync('web/src/head.html'));
-  writeFileSync(join(dir,'wrangler.jsonc'),readFileSync('wrangler.jsonc','utf8').replace('"SEARCH_INDEXING": "off"','"SEARCH_INDEXING": "'+mode+'"'));
+  writeFileSync(join(dir,'wrangler.jsonc'),readFileSync('wrangler.jsonc','utf8').replace(/"SEARCH_INDEXING": "(on|off)"/,'"SEARCH_INDEXING": "'+mode+'"'));
   execFileSync(process.execPath,[resolve('web/build-pages.mjs')],{cwd:dir});
-  expect(readFileSync(join(dir,'public/index.html'),'utf8').includes('name="robots" content="noindex"')).toBe(mode==='off');
-  expect(readFileSync(join(dir,'public/_headers'),'utf8').includes('/\n  ! X-Robots-Tag')).toBe(mode==='on');
+  const home=readFileSync(join(dir,'public/index.html'),'utf8');
+  expect(parseHTML(home).document.querySelector('link[rel=canonical]')?.getAttribute('href')).toBe(base+'/');
+  expect(home.includes('name="robots" content="noindex"')).toBe(mode==='off');
+  const headers=readFileSync(join(dir,'public/_headers'),'utf8');
+  expect(headers).toContain('/*\n  X-Robots-Tag: noindex');
+  expect(headers.includes('\n/\n  ! X-Robots-Tag')).toBe(mode==='on');
  }finally{rmSync(dir,{recursive:true,force:true});}
  for(const path of ['/offer/welcome','/vendor/vendor','/api/health']){
   const r=await get(path,{SEARCH_INDEXING:mode});
   expect(r.headers.get('X-Robots-Tag')).toBe(path.startsWith('/api')||mode==='off'?'noindex':null);
-  if(!path.startsWith('/api'))expect((await r.text()).includes('name="robots" content="noindex"')).toBe(mode==='off');
+  if(!path.startsWith('/api')){
+   const {document}=parseHTML(await r.text());
+   expect(document.querySelector('meta[name=robots]')?.content).toBe(mode==='off'?'noindex':undefined);
+   expect(document.querySelector('link[rel=canonical]')?.getAttribute('href')).toBe(base+path);
+  }
  }
 });
 it('serves approved snapshot pages without D1 and does not expose private or withdrawn entries',async()=>{
@@ -175,4 +185,32 @@ it('serves the legacy chart URL from static assets before vendor lookup',async()
  expect(r.status).toBe(200);
  expect(r.headers.get('Content-Type')).toBe('text/javascript');
  expect(await r.text()).toBe('/lib/echarts.min.js');
+});
+
+it('keeps private routes and feeds out of search when public indexing is enabled',async()=>{
+ const config={SEARCH_INDEXING:'on'};
+ for(const path of ['/api/offers','/api/admin/health','/api/missing','/rss.xml','/calendar.ics']){
+  const r=await get(path,config);
+  expect(r.headers.get('X-Robots-Tag'),path).toBe('noindex');
+ }
+ const token='a'.repeat(32),url=new URL(management(token));
+ expect(url.hash).toBe('#subscribe='+token);
+ url.hash='';
+ expect(url.href).toBe(base+'/');
+ const map=await (await get('/sitemap.xml',config)).text();
+ expect(map).not.toMatch(/#|subscribe|admin|\/api\/|rss\.xml|calendar\.ics/);
+ expect(map).not.toContain(token);
+ expect(await (await get('/robots.txt',config)).text()).toBe('User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: '+base+'/sitemap.xml\n');
+});
+it('marks admin and subscription hash views noindex only while active',()=>{
+ const {run,document}=fixture(()=>({}));
+ run('DATA_LOADING=true');
+ for(const hash of ['#admin','#admin-offer-welcome','#subscribe','#today']){
+  run('location.hash='+JSON.stringify(hash)+';render(false)');
+  expect(document.querySelector('meta[name=robots]')?.getAttribute('content')).toBe(hash==='#today'?undefined:'noindex');
+ }
+ const global=document.createElement('meta');
+ global.name='robots';global.content='noindex';document.head.append(global);
+ run("location.hash='#admin';render(false);location.hash='#today';render(false)");
+ expect(document.querySelector('meta[name=robots]')).toBe(global);
 });

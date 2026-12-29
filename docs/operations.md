@@ -395,7 +395,9 @@ Worker 的规则比较器在入库时已自动结案约 95% 候选（重复已�
 
 ## 公开网页与搜索收录
 
-福利和厂商分别使用 `/offer/<条目编号>`、`/vendor/<平台编号>`，旧编号跳转到现行编号，站点地图为 `/sitemap.xml`，`/robots.txt` 允许读取网页并排除 API。管理员确认开放收录后，只将 `wrangler.jsonc` 的 `vars.SEARCH_INDEXING` 从 `off` 改成 `on`，重新构建并部署静态首页和 Worker，核对首页、福利页、厂商页已移除 `noindex` 且 API 仍保留。
+福利和厂商分别使用 `/offer/<条目编号>`、`/vendor/<平台编号>`，旧编号跳转到现行编号，站点地图为 `/sitemap.xml`，`/robots.txt` 允许读取网页并排除 API。2026-12-29 经管理员批准已打开搜索收录（`wrangler.jsonc` 中 `vars.SEARCH_INDEXING` 为 `on`）。首页、福利页和厂商页使用 `https://ai-yangmao.com` 下的对应规范地址。后台和订阅管理使用首页片段，进入时添加 `noindex`，管理令牌仅放在 `#` 后。API、RSS、日历和不存在或已撤回的条目保留 `noindex`。
+
+如需关闭，将 `vars.SEARCH_INDEXING` 改为 `off`，运行 `npm run build:web` 并重新部署静态首页和 Worker。核对首页、福利页和厂商页均恢复 `X-Robots-Tag: noindex` 和 robots 元标签。
 
 ## D1配额熔断与公开快照
 
