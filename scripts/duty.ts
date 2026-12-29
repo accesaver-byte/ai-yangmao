@@ -7,15 +7,16 @@ import { fetchPage } from '../pipeline/lib';
 import { dutyApi, DutyHttpError } from './duty/api';
 import { codexJudge, selftest, JudgeBreach, JudgeUnavailable } from './duty/judge';
 import { pageReader } from './duty/pages';
+import { watchPromos } from './duty/promo';
 import { scout } from './duty/scout';
 import { runDuty, workQueue } from './duty/run';
 
 function client() {
-  const source = readFileSync(new URL('../.prod.secrets', import.meta.url), 'utf8');
+  const source = process.env.DUTY_TOKEN ? '' : readFileSync(new URL('../.prod.secrets', import.meta.url), 'utf8');
   const value = (key: string) => source.match(new RegExp('^' + key + '=([^#\\r\\n]*)', 'm'))?.[1].trim();
   const readerKey = value('EXA_API_KEY');
   if (readerKey) process.env.EXA_API_KEY = readerKey;
-  const token = value('DUTY_TOKEN');
+  const token = process.env.DUTY_TOKEN ?? value('DUTY_TOKEN');
   if (!token || token.length < 32) throw new Error('token');
   return dutyApi(process.env.API_BASE ?? value('API_BASE') ?? 'https://ai-yangmao.com', token);
 }
@@ -24,7 +25,7 @@ async function runScout() {
   const { stdout } = await promisify(execFile)(
     process.execPath,
     ['--import', 'tsx', fileURLToPath(import.meta.url), 'scout'],
-    { timeout: 180000, killSignal: 'SIGKILL' },
+    { timeout: 300000, killSignal: 'SIGKILL' },
   );
   console.log(stdout.trim());
 }
@@ -44,7 +45,7 @@ async function main() {
   }
   if (command === 'scout') {
     const { values } = parseArgs({ args, options: { dry: { type: 'boolean' } } });
-    await scout(client(), !!values.dry, console.log);
+    await scout(client(), !!values.dry, console.log, undefined, watchPromos);
     return;
   }
   if (command !== 'run') throw new Error('args');

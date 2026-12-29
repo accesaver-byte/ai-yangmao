@@ -51,6 +51,7 @@ export function cleanUrl(value: string) {
 export const scoutLead = z.object({
   origin: z.enum(['peer', 'promo']),
   sourceId: field,
+  platformId: field.optional(),
   vendor: field,
   title: z.string().trim().min(1).max(500),
   url: z.string().max(2048).transform(cleanUrl).pipe(z.url()),
