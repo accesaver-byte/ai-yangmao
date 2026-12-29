@@ -3059,7 +3059,7 @@ window.addEventListener('resize', () => {
 });
 let refreshInFlight = false, lastRefreshAt = Date.now();
 // 后台、接入说明和正在填表的页面保留操作状态；接入说明不依赖定期加载的活动数据。
-const keepPage = () => ['admin', 'agent'].includes(route()[0]) || (route()[0] === 'offer' && (NOTE_DRAFTS.has(route()[1]) || NOTE_SAVES.has(route()[1]) || COMMENT_STATE.get(route()[1])?.removing.size || !!$('[data-comment-delete-confirm]'))) || !!document.activeElement?.closest?.('form, textarea, input, select') || $$('[data-editform]:not([hidden])').length > 0 || !!$('[data-online-edit-box] [data-code]');
+const keepPage = () => ['admin', 'agent', 'subscribe'].includes(route()[0]) || (route()[0] === 'offer' && (NOTE_DRAFTS.has(route()[1]) || NOTE_SAVES.has(route()[1]) || COMMENT_STATE.get(route()[1])?.removing.size || !!$('[data-comment-delete-confirm]'))) || !!document.activeElement?.closest?.('form, textarea, input, select') || $$('[data-editform]:not([hidden])').length > 0 || !!$('[data-online-edit-box] [data-code]');
 async function refreshPage() {
   if (refreshInFlight) return;
   refreshInFlight = true;
