@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
 const sha = 'a'.repeat(40);
-function run(mode: string, args = ['发布 测试', '1:' + sha]) {
+function run(mode: string, args = ['发布 测试', '1:' + sha], locale = 'C') {
   const dir = mkdtempSync(join(tmpdir(), 'release-'));
   try {
     mkdirSync(join(dir, 'scripts'));
@@ -66,7 +66,7 @@ function run(mode: string, args = ['发布 测试', '1:' + sha]) {
       esac`);
     fake('npm', 'exit 0');
     const result = spawnSync('/bin/bash', [script, ...args], {
-      encoding: 'utf8', env: { PATH: dir, TMPDIR: dir, MODE: mode, SHA: sha },
+      encoding: 'utf8', env: { LC_ALL: locale, PATH: dir, TMPDIR: dir, MODE: mode, SHA: sha },
     });
     expect(result.status, result.stderr).toBe(mode === 'success' ? 0 : 1);
     expect(result.stdout + result.stderr).not.toContain('private-value');
@@ -95,9 +95,19 @@ it('installs before reading rollback point and stops on failure', () => {
   expect(log).toMatch(/npm ci[\s\S]*npx wrangler deployments list/);
 });
 
-it.each(['success', 'rollback'])('simulates deployment and self-checks: %s', mode => {
-  const log = run(mode);
+it('braces shell variables immediately before non-ASCII text', () => {
+  expect(readFileSync('scripts/release.sh', 'utf8')).not.toMatch(/\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7f]/);
+});
+
+// The isolated environment omits the caller's locale. Exercise both explicitly on macOS Bash 3.2.
+const utf8 = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8';
+it.each([
+  ['success', 'C'], ['rollback', 'C'],
+  ['success', utf8], ['rollback', utf8],
+])('simulates deployment and self-checks: %s (LC_ALL=%s)', (mode, locale) => {
+  const log = run(mode, undefined, locale);
   expect(log).toContain('--match-head-commit ' + sha);
+  expect(log).toContain('npm ci');
   expect(log).toContain('npx wrangler d1 migrations apply ai-yangmao --remote');
   expect(log).toContain('npm run deploy -- --tag bbbbbbbbbbbb --message 发布 测试');
   expect(log).toContain('/rss.xml');
