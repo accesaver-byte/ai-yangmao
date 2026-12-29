@@ -230,3 +230,69 @@ it('shows public feedback only when useful and toggles the private choice via na
   run("META.degraded=true;pOffer('public-offer')");
   expect(document.querySelector('[data-vote-box]')).toBeNull();
 });
+
+const queuedOffers = async () => {
+  const result = await request('/api/duty/work?kind=offer', undefined, { Authorization: 'Bearer ' + dutyToken });
+  expect(result.status).toBe(200);
+  return result.body.items as { ref: string; modelReview?: string; voteReviewAt?: string }[];
+};
+function park(run: string, offer: string, when: string) {
+  f.sqlite.prepare('insert into duty_runs(id,started_at,finished_at,ok) values(?,?,?,1)').run(run, when, when);
+  f.sqlite
+    .prepare(
+      `insert into duty_decisions(id,run_id,ref,revision,verdict,offer_id,line_zh,detail_json,state,created_at)
+    values(?,?,?,'old','park',?,'搁置','{}','parked',?)`,
+    )
+    .run(run, run, 'offer:' + offer, offer, when);
+}
+it('retries at three days per queue even with snippets and leaves the third park in the digest', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const day = 86400_000,
+    start = Date.now(),
+    at = (n: number) => new Date(start + n * day).toISOString();
+  f.sqlite.prepare("insert into duty_checks values(?,'votes','访客复查',?,'votes')").run(id, at(0));
+  f.sqlite
+    .prepare(`insert into offer_passages values(?, 'https://vendor.example/rewards','["old"]',?,0)`)
+    .run(id, at(-1));
+  park('old', id, at(-1));
+  expect(await queuedOffers()).toHaveLength(1);
+  for (let i = 0; i < 3; i++) {
+    park('park' + i, id, at(3 * i));
+    vi.setSystemTime(start + day * 3 * (i + 1) - 1);
+    expect(await queuedOffers()).toHaveLength(0);
+    vi.setSystemTime(start + day * 3 * (i + 1));
+    expect(await queuedOffers()).toHaveLength(i === 2 ? 0 : 1);
+  }
+  expect(await digest()).toContain('搁置 1');
+  expect(await digest()).not.toContain('访客反映失效');
+  f.sqlite.prepare("insert into duty_checks values(?,'models','免费名单',?,'empty')").run(id, at(9));
+  expect(await queuedOffers()).toMatchObject([{ modelReview: '免费名单' }]);
+  f.sqlite.prepare("update duty_checks set requested_at=? where kind='votes'").run(at(9));
+  expect((await queuedOffers())[0].modelReview).toContain('访客复查');
+});
+it('freezes the oldest ten eligible reports per run, while unrelated model checks still run', async () => {
+  const now = Date.now(),
+    at = (n: number) => new Date(now - n * 1000).toISOString();
+  for (let i = 1; i <= 12; i++) {
+    const offer = 'offer-' + String(i).padStart(2, '0');
+    await drizzle(f.db)
+      .insert(offers)
+      .values({ ...displayOffer(), id: offer, reviewState: 'approved' });
+    f.sqlite.prepare("insert into duty_checks values(?,'votes','访客复查',?,'votes')").run(offer, at(i));
+  }
+  f.sqlite.prepare("insert into duty_checks values(?,'models','名单复查',?,'empty')").run(id, at(0));
+  const start = (run: string) => f.sqlite.prepare('insert into duty_runs(id,started_at) values(?,?)').run(run, at(0));
+  start('first');
+  const reports = async () => (await queuedOffers()).filter((o) => o.voteReviewAt).map((o) => o.ref);
+  const batch = await reports();
+  expect(batch).toHaveLength(10);
+  expect(batch).toContain('offer:offer-12');
+  expect(batch).not.toContain('offer:offer-02');
+  expect((await queuedOffers()).some((o) => o.modelReview === '名单复查')).toBe(true);
+  park('park', 'offer-12', at(0));
+  expect(await reports()).toHaveLength(9);
+  expect(await reports()).not.toContain('offer:offer-02');
+  f.sqlite.exec("update duty_runs set finished_at=started_at where id='first'");
+  start('second');
+  expect(await reports()).toContain('offer:offer-02');
+});

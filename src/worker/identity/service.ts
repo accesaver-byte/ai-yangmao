@@ -201,6 +201,7 @@ export class IdentityService {
   try {if(!unmappedDraft)input.fields=await prepareMembershipFields(this.db,base,input.fields);}catch(error){if(error instanceof MembershipError)throw new IdentityError(error.status,error.message);throw error;}
   const parsed=validateStoredOffer({...base,...input.fields,id:offerId,platformId:entity.platform_id});
   if(!parsed.success)throw new IdentityError(400,'edited offer is invalid');
+  if(parsed.data.endKind!==base.endKind)input.fields.endKind=parsed.data.endKind;
   let facts=canonicalTermsSchema.parse(input.identityFacts??JSON.parse(oldVersion.facts_json));
   const materialFields=Object.keys(input.fields).filter(key=>stableJson(input.fields[key])!==stableJson((base as Record<string,unknown>)[key])).filter(key=>!['title','steps','publishedAt','sourceTz','usdEstimate','usdMax','valuation'].includes(key));
   const selected=parsed.data.membershipRequirement;

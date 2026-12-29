@@ -554,6 +554,7 @@ ingest.post('/offers', async c => {
     // Retaining approved fields can make an individually valid extraction invalid after merge.
     const merged = offerIn.safeParse({...row,sourceId:row.sourceId ?? undefined,firstChannel:row.firstChannel ?? undefined});
     if (!merged.success) { results.push({id:o.id,error:'合并已审核字段后未通过完整校验：'+merged.error.issues.map(x=>x.message).join('；')});continue; }
+    row.endKind = merged.data.endKind;
     const diff: {field:string;from:unknown;to:unknown}[] = reviewChanges(prev, row);
     const baseCurrent=sql`EXISTS (SELECT 1 FROM offers WHERE id=${o.id} AND updated_at=${prev.updatedAt} AND review_state=${prev.reviewState})`;
     const jobCurrent=o.officialReviewJobId?sql`json_extract(${s.offers.officialReview},'$.jobId')=${o.officialReviewJobId} AND json_extract(${s.offers.officialReview},'$.status')='checking'`:undefined;

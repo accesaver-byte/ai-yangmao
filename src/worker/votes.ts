@@ -82,15 +82,17 @@ async function totals(db: D1Database, id?: string, user?: number) {
   }));
 }
 
-export async function pendingVoteCount(db: D1Database) {
+export async function voteCheckCounts(db: D1Database) {
   const rows = await db
     .prepare(
-      `SELECT ${timing} FROM pending_duty_checks c
+      `SELECT ${timing}, c.offer_id,c.parks FROM vote_check_queue c
     JOIN offers ON offers.id=c.offer_id JOIN platforms p ON p.id=offers.platform_id
-    WHERE c.kind='votes' AND ${visible}`,
+    WHERE ${visible}`,
     )
-    .all<Timing>();
-  return rows.results.filter(canVote).length;
+    .all<Timing & { offer_id: string; parks: number }>();
+  const current = rows.results.filter(canVote);
+  const held = current.filter((r) => r.parks >= 3).map((r) => 'offer:' + r.offer_id);
+  return { queued: current.length - held.length, held };
 }
 
 export const voteRoutes = new Hono<{ Bindings: Env }>();
