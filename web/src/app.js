@@ -597,6 +597,7 @@ function ocard(o, hidden = false) {
       ${track}
       <div class="oc-meta"><span>${leftText(o)}</span><span class="row" style="gap:6px"><span class="score" title="${valueNumber(o) == null ? '价值未计入，按其余五项计算' : '六项薅度分'}">${score(o)}<small>薅度${valueNumber(o) == null ? ' · 5项' : ''}</small></span><button class="cmp" type="button" data-cmp="${o.id}" aria-pressed="${CMP.includes(o.id)}">对比</button></span></div>
       ${reqChips(o)}
+      ${offerVotes.card(o)}
     </div>
   </article>`;
 }
@@ -1498,6 +1499,7 @@ function pOffer(id) {
     <button class="btn" type="button" data-copy-offer>复制链接</button>
     ${ADM.token ? '<button class="btn" type="button" data-online-edit>✏️ 在线编辑</button>' : ''}
   </div>
+  ${offerVotes.controls(o)}
   <div data-online-edit-box style="margin:-6px 0 18px"></div>
   <div class="dt-grid">
     <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
@@ -1542,6 +1544,7 @@ function pOffer(id) {
     $('[data-detail-formula]').textContent = valuationText(alternative?.formula || valuationOf(o).formula);
     $('[data-model-note]').textContent = alternative ? `另一个使用方案：${alternative.model}。参考金额已按此活动的覆盖期与配额计算；全站仍按默认基准 ${valuationOf(o).baselineModel || '估值'} 排序、汇总和记录领取。` : '当前为默认基准。其他模型是另一个使用方案；金额已按此活动的覆盖期与配额计算。全站排序、汇总和领取记录使用默认估值。';
   });
+  offerVotes.setup(o);
   setupComments(o);
   // 修订记录按需读取
   const revisionBox = $('#revBox');
@@ -2994,6 +2997,7 @@ function render(keepScroll) {
   CHARTS.forEach(c => c.dispose()); CHARTS.clear(); hideTip();
   const y = window.scrollY;
   if (name === 'offer') pOffer(arg); else if (name === 'platform') pPlatform(arg); else if (name === 'admin') pAdmin(arg); else PAGES[name]();
+  offerVotes.refresh();
   markNav(name === 'offer' || name === 'platform' ? '' : name);
   document.title = name === 'offer' && OMAP[arg] ? `${OMAP[arg].t} · AI 羊毛牧场` : name === 'platform' && PMAP[arg] ? `${PMAP[arg].name} · AI 羊毛牧场` : pageTitle(name);
   drawTray();

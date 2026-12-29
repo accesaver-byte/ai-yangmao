@@ -35,6 +35,7 @@ export type DutyItem = {
   backfillAt?: string;
   recheck?: boolean;
   modelReview?: string;
+  voteReviewAt?: string;
   eventDay?: string | null;
   durationEnd?: string;
   durationAnchor?: string;

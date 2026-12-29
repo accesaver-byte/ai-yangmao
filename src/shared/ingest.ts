@@ -7,7 +7,7 @@ import {sourceFetchSchema} from './identity/fetch-evidence';
 import { canonicalTermsSchema } from './identity/types';
 // 写入接口的数据校验。采集管线（GitHub Actions）和网站共用这一份。
 import { z } from 'zod';
-import { OFFER_TYPES } from './lifecycle';
+import { OFFER_TYPES, isLimited, type OfferType, type EndKind } from './lifecycle';
 import { valuationSchema, valuationMatchesAmounts } from './valuation';
 
 export const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式应为 YYYY-MM-DD').refine(value => {
@@ -38,6 +38,11 @@ export const leadIn = z.object({
   title: z.string().max(300).optional(),
   raw: z.string().max(20000).optional(),
 });
+
+// A supplied calendar deadline must take effect even when the extractor left its mode unknown.
+export function normalizeDeadline<T extends {type:OfferType; endKind:EndKind; claimEnd?:string|null}>(offer:T): T {
+  return offer.claimEnd && offer.endKind === 'unknown' && isLimited(offer.type) ? {...offer, endKind:'date'} : offer;
+}
 
 export const offerIn = z.object({
   identityFacts: canonicalTermsSchema.optional(),
@@ -103,7 +108,7 @@ export const offerIn = z.object({
   .refine(o => !o.valuation || valuationMatchesAmounts(o.valuation, o), { message: '估值元数据金额须与条目美元字段一致', path: ['valuation'] })
   .refine(o => !o.valuation || (o.valuation.period === 'apply_max') === (o.type === 'apply'), { message: '申请制估值须使用申请口径，其他活动不能使用申请上限口径', path: ['valuation', 'period'] })
   .refine(o => !o.claimStart || !o.claimEnd || o.claimStart <= o.claimEnd, { message: '领取开始日期不能晚于截止日期', path: ['claimEnd'] })
-  .refine(o => (o.type === 'standing' || o.type === 'apply') === (o.endKind === 'standing'), { message: '常驻额度和申请制的 endKind 必须为 standing，其他类型不能是 standing', path: ['endKind'] }).transform(o => applyNetworkRequirements(o));
+  .refine(o => (o.type === 'standing' || o.type === 'apply') === (o.endKind === 'standing'), { message: '常驻额度和申请制的 endKind 必须为 standing，其他类型不能是 standing', path: ['endKind'] }).transform(o => applyNetworkRequirements(normalizeDeadline(o)));
 
 /** Collection boundary fills a grounded global campaign duration; ordinary stored validation preserves reviewed dates. */
 export const collectedOfferIn = offerIn.transform(o => fillCampaignDeadline(o));

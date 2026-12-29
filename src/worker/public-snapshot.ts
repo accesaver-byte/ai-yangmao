@@ -18,7 +18,8 @@ export async function readSnapshot(u:URL,assets:Fetcher):Promise<Snapshot|Respon
 /** Public data comes only from a pre-sanitized approved snapshot, never a raw DB dump. */
 export async function snapshotResponse(request:Request,assets:Fetcher):Promise<Response|null>{
  const u=new URL(request.url),path=u.pathname;
- if(/^\/api\/offers\/[^/]+\/comments$/.test(path))return null;
+ if(path==='/api/votes')return Response.json({votes:{},readOnly:true},{headers:{'Cache-Control':'no-store'}});
+ if(/^\/api\/offers\/[^/]+\/(comments|vote)$/.test(path))return null;
  if(!['/api/offers','/api/platforms','/api/meta','/api/coverage'].includes(path)&&!path.startsWith('/api/offers/'))return null;
  const s=await readSnapshot(u,assets);
  if(s instanceof Response)return s;
