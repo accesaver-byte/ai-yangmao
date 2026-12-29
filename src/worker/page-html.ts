@@ -60,7 +60,7 @@ export function vendorPage(v:Vendor,rows:Summary[],now:Date,index:boolean){
  const available=rows.filter(o=>isClaimable(liveStatus(o,now))).sort(byDeadline);
  const ended=rows.filter(o=>recent(o,now)).sort((a,b)=>b.claimEnd!.localeCompare(a.claimEnd!)||byDeadline(a,b));
  const description=`${v.name} 当前有 ${available.length} 条可领福利，近 90 天有 ${ended.length} 条已结束。`;
- const body=`<h1>${show(v.name)}</h1><p>官网　${link(external(v.site),v.site??'')}</p>${list('当前可领',available)}${list('最近 90 天已结束',ended)}`;
+ const body=`<h1>${show(v.name)}</h1><p>官网　${link(external(v.site),v.site??'')}　<a href="/#subscribe-vendor-${escape(encodeURIComponent(v.id))}">关注这家</a></p>${list('当前可领',available)}${list('最近 90 天已结束',ended)}`;
  return document(v.name+' 的福利 | '+brand,description,[vendorCrumb(v)],modified(rows,v),body,index);
 }
 export function offerPage(v:Vendor,o:Offer,rows:Summary[],now:Date,index:boolean){
@@ -81,7 +81,7 @@ export function offerPage(v:Vendor,o:Offer,rows:Summary[],now:Date,index:boolean
  const body=`<header><strong class="${state}">${status[state]}</strong>${show(TYPE_L[o.type])}</header>
 <h1>${show(o.title)}</h1><p class="lead">${show(o.valueText)}</p>
 ${price.includes('$')?`<p class="amount">折合美元　${escape(price)}</p>`:''}
-<div class="actions">${official?`<a class="primary" href="${official}" rel="noreferrer">打开官方页面</a>`:''}<a href="/#offer-${escape(encodeURIComponent(o.id))}">在牧场里查看</a></div>
+<div class="actions">${official?`<a class="primary" href="${official}" rel="noreferrer">打开官方页面</a>`:''}<a href="/#subscribe-vendor-${escape(encodeURIComponent(v.id))}">关注这家</a><a href="/#offer-${escape(encodeURIComponent(o.id))}">在牧场里查看</a></div>
 <dl>${fields.map(([label,text])=>`<dt>${label}</dt><dd>${show(text)}</dd>`).join('')}</dl>
 <section><h2>领取步骤</h2>${o.steps?.length?`<ol>${o.steps.map(s=>`<li>${show(s)}</li>`).join('')}</ol>`:unknown}</section>
 <section><h2>官方原文</h2>${quotes.map(q=>`<blockquote>${show(q)}</blockquote>`).join('')||unknown}
