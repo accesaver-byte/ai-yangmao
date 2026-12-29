@@ -3,7 +3,8 @@ import { decodeXML } from 'entities';
 import { parseHTML } from 'linkedom';
 import robotsParser from 'robots-parser';
 import {
-  directorySites,
+  contentLimit,
+  promoHistory,
   promoMatch,
   siteHost,
   siteUrl,
@@ -16,14 +17,6 @@ import type { dutyApi } from './api';
 
 const agent = 'YangmaoScout';
 const maxBody = 52_428_800;
-const seedCollections = [
-  '3943089-account-login-and-billing',
-  '3742473-chatgpt',
-  '7835004-chatgpt-business',
-  '14937394-codex',
-  '3675931-api',
-].map((slug) => ({ platformId: 'openai', url: 'https://help.openai.com/en/collections/' + slug }));
-
 async function body(response: Response, limit: number) {
   if (!response.body || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel();
@@ -47,29 +40,71 @@ async function body(response: Response, limit: number) {
 }
 const loc = /<(?:[\w-]+:)?loc\b[^>]*>\s*(?:<!\[CDATA\[)?([^<]+?)\s*(?:\]\]>)?<\/(?:[\w-]+:)?loc>/gi;
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
-export async function readDirectory(site: PromoSite, outer: AbortSignal, request: Fetch = fetch) {
+// Filter the map itself before spending one of the ten child requests.
+function mapRank(url: URL) {
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname).toLowerCase().replace(/_/g, '-');
+  } catch {
+    return -1;
+  }
+  if (
+    /(?:^|[\/.-])(?:blogs?|careers?|jobs?|recruitment|prompts?|templates?|community|communities|forums?|招聘|博客|提示词|模板|社区)(?=$|[\/.-])/.test(
+      path,
+    )
+  )
+    return -1;
+  let rank = 0;
+  for (const slug of path.replace(/(?:sitemap|index)(?:s)?/g, '/').split(/[/.]/)) {
+    const part = slug.replace(/^-+|-?\d+$|-+$/g, '');
+    if (!part || part === 'ai' || part === 'xml' || part === 'gz') continue;
+    if (/^(?:zh|cn)(?:-|$)/.test(part) || part === 'en') continue;
+    if (part === 'en-us') rank = Math.max(rank, 1);
+    else if (/^en-/.test(part)) rank = 2;
+    else if (/^[a-z]{2}(?:-[a-z]{2,5})?$/.test(part) || /^(?:africa|asia|europe|mena|latam|global)-[a-z]{2}$/.test(part))
+      return -1;
+  }
+  return rank;
+}
+export async function readDirectory(
+  site: PromoSite,
+  outer: AbortSignal,
+  request: Fetch = fetch,
+  moved?: (target: string) => void,
+) {
   const signal = AbortSignal.any([outer, AbortSignal.timeout(10000)]);
   let origin = site.origin;
   let robots: ReturnType<typeof robotsParser> | undefined;
   const allowed = (url: URL) => siteHost(url) === site.host && (!robots || robots.isAllowed(url.href, agent) === true);
-  async function get(address: string, limit = maxBody) {
+  async function get(address: string, limit = maxBody, head = false) {
     for (let redirect = 0; redirect <= 3; redirect++) {
       signal.throwIfAborted();
       const url = siteUrl(address);
-      if (!url || !allowed(url)) throw Error('blocked');
+      if (!url || !allowed(url)) return '';
       const r = await request(url.href, {
         signal,
         redirect: 'manual',
+        method: head ? 'HEAD' : 'GET',
         headers: { 'User-Agent': agent + '/1.0 (+https://ai-yangmao.com)' },
       });
       if (!r.ok) {
         await r.body?.cancel();
         if ([301, 302, 303, 307, 308].includes(r.status) && r.headers.has('location')) {
-          address = new URL(r.headers.get('location')!, url).href;
+          const target = new URL(r.headers.get('location')!, url);
+          if (siteHost(target) !== site.host) {
+            if ((head || !robots) && /^https?:$/.test(target.protocol)) moved?.(target.origin);
+            if (!robots) throw Error('moved');
+            return '';
+          }
+          address = target.href;
           continue;
         }
         if (r.status === 404 || r.status === 410) return '';
         throw Error('http');
+      }
+      if (head) {
+        await r.body?.cancel();
+        return '';
       }
       if (!robots) origin = url.origin;
       return body(r, limit);
@@ -77,8 +112,15 @@ export async function readDirectory(site: PromoSite, outer: AbortSignal, request
     throw Error('redirect');
   }
   const rules = await get(origin + '/robots.txt', 1024 * 1024);
-  if (/^\s*<(?:!doctype|html)/i.test(rules)) throw Error('robots');
-  robots = robotsParser(origin + '/robots.txt', rules);
+  robots = robotsParser(origin + '/robots.txt', /^\s*</.test(rules) ? '' : rules);
+  if (moved && allowed(new URL(origin))) {
+    // Only the dry run probes the registered origin. Never fetch a new host on a redirect.
+    try {
+      await get(origin, 0, true);
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
   const matches = new Map<string, string>();
   let count = 0;
   function add(address: string) {
@@ -86,42 +128,43 @@ export async function readDirectory(site: PromoSite, outer: AbortSignal, request
     const hit = promoMatch(address, site.host);
     if (hit && allowed(new URL(hit.url)) && !matches.has(hit.key)) matches.set(hit.key, hit.url);
   }
-  const roots = robots
-    .getSitemaps()
-    .map((s) => new URL(s, origin).href)
-    .filter((s) => siteUrl(s) && siteHost(new URL(s)) === site.host);
-  if (!roots.length) roots.push(origin + '/sitemap.xml');
-  let maps = 0,
-    children = 0;
-  async function readMap(url: string, child = false) {
+  const roots = new Set<string>();
+  for (const address of robots.getSitemaps()) {
+    if (!URL.canParse(address, origin)) continue;
+    const url = siteUrl(new URL(address, origin).href);
+    if (url && siteHost(url) === site.host) roots.add(url.href);
+  }
+  if (!roots.size) roots.add(origin + '/sitemap.xml');
+  const queued = new Set(roots);
+  const children: string[][] = [[], [], []];
+  let maps = 0;
+  async function readMap(url: string) {
     const xml = await get(url);
     const index = /<(?:[\w-]+:)?sitemapindex\b/i.test(xml);
-    if (!index && !/<(?:[\w-]+:)?urlset\b/i.test(xml)) return false;
-    if (!new RegExp('</(?:[\\w-]+:)?' + (index ? 'sitemapindex' : 'urlset') + '>', 'i').test(xml)) throw Error('invalid');
-    if (index && child) throw Error('nested');
+    if (!index && !/<(?:[\w-]+:)?urlset\b/i.test(xml)) return;
+    if (!new RegExp('</(?:[\\w-]+:)?' + (index ? 'sitemapindex' : 'urlset') + '>', 'i').test(xml)) return;
     let found = 0;
     for (const m of xml.matchAll(loc)) {
       if (!(found++ % 1000)) signal.throwIfAborted();
       const address = decodeXML(m[1].trim());
-      if (index) {
-        if (children === 6) break;
-        const sub = siteUrl(address);
-        if (!sub || !allowed(sub)) continue;
-        children++;
-        if (!(await readMap(sub.href, true))) throw Error('child');
-      } else add(address);
+      if (!index) {
+        add(address);
+        continue;
+      }
+      const sub = siteUrl(address);
+      if (!sub || !allowed(sub) || queued.has(sub.href)) continue;
+      queued.add(sub.href);
+      const rank = mapRank(sub);
+      if (rank >= 0) children[rank].push(sub.href);
     }
-    if (!found || (index && !children)) throw Error('empty');
-    if (!index) maps++;
-    return true;
+    if (!index && found) maps++;
   }
-  for (const root of [...new Set(roots)].slice(0, 6)) {
-    try {
-      if (!(await readMap(root))) throw Error('missing map');
-    } catch (e) {
-      if (children || maps || !site.collections.length) throw e;
-      break;
-    }
+  // Nested indexes enqueue children into the same bounded, cycle-safe worklist.
+  for (const root of roots) await readMap(root);
+  for (let n = 0; n < 10; n++) {
+    const url = children.find((list) => list.length)?.shift();
+    if (!url) break;
+    await readMap(url);
   }
   let links = 0;
   if (!maps) {
@@ -145,7 +188,7 @@ export async function readDirectory(site: PromoSite, outer: AbortSignal, request
   signal.throwIfAborted();
   return { host: site.host, urls: [...matches.values()], count, maps, links };
 }
-type Info = { platforms: DutyPlatform[]; promo?: PromoDirectory };
+type Info = { platforms: DutyPlatform[]; promo: PromoDirectory };
 export async function watchPromos(
   api: ReturnType<typeof dutyApi>,
   info: Info,
@@ -155,16 +198,8 @@ export async function watchPromos(
   reads: AbortSignal,
   request: Fetch = fetch,
 ) {
-  // The pre-migration Worker only has the approved vendor directory. Never write to that version.
-  if (!info.promo && !dry) throw Error('migration');
-  const directory = info.promo ?? {
-    sites: directorySites(info.platforms, seedCollections),
-    state: [],
-    day: '',
-    covered: info.platforms
-      .filter((p) => p.sources.some((s) => ['site', 'docs', 'official'].includes(s.tier) && siteUrl(s.url)))
-      .map((p) => p.id),
-  };
+  const directory = info.promo;
+  const redirects = new Map<string, string>();
   const state = new Map<string, PromoState>(directory.state.map((s) => [s.host, s]));
   let sites = directory.sites.filter((site) => {
     const r = state.get(site.host);
@@ -190,7 +225,10 @@ export async function watchPromos(
     while (next < sites.length && !reads.aborted) {
       const site = sites[next++];
       try {
-        results.set(site.host, await readDirectory(site, reads, request));
+        results.set(
+          site.host,
+          await readDirectory(site, reads, request, dry ? (target) => redirects.set(site.origin, target) : undefined),
+        );
       } catch {
         failed++;
       }
@@ -216,7 +254,23 @@ export async function watchPromos(
     missing: missing.length,
   };
   if (dry) {
-    log(JSON.stringify({ promo: stats, examples: rows.flatMap((r) => r.urls).slice(0, 20), missing }));
+    const neverRead = directory.sites
+      .filter((s) => !results.has(s.host) && !state.get(s.host)?.initialized)
+      .map((s) => s.host);
+    const contentSites = directory.sites.flatMap((s) => {
+      const count = promoHistory(results.get(s.host)?.urls ?? [], state.get(s.host)?.matched ?? null, []).urls.length;
+      return count > contentLimit ? [{ host: s.host, count }] : [];
+    });
+    log(
+      JSON.stringify({
+        promo: stats,
+        examples: rows.flatMap((r) => r.urls).slice(0, 20),
+        missing,
+        neverRead,
+        contentSites,
+        redirects: [...redirects].map(([from, to]) => from + ' → ' + to),
+      }),
+    );
     return;
   }
   let batch: { host: string; attempt: number; urls: string[] }[] = [],

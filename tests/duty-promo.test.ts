@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { directorySites, promoMatch, newPromos, type PromoSite } from '../src/shared/promo';
+import { directorySites, promoMatch, promoHistory, type PromoSite } from '../src/shared/promo';
 import { readDirectory, watchPromos } from '../scripts/duty/promo';
 import { fixture, admin, reviewer } from './duty-fixture';
 import { dutyDigest } from '../src/worker/duty/owner';
@@ -77,9 +77,9 @@ it('folds English, Chinese and unprefixed versions across reads', () => {
   const plain = base + '/holiday',
     en = base + '/en-US/holiday/',
     zh = base + '/zh-Hant/holiday';
-  expect(newPromos([plain, en, zh], [], [])).toEqual([plain]);
-  expect(newPromos([zh], [en], [])).toEqual([]);
-  expect(newPromos([plain], null, [])).toEqual([]);
+  expect(promoHistory([plain, en, zh], [], []).pending).toEqual([plain]);
+  expect(promoHistory([zh], [en], []).pending).toEqual([]);
+  expect(promoHistory([plain], null, []).pending).toEqual([]);
 });
 const site: PromoSite = { host: 'cloud.example.com', origin: base, platformId: 'vendor', vendor: '云芽', collections: [] };
 const xml = (urls: string[], index = false) => {
@@ -87,7 +87,7 @@ const xml = (urls: string[], index = false) => {
   return '<' + root + '>' + urls.map((u) => '<' + tag + '><loc>' + u + '</loc></' + tag + '>').join('') + '</' + root + '>';
 };
 const signal = new AbortController().signal;
-it('checks robots before reading the map, follows at most six children serially and skips blocked URLs', async () => {
+it('checks robots before reading the map, follows at most ten children serially and skips blocked URLs', async () => {
   const calls: string[] = [];
   let active = 0;
   const r = await readDirectory(site, signal, async (u) => {
@@ -97,12 +97,12 @@ it('checks robots before reading the map, follows at most six children serially 
     active--;
     if (u.endsWith('robots.txt')) return new Response('User-agent: *\nDisallow: /private\nSitemap: ' + base + '/custom.xml');
     if (u.endsWith('custom.xml'))
-      return new Response(xml([base + '/private', ...Array.from({ length: 9 }, (_, i) => base + '/' + i + '.xml')], true));
+      return new Response(xml([base + '/private', ...Array.from({ length: 12 }, (_, i) => base + '/' + i + '.xml')], true));
     return new Response(
       xml([base + '/private/promo', base + '/en/bonus', base + '/zh-CN/bonus', 'https://other.example.com/promo']),
     );
   });
-  expect(calls).toHaveLength(8);
+  expect(calls).toHaveLength(12);
   expect(calls).not.toContain(base + '/private');
   expect(r.urls).toEqual([base + '/en/bonus']);
 });
@@ -211,6 +211,8 @@ it('retries failed reads three times daily, isolates failures, counts days, and 
   f.sqlite.exec(
     "insert into sources(id,platform_id,kind,url,tier) values('two','vendor','web_list','https://two.example.com','docs')",
   );
+  vi.setSystemTime(now - 86400000);
+  await scan(listing(['holiday']));
   let broken = true,
     hits = 0;
   const request = async (url: string) => {
@@ -297,4 +299,155 @@ it('ignores stale results and unauthorized hosts and does not allow an off-site 
   expect((await result(2)).saved).toBe(1);
   expect(f.sqlite.prepare('select matched from duty_promo_sites').get()!.matched).toBe(JSON.stringify([base + '/offer']));
   expect((await api(path, claim)).claimed).toEqual({});
+});
+it.each([
+  'prompt',
+  'prompts',
+  '3d-prompts',
+  'photo-effects',
+  'effects',
+  'ai-image',
+  'ai-video',
+  'tools',
+  'features',
+  'industries',
+  'studies',
+  'marketplace',
+  'careers',
+  'jobs',
+  'glossary',
+  'integrations',
+  'alternatives',
+])('excludes %s content', (part) => {
+  expect(promoMatch(base + '/' + part + '/holiday')).toBeNull();
+});
+it('keeps events and independent OSS keywords but ignores GPT-OSS models', () => {
+  expect(promoMatch(base + '/events/holiday')).not.toBeNull();
+  expect(promoMatch(base + '/gpt-oss-120b')).toBeNull();
+  expect(promoMatch(base + '/gpt-oss/oss')).not.toBeNull();
+});
+it('skips missing roots, invalid children and offsite redirects while retaining readable maps', async () => {
+  const visited: string[] = [];
+  const result = await readDirectory(site, signal, async (u) => {
+    visited.push(u);
+    if (u.endsWith('robots.txt')) return new Response('Sitemap: ' + base + '/missing.xml\nSitemap: ' + base + '/root.xml');
+    if (u.endsWith('missing.xml')) return new Response(null, { status: 404 });
+    if (u.endsWith('root.xml'))
+      return new Response(
+        xml(
+          ['missing.xml?2', 'gone.xml', 'docs.xml', 'web.xml', 'live.xml'].map((s) => base + '/' + s),
+          true,
+        ),
+      );
+    if (u.endsWith('?2')) return new Response(null, { status: 404 });
+    if (u.endsWith('gone.xml')) return new Response(null, { status: 410 });
+    if (u.endsWith('docs.xml'))
+      return new Response(null, { status: 308, headers: { location: 'https://other.example.com/map' } });
+    if (u.endsWith('web.xml')) return new Response('<html>not a sitemap</html>');
+    return new Response(xml([base + '/holiday-promo-2026']));
+  });
+  expect(result.urls).toEqual([base + '/holiday-promo-2026']);
+  expect(visited.every((u) => u.startsWith(base))).toBe(true);
+});
+it.each([403, 503, 'timeout'])('keeps %s fatal after a successful map', async (status) => {
+  await expect(
+    readDirectory(site, signal, async (u) => {
+      if (u.endsWith('robots.txt')) return new Response('Sitemap: ' + base + '/ok.xml\nSitemap: ' + base + '/other.xml');
+      if (u.endsWith('ok.xml')) return new Response(xml([base + '/holiday']));
+      if (typeof status === 'string') throw Error(status);
+      return new Response(null, { status });
+    }),
+  ).rejects.toThrow();
+});
+it('shares a ten-request limit across nested indexes and cycles', async () => {
+  const calls: string[] = [];
+  const result = await readDirectory(site, signal, async (u) => {
+    calls.push(u);
+    if (u.endsWith('robots.txt')) return new Response('');
+    if (u.endsWith('sitemap.xml')) return new Response(xml([base + '/nested.xml'], true));
+    if (u.endsWith('nested.xml'))
+      return new Response(
+        xml([base + '/sitemap.xml', ...Array.from({ length: 14 }, (_, i) => base + '/' + i + '.xml')], true),
+      );
+    return new Response(xml([base + '/offer']));
+  });
+  expect(calls).toHaveLength(12);
+  expect(result.maps).toBe(9);
+});
+it('reserves child slots for English, Chinese and neutral maps before regional variants', async () => {
+  const calls: string[] = [];
+  const slugs = [
+    'ar-mena',
+    'cs-cz',
+    'africa-fr',
+    'sitemap-da-dk',
+    'blogs',
+    'jobs',
+    'careers',
+    'prompts',
+    '3d-prompts',
+    'templates',
+    'community',
+    'en-au',
+    'en-gb',
+    'en-us',
+    'en',
+    'zh-cn',
+    'common',
+  ];
+  await readDirectory(site, signal, async (u) => {
+    if (u.endsWith('robots.txt')) return new Response('');
+    if (u.endsWith('sitemap.xml'))
+      return new Response(
+        xml(
+          slugs.map((s) => base + '/' + s + '.xml'),
+          true,
+        ),
+      );
+    calls.push(u.slice(base.length + 1, -4));
+    return new Response(xml([base + '/promo']));
+  });
+  expect(calls).toEqual(['en', 'zh-cn', 'common', 'en-us', 'en-au', 'en-gb']);
+});
+it('continues after an HTML robots response and reports a homepage move without following it', async () => {
+  const dry = await scan(async (u, init) => {
+    if (!u.startsWith(base)) throw Error('unexpected');
+    if (u.endsWith('robots.txt')) return new Response('<!DOCTYPE html><body>not robots</body>');
+    if (init.method === 'HEAD')
+      return new Response(null, { status: 301, headers: { location: 'https://new.example.com/?key=private' } });
+    return new Response(xml([base + '/oss']));
+  }, true);
+  expect(dry.redirects).toEqual([base + ' → https://new.example.com']);
+  expect(dry.promo.sitemap).toBe(1);
+});
+it('never re-reports pages after absence, language changes and the 60 day lead window', async () => {
+  await scan(listing(['holiday']));
+  vi.setSystemTime(now + 86400000);
+  await scan(listing(['offer']));
+  vi.setSystemTime(now + 2 * 86400000);
+  await scan(listing(['unrelated']));
+  vi.setSystemTime(now + 90 * 86400000);
+  await scan(listing(['en/holiday', 'zh/offer']));
+  expect(count()).toBe(1);
+  expect(JSON.parse(String(f.sqlite.prepare('select matched from duty_promo_sites').get()!.matched))).toHaveLength(2);
+});
+it('stops dispatch including pending overflow once historical matches exceed 60, still records new matches', async () => {
+  const slugs = Array.from({ length: 60 }, (_, i) => 'promo-' + i);
+  await scan(listing(slugs.slice(0, 55)));
+  vi.setSystemTime(now + 86400000);
+  expect((await scan(listing(slugs))).dispatch).toEqual({ inserted: 3, deferred: 2 });
+  vi.setSystemTime(now + 2 * 86400000);
+  expect((await scan(listing(['bonus']))).dispatch).toEqual({ inserted: 0, deferred: 0 });
+  expect((await scan(listing([]), true)).contentSites).toEqual([{ host: site.host, count: 61 }]);
+  expect(count()).toBe(3);
+});
+it('reports never-readable sites only in previews', async () => {
+  await api('/runs', { runId: 'run' });
+  const fail = async () => new Response(null, { status: 404 });
+  for (let i = 0; i < 3; i++) {
+    vi.setSystemTime(now + i * 86400000);
+    await scan(fail);
+  }
+  expect((await dutyDigest(f.db, new Date()))?.unreadableDirectories).toEqual([]);
+  expect((await scan(fail, true)).neverRead).toContain(site.host);
 });

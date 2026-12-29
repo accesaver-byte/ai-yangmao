@@ -67,7 +67,7 @@ export function parsePeer(text: string, c: PeerConfig) {
   });
 }
 type Info = {
-  promo?: import('../../src/shared/promo').PromoDirectory;
+  promo: import('../../src/shared/promo').PromoDirectory;
   sources: { kind: 'peer'; id: string; url: string; config: string }[];
   platforms: DutyPlatform[];
   active: { url: string; end: string | null }[];

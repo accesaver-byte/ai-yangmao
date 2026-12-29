@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { directorySites, newPromos, promoMatch, type PromoSite } from '../../shared/promo';
+import { contentLimit, directorySites, promoHistory, promoMatch, type PromoSite, type PromoState } from '../../shared/promo';
 import { zonedTime } from '../../shared/lifecycle';
 import { eventKey, type ScoutLead } from '../../shared/scout';
 import { vendors } from './work';
@@ -31,9 +31,16 @@ export async function promoSites(db: D1Database, platforms: Awaited<ReturnType<t
 export async function promoInfo(db: D1Database, platforms: Awaited<ReturnType<typeof vendors>>) {
   const { sites, covered } = await promoSites(db, platforms);
   const state = (
-    await db.prepare('select host,day,attempts,fails,matched is not null initialized from duty_promo_sites').all()
+    await db
+      .prepare('select host,day,attempts,fails,matched,matched is not null initialized from duty_promo_sites')
+      .all<Omit<PromoState, 'matched'> & { matched: string | null }>()
   ).results;
-  return { sites, covered, day: today(), state };
+  return {
+    sites,
+    covered,
+    day: today(),
+    state: state.map((s) => ({ ...s, matched: s.matched ? JSON.parse(s.matched) : null })),
+  };
 }
 const payload = z.union([
   z.object({ day: z.iso.date(), hosts: z.array(z.string()).max(2000) }),
@@ -84,8 +91,7 @@ export async function updatePromos(db: D1Database, raw: unknown) {
     updates.push({
       host: r.host,
       attempt: r.attempt,
-      urls,
-      pending: newPromos(urls, old.matched === null ? null : JSON.parse(old.matched), JSON.parse(old.pending)),
+      ...promoHistory(urls, old.matched === null ? null : JSON.parse(old.matched), JSON.parse(old.pending)),
     });
   }
   // Publish a complete baseline and its unsent delta together. A stale retry cannot replace a newer read.
@@ -125,7 +131,10 @@ async function dispatch(db: D1Database, sites: Map<string, PromoSite>) {
   );
   const rows = (
     await db
-      .prepare("select host,pending from duty_promo_sites where pending<>'[]' order by rowid")
+      .prepare(
+        "select host,pending from duty_promo_sites where pending<>'[]' and json_array_length(matched)<=? order by rowid",
+      )
+      .bind(contentLimit)
       .all<{ host: string; pending: string }>()
   ).results;
   const leads: ScoutLead[] = [];

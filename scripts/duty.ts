@@ -1,3 +1,4 @@
+import { localDiagnostic } from './duty/diagnostics';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -90,6 +91,7 @@ main().catch((error) => {
             : error?.message === 'args'
               ? 'invalid_args'
               : 'duty_failed';
-  console.error(code);
+  const diagnostic = localDiagnostic(error);
+  console.error(Object.keys(diagnostic).length ? JSON.stringify({ error:code,...diagnostic }) : code);
   process.exitCode = 1;
 });

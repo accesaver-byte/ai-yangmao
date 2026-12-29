@@ -1,3 +1,4 @@
+import { localDiagnostic } from './diagnostics';
 import { CLOUD_RESET_REASON, isCloudReset } from '../../src/shared/aihot-reset';
 import { randomUUID } from 'node:crypto';
 import {
@@ -867,15 +868,19 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
       while (queue[0]?.[0].priority === priority && wave.length < Math.min(4, opts.maxCalls - stats.calls))
         wave.push(queue.shift()!);
       const results = await Promise.allSettled(
-        wave.map((group) =>
-          review(group).catch((error) => {
+        wave.map((group) => {
+          const sources = new Map<string, Source[]>();
+          return review(group, 0, undefined, sources).catch((error) => {
             if (error instanceof JudgeUnavailable) stopped = true;
             const { code } = failure(error);
             const refs = group.map(({ item }) => safeRef(item));
-            log(JSON.stringify({ refs, error: code }));
+            const content = group.flatMap(({ item }) => [
+              item.title, item.text, ...item.quotes, ...(sources.get(item.ref) ?? []).map(p => p.sourceText),
+            ]);
+            log(JSON.stringify({ refs, error: code, ...localDiagnostic(error, content) }));
             throw error;
-          }),
-        ),
+          });
+        }),
       );
       // Count in dispatch order, independent of network completion order.
       for (const r of results) {
@@ -899,7 +904,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
     result.ok = false;
     const { code, note } = failure(error);
     result.note = note;
-    log(JSON.stringify({ phase: 'run', error: code }));
+    log(JSON.stringify({ phase: 'run', error: code, ...localDiagnostic(error) }));
   } finally {
     if (breaches.length) {
       const notice =
@@ -914,7 +919,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
         break;
       } catch (error) {
         const { code, note } = failure(error);
-        log(JSON.stringify({ phase: 'finish', attempt, error: code }));
+        log(JSON.stringify({ phase: 'finish', attempt, error: code, ...localDiagnostic(error) }));
         if (attempt === 2 && result.ok) {
           result.ok = false;
           result.note ??= '收尾失败，' + note;

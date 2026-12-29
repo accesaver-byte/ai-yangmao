@@ -2,7 +2,14 @@ import excluded from './promo-exclusions.json' with { type: 'json' };
 import type { DutyPlatform } from './duty';
 
 export type PromoSite = { host: string; origin: string; platformId: string; vendor: string; collections: string[] };
-export type PromoState = { host: string; day: string; attempts: number; fails: number; initialized: number };
+export type PromoState = {
+  host: string;
+  day: string;
+  attempts: number;
+  fails: number;
+  initialized: number;
+  matched: string[] | null;
+};
 export type PromoDirectory = { sites: PromoSite[]; state: PromoState[]; day: string; covered: string[] };
 export const siteHost = (url: URL) => url.hostname.replace(/^www\./, '').replace(/\.$/, '');
 const blocked = (host: string) =>
@@ -34,9 +41,9 @@ export function directorySites(platforms: DutyPlatform[], help: { platformId: st
 }
 
 const keyword =
-  /(?:^|[^a-z0-9])(?:promos?|promotions?|offers?|holidays?|startups?|students?|educators?|referrals?|bonuses|bonus|gifts?|perks?|black-fridays?|christmas(?:es)?|new-years?|free-trials?|free-credits?|ambassadors?|grants?|sponsorships?|oss|campaigns?|activit(?:y|ies)|benefits?)(?=$|[^a-z0-9])/i;
+  /(?:^|[^a-z0-9])(?:promos?|promotions?|offers?|holidays?|startups?|students?|educators?|referrals?|bonuses|bonus|gifts?|perks?|black-fridays?|christmas(?:es)?|new-years?|free-trials?|free-credits?|ambassadors?|grants?|sponsorships?|(?<!gpt-)oss|campaigns?|activit(?:y|ies)|benefits?)(?=$|[^a-z0-9])/i;
 const noise =
-  /^(?:blogs?|posts?|articles?|news(?:room)?|press|tutorials?|guides?|templates?|galler(?:y|ies)|showcases?|explore|discover|creations?|works?|videos?|images?|communit(?:y|ies)|forums?|discussions?|users?|profiles?|members?|authors?|u|@.*|models?|model-hub|model-library|datasets?|api|apis|api-docs|api-reference|reference|customers?|customer-stories|case-studies|case-study|success-stories|compare|comparisons?|vs|博客|新闻|文章|教程|模板|图库|社区|论坛|模型库|数据集|客户案例|对比)$/i;
+  /^(?:prompts?|3d-prompts|photo-effects|effects|ai-image|ai-video|tools|features|industries|studies|marketplace|careers|jobs|glossary|integrations|alternatives|blogs?|posts?|articles?|news(?:room)?|press|tutorials?|guides?|templates?|galler(?:y|ies)|showcases?|explore|discover|creations?|works?|videos?|images?|communit(?:y|ies)|forums?|discussions?|users?|profiles?|members?|authors?|u|@.*|models?|model-hub|model-library|datasets?|api|apis|api-docs|api-reference|reference|customers?|customer-stories|case-studies|case-study|success-stories|compare|comparisons?|vs|博客|新闻|文章|教程|模板|图库|社区|论坛|模型库|数据集|客户案例|对比)$/i;
 const locale = /^(?:[a-z]{2}|zh-han[st]|[a-z]{2}-(?:[a-z]{2}|han[st])(?:-[a-z]{2})?)$/i;
 const helpHost = /^(?:help|support)\./;
 export function promoMatch(value: string, expectedHost?: string) {
@@ -45,8 +52,7 @@ export function promoMatch(value: string, expectedHost?: string) {
   const url = siteUrl(value);
   if (!url) return null;
   const host = siteHost(url);
-  if ((expectedHost && host !== expectedHost) || /^(?:blog|news|forum|community|gallery|templates)\./i.test(host))
-    return null;
+  if ((expectedHost && host !== expectedHost) || /^(?:news|forum|community|gallery|templates)\./i.test(host)) return null;
   let parts: string[];
   try {
     parts = decodeURIComponent(url.pathname).split('/').filter(Boolean);
@@ -76,13 +82,17 @@ export function promoMatch(value: string, expectedHost?: string) {
   if (!title || title.length > 500 || url.href.length > 2048) return null;
   return { key: host + '/' + path.join('/').toLowerCase(), url: url.href, title };
 }
-export function newPromos(batch: string[], previous: string[] | null, pending: string[]) {
-  const prior = new Set((previous ?? []).map((url) => promoMatch(url)?.key));
-  const queue = new Map(pending.map((url) => [promoMatch(url)?.key, url]));
-  if (previous !== null)
-    for (const url of batch) {
-      const key = promoMatch(url)?.key;
-      if (key && !prior.has(key) && !queue.has(key)) queue.set(key, url);
-    }
-  return [...queue.values()];
+export const contentLimit = 60;
+// Keep the first spelling of each language-independent path even if a later map omits it.
+export function promoHistory(batch: string[], previous: string[] | null, pending: string[]) {
+  const history = new Map<string, string>();
+  for (const url of previous ?? []) history.set(promoMatch(url)?.key ?? url, url);
+  const queue = [...pending];
+  for (const url of batch) {
+    const key = promoMatch(url)?.key;
+    if (!key || history.has(key)) continue;
+    history.set(key, url);
+    if (previous !== null) queue.push(url);
+  }
+  return { urls: [...history.values()], pending: history.size > contentLimit ? [] : queue };
 }
