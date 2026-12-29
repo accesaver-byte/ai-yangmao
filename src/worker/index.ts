@@ -1,3 +1,4 @@
+import {expireReservations,readBudget,reserveBudget} from './run-budget';
 import {subscriptions} from './subscriptions/routes';
 import {subscriptionCron,deliverSubscriptions} from './subscriptions/deliver';
 import {warmFeeds,feedOffers,calendar} from './subscriptions/feeds';
@@ -823,23 +824,9 @@ ingest.post('/model-budget/reserve', async c => {
   const stats = JSON.stringify({ state: 'reserved', provider: body.data.provider, line, pool: body.data.pool ?? null, purpose: body.data.purpose ?? null });
   const nonUrgentCap = Math.max(0, freeDaily - urgentReserve);
   // 模型调用最长 90 秒；一小时仍未结算的预留来自被中断的运行，不再占用额度（2026-11 有 ¥9 因此虚耗）。
-  await c.env.DB.prepare(`UPDATE runs SET tokens=0,cost_cny=0,stats=json_set(stats,'$.state','expired') WHERE kind='model' AND json_extract(stats,'$.state')='reserved' AND started_at<?`).bind(new Date(Date.now()-3600_000).toISOString()).run();
+  await c.env.DB.prepare(expireReservations).bind(new Date(Date.now()-3600_000).toISOString()).run();
   // 一条 INSERT ... WHERE 同时判定与占用余额，多个并发采集任务也不能越过上限。
-  const reserved = await c.env.DB.prepare(`INSERT INTO runs (kind,started_at,finished_at,ok,stats,tokens,cost_cny)
-    SELECT 'model', ?1, ?1, 0, ?2, ?3, ?4
-    WHERE (?6 = 0 OR (SELECT COALESCE(SUM(tokens),0) FROM runs WHERE substr(started_at,1,10)=?5) + ?3 <= ?6)
-      AND (?4 = 0 OR (SELECT COALESCE(SUM(cost_cny),0) FROM runs WHERE substr(started_at,1,7)=?7 AND (
-        (?9 = 'screening' AND json_extract(stats,'$.line')='screening')
-        OR (?9 <> 'screening' AND (json_extract(stats,'$.line') IS NULL OR json_extract(stats,'$.line')='extraction'))
-      )) + ?4 <= ?8)
-      AND (?9 <> 'screening' OR ?4 = 0 OR (SELECT COALESCE(SUM(cost_cny),0) FROM runs
-        WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.line')='screening') + ?4 <= ?15)
-      AND (?10 IS NULL OR (
-        (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free') + 1 <= ?11
-        AND (?12 = 'urgent' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose') IN ('normal','backfill')) + 1 <= ?13)
-        AND (?12 <> 'backfill' OR (SELECT COUNT(*) FROM runs WHERE substr(started_at,1,10)=?5 AND json_extract(stats,'$.pool')='openrouter-free' AND json_extract(stats,'$.purpose')='backfill') + 1 <= ?14)
-      ))
-    RETURNING id`).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily, body.data.dailyCny ?? 0.2).first<{ id: number }>();
+  const reserved = await c.env.DB.prepare(reserveBudget).bind(nowIso, stats, body.data.tokens, body.data.costCny, today, tokenCap, month, costCap, line, body.data.pool ?? null, freeDaily, body.data.purpose ?? '', nonUrgentCap, backfillDaily, body.data.dailyCny ?? 0.2).first<{ id: number }>();
   if (reserved) return c.json({ id: reserved.id });
   const poolFull = body.data.pool === 'openrouter-free';
   return c.json({ error: '模型预算不足，本次调用已推迟', quota: poolFull ? 'pool_exhausted' : 'cost_exhausted' }, 429);
@@ -863,9 +850,7 @@ ingest.post('/model-budget/:id/settle', async c => {
 
 ingest.get('/budget', async c => {
   const today = new Date().toISOString().slice(0, 10), month = today.slice(0, 7);
-  const r = await c.env.DB.prepare(
-    "SELECT COALESCE(SUM(CASE WHEN substr(started_at,1,10)=?1 THEN tokens END),0) AS tokens_today, COALESCE(SUM(CASE WHEN substr(started_at,1,7)=?2 AND (json_extract(stats,'$.line') IS NULL OR json_extract(stats,'$.line')='extraction') THEN cost_cny END),0) AS cost_month FROM runs",
-  ).bind(today, month).first<{ tokens_today: number; cost_month: number }>();
+  const r = await c.env.DB.prepare(readBudget).bind(today, month).first<{ tokens_today: number; cost_month: number }>();
   return c.json({ tokensToday: r?.tokens_today ?? 0, costMonthCny: r?.cost_month ?? 0 });
 });
 
