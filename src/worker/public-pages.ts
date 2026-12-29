@@ -67,6 +67,9 @@ async function fallback(env:Env,url:URL,{kind,id,now,index}:Page){
  return response(offer?offerPage(vendor,offer,same,now,index):vendorPage(vendor,same,now,index),index);
 }
 
+// Older HTML still requests the chart bundle under the vendor page prefix.
+routes.get('/vendor/echarts.min.js',c=>
+ c.env.ASSETS.fetch(new Request(new URL('/lib/echarts.min.js',c.req.url),c.req.raw)));
 routes.get('/robots.txt',()=>response(`User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: ${SITE}/sitemap.xml\n`,false,200,'text/plain'));
 for(const [kind,path] of [['offer','/offer/:id'],['vendor','/vendor/:id'],['map','/sitemap.xml']] as const){
  routes.get(path,async c=>{
