@@ -1,0 +1,41 @@
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 var(--f-body);overflow-wrap:anywhere}
+main{width:min(820px,100%);margin:auto;padding:22px clamp(14px,4vw,32px) 60px}
+a{color:var(--good-ink);text-underline-offset:4px}
+a:focus-visible{outline:3px solid var(--s1);outline-offset:4px}
+nav,header,.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+nav{margin-bottom:22px;font-size:14px}
+nav a{color:var(--ink-2);text-decoration:none}
+nav>span+span:before{content:'/';margin-right:10px;color:var(--muted)}
+nav>span:first-child a{font:22px var(--f-display);color:var(--ink);display:inline-flex;align-items:center;gap:8px;vertical-align:middle}
+article{padding:clamp(18px,5vw,38px);border-radius:22px;background:var(--surface);box-shadow:var(--shadow)}
+header{font-size:14px;color:var(--ink-2)}
+strong{color:var(--good-ink);background:var(--surface-2);border-radius:6px;padding:3px 10px}
+.ended{color:var(--critical-ink)}
+h1,h2{line-height:1.35;text-wrap:pretty}
+h1{font-size:clamp(26px,5vw,38px);margin:14px 0}
+h2{font-size:19px;margin:0 0 14px}
+p{margin:8px 0}
+.lead{font-size:19px}
+.amount{font:600 17px/1.6 var(--f-num);color:var(--good-ink)}
+.actions{margin:24px 0 0}
+.actions a{display:inline-block;padding:10px 18px;color:var(--ink);background:var(--surface-2);border-radius:12px;font-weight:600;text-decoration:none}
+.actions a.primary{background:var(--tag);color:var(--tag-ink)}
+.actions a:hover{box-shadow:var(--shadow)}
+section,dl{margin:26px 0 0;border-top:1px solid var(--line);padding-top:22px}
+dl{display:grid;grid-template-columns:6em 1fr;gap:10px;font-size:15px}
+dd,blockquote,ol,ul{margin:0}
+dt,small,footer{color:var(--ink-2)}
+ol{padding-left:1.5em}
+ol li+li{margin-top:8px}
+li::marker{color:var(--good-ink);font-weight:bold}
+blockquote{padding-left:16px;border-left:3px solid var(--line-2);white-space:pre-wrap}
+blockquote+blockquote{margin-top:16px}
+small{display:block;font-size:14px}
+footer{margin-top:24px;font-size:14px}
+ul{list-style:none;padding:0}
+ul a{display:block;text-decoration:none;color:var(--ink);padding:13px 0;font-weight:600}
+ul a:hover,nav a:hover{text-decoration:underline}
+ul small{font-weight:400}
+ul li+li{border-top:1px solid var(--line)}
+@media(max-width:480px){.actions a{width:100%;text-align:center}dl{grid-template-columns:5em 1fr}nav>span:first-child{width:100%}nav>span:nth-child(2):before{display:none}}

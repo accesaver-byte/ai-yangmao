@@ -391,6 +391,10 @@ Worker 的规则比较器在入库时已自动结案约 95% 候选（重复已�
 先在备份副本验证DDL迁移、数据迁移、FK完整性及回滚，再在生产迁移、部署、推送并读回公开目录/API/后台与浏览器筛选。新响应schema=membership-v1，更新identity_public_state.generation失效公开缓存。代码回滚必须先用兼容回滚恢复V1公开指针并核查所有新V2变更；保留新增字段、目录和不可变V2历史，禁止直接回到不识别V2的旧Worker处理新写入。
 
 
+## 公开网页与搜索收录
+
+福利和厂商分别使用 `/offer/<条目编号>`、`/vendor/<平台编号>`，旧编号跳转到现行编号，站点地图为 `/sitemap.xml`，`/robots.txt` 允许读取网页并排除 API。管理员确认开放收录后，只将 `wrangler.jsonc` 的 `vars.SEARCH_INDEXING` 从 `off` 改成 `on`，重新构建并部署静态首页和 Worker，核对首页、福利页、厂商页已移除 `noindex` 且 API 仍保留。
+
 ## D1配额熔断与公开快照
 
 公开快照必须只含已批准字段，由`scripts/build-public-snapshot.ts <受限备份.sqlite> <快照ISO时间> public/public-snapshot.json`生成并随静态资源部署；每次部署保留或更新该资产，原始数据库备份不得上传。`D1_PUBLIC_SNAPSHOT_UNTIL`设置未来时间时，公开启动接口走快照，后台和采集返回只读503，定时任务暂停；期限后重试数据库。明确的D1额度错误也会触发快照退路。

@@ -1,3 +1,4 @@
+import {TYPE_L} from '../shared/offer-labels';
 import {dutyDigest} from './duty/owner';
 import {resetPreview,claimReset} from './reset-notices';
 import {peerSource} from '../shared/reset-crosscheck';
@@ -40,6 +41,7 @@ import { haoScore } from '../shared/score';
 import { officialTier, officialReviewDue } from '../shared/official-review';
 import { sameBenefit } from '../shared/dedupe';
 import { parseValuation } from '../shared/valuation';
+import {offerUrl} from '../shared/public-links';
 import { offerRefFromInput } from '../shared/offer-ref';
 import { sourceHealthReason, sourceUnhealthy } from '../shared/source-health';
 import type { Env } from './index';
@@ -60,7 +62,6 @@ export function shortCode(id: string): string {
   return (h >>> 0).toString(36).padStart(4, '0').slice(-4);
 }
 
-const TYPE_L: Record<string, string> = { new: '注册新人礼', trial: '应用尝鲜', free: '限时免费开放', perk: '会员福利', topup: '充值赠送', gift: '会员免费送', standing: '常驻免费额度', apply: '申请制' };
 const md = (d: string) => `${Number(d.slice(5, 7))}月${Number(d.slice(8, 10))}日`;
 function endText(o: OfferRow) {
   const date = claimDeadline(o);
@@ -77,7 +78,7 @@ function view(o: OfferRow, platformName: string, now = new Date()) {
     steps: o.steps, models: o.models ?? [], tags: o.tags ?? [], publishedAt: o.publishedAt ?? null, lastVerifiedAt:o.lastVerifiedAt??null, modalities: o.modalities, usdEstimate: o.usdEstimate, usdMax: o.usdMax ?? null, valuation: parseValuation(o.valuation), adminNote: o.adminNote ?? null, reviewMemo: o.reviewMemo ?? null, officialReview: o.officialReview ?? null, suggestion: o.reviewSuggestion ?? null,
     // 上架前检查：缺了哪些字段、影响哪些栏目（规格见 src/shared/spec.ts）
     checks: checkOffer(o, now).map(i => ({ ...i, sections: i.sections.map(k => SECTIONS[k]) })),
-    link: `https://ai-yangmao.com/#${o.reviewState === 'pending' ? 'admin-offer-' : 'offer-'}${encodeURIComponent(o.id)}`,
+    link: o.reviewState === 'approved' ? offerUrl(o.id) : `https://ai-yangmao.com/#admin-offer-${encodeURIComponent(o.id)}`,
   };
 }
 

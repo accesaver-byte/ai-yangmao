@@ -110,7 +110,7 @@ describe('飞书群日报', () => {
     expect(text).toMatch(/⏰ \*\*截止\*\*：\d+月\d+日 23:59（美西时间），即北京时间 \d+月\d+日 1[45]:59/);
     expect(text).toContain('⌛ **额度有效期**：【译】Valid for 30 days');
     const urls = card.elements.flatMap(e => e.actions ?? []).map(a => a.url);
-    expect(urls).toEqual(['https://kiro.dev/pricing/', 'https://ai-yangmao.com/#offer-kiro-bonus', 'https://ai-yangmao.com']);
+    expect(urls).toEqual(['https://kiro.dev/pricing/', 'https://ai-yangmao.com/offer/kiro-bonus', 'https://ai-yangmao.com']);
     // 第二次排版直接用缓存，不再调用翻译
     const before = calls.filter(c => c.url.includes('generativelanguage')).length;
     await buildCards(env, notice);

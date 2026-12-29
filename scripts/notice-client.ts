@@ -1,7 +1,7 @@
 import type {SendResult} from './telegram-send';
 
 type Kind='reset'|'urgent'|'digest';
-const line=(o:any)=>`[${o.code}] ${o.platform}｜${o.title} · ${o.value} · ${o.end}`.replace(/[\r\n]+/g,' ');
+const line=(o:any)=>`[${o.code}] ${o.platform}｜${o.title} · ${o.value} · ${o.end}${o.link?' '+o.link:''}`.replace(/[\r\n]+/g,' ');
 function section(title:string,items:any[]){
  if(!items.length)return '';
  const rest=items.length>10?'\n另有 '+(items.length-10)+' 条':'';
