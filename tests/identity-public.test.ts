@@ -14,7 +14,7 @@ it('A31/A43/A44 all public collections exclude merged rows in off mode and prese
  const list=await (await get('/api/offers?view=all')).json() as any;
  expect(list.offers.map((o:any)=>o.id).sort()).toEqual(['canonical','unmapped']);expect(list.count).toBe(2);expect(JSON.stringify(list)).not.toContain('INTERNAL-SECRET');
  const platform=await (await get('/api/platforms/vendor')).json() as any;expect(platform.offers).toHaveLength(2);
- const rss=await (await get('/rss.xml')).text();expect(rss).not.toContain('#offer-old');expect(rss).toContain('#offer-canonical');
+ const rss=await (await get('/rss.xml')).text();expect(rss).not.toContain('/offer/old');expect(rss).toContain('<link>https://ai-yangmao.com/offer/canonical</link><guid isPermaLink="false">canonical</guid>');
 });
 it('A31 old detail IDs resolve to visible canonical while hidden canonical returns 404',async()=>{
  const resolved=await (await get('/api/offers/old')).json() as any;expect(resolved).toMatchObject({requestedOfferId:'old',canonicalOfferId:'canonical',offer:{id:'canonical'}});

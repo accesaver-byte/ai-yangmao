@@ -1495,6 +1495,7 @@ function pOffer(id) {
     <button class="btn" type="button" data-want="${o.id}" aria-pressed="${wanted}">${wanted ? '★ 想领' : '☆ 想领'}</button>
     <button class="btn" type="button" data-got="${o.id}" aria-pressed="${got}">${got ? '✓ 本月已领' : '记为本月已领'}</button>
     <button class="btn" type="button" data-cmp="${o.id}" aria-pressed="${CMP.includes(o.id)}">加入对比</button>
+    <button class="btn" type="button" data-copy-offer>复制链接</button>
     ${ADM.token ? '<button class="btn" type="button" data-online-edit>✏️ 在线编辑</button>' : ''}
   </div>
   <div data-online-edit-box style="margin:-6px 0 18px"></div>
@@ -1528,6 +1529,11 @@ function pOffer(id) {
     </div>
   </div>
   ${same.length ? `<section>${secH(`${esc(o.plat.name)} 的其他羊毛`)}${ocards(same)}</section>` : ''}`;
+  $('[data-copy-offer]').onclick = async e => {
+    const button = e.currentTarget, url = 'https://ai-yangmao.com/offer/' + encodeURIComponent(o.id);
+    try { await navigator.clipboard.writeText(url); button.textContent = '已复制'; }
+    catch { window.prompt('请复制链接', url); }
+  };
   const modelSelect = $('#valueModel');
   modelSelect?.addEventListener('change', () => {
     const alternative = modelSelect.value === 'default' ? null : valuationAlternatives(o)[Number(modelSelect.value)];
