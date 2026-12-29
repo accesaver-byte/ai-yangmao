@@ -4,9 +4,9 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-09-01",
   "compatibility_flags": ["nodejs_compat"],
-  "vars": { "DAILY_TOKEN_CAP": "0", "MONTHLY_COST_CAP_CNY": "72" },
+  "vars": { "SEARCH_INDEXING": "off", "DAILY_TOKEN_CAP": "0", "MONTHLY_COST_CAP_CNY": "72" },
   // 网站页面（静态资源）；/api/* 先交给 Worker
-  "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/rss.xml", "/calendar.ics"] },
+  "assets": { "directory": "./public", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*", "/rss.xml", "/calendar.ics", "/offer/*", "/vendor/*", "/sitemap.xml", "/robots.txt"] },
   "d1_databases": [
     { "binding": "DB", "database_name": "ai-yangmao", "database_id": "41f11fe0-342f-405d-b598-a0572edabceb", "migrations_dir": "migrations" }
   ],

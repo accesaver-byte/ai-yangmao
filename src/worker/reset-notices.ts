@@ -1,3 +1,4 @@
+import {offerUrl,SITE} from '../shared/public-links';
 import {AIHOT_RESET_PROFILES,resetPacificDay} from '../shared/aihot-reset';
 import {officialStatusKey} from '../shared/dedupe';
 import type {ResetEventReport} from '../shared/reset-ledger';
@@ -74,7 +75,7 @@ export async function resetNotices(env:Env,now:Date){
   const update=r.announced_notice_at&&r.use_before!==r.notified_deadline;
   const expiry=!!r.announced_notice_at&&!update;
   const label=update?'截止更新｜':expiry?`还剩约 ${Math.ceil((Date.parse(r.use_before!)-+now)/hour)} 小时｜`:'';
-  const status=r.lane==='published'?'已上架 https://ai-yangmao.com/'+(r.offer_id?'#offer-'+encodeURIComponent(r.offer_id):''):'待核实 '+(r.reason||'尚未上架').slice(0,100);
+  const status=r.lane==='published'?'已上架 '+(r.offer_id?offerUrl(r.offer_id):SITE+'/'):'待核实 '+(r.reason||'尚未上架').slice(0,100);
   const line=[`🚨 ${products[r.product]} ${r.kind==='reset_credit'?'重置卡':'额度重置'}：${label}${deadlineText(r.use_before)}`,r.scope,r.official_url||r.terms_url||'官方链接待补',status].filter(Boolean).join('｜').replace(/[\r\n]+/g,' ');
   return {product:r.product,eventId:r.event_id,revision:r.notice_revision,deadline:r.use_before,expiry,line};
  });

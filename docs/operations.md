@@ -124,7 +124,7 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 - 按产品和事件 ID 区分同帖不同套餐。已公告且尚未到期的事件无论多久都发首次提醒，无截止事件仅限最近 72 小时。待核实和失败事件也通知。按美东显示截止，新增或改变截止时间另报一次。距首次确认至少 6 小时且还剩不超过 24 小时时再提醒一次。已过期不发。绑定条目不重复走普通加急上架提醒。
 - `urgent` 只发 72 小时内截止的新上架与待办，以及故障和恢复。Worker 变量 `RESET_NOTICE_PRODUCTS` 默认 `codex,antigravity,claude,grok`，控制重置提醒、心跳和失败事件监测。首次检查按产品开始 3 小时宽限，不伪造成功心跳。`reset_lane` 表示超过 3 小时未收到成功心跳，或所选产品的事件公告满 2 小时、最近 24 小时内仍有上报且状态为 failed。`digest_missing` 表示管理员日报超过 26 小时未确认送达或从未确认。
 - `GET /api/admin/health` 的 `alarms` 返回当前告警的 `key`、`since`、`textZh`。`screening_invalid` 表示近 24 小时至少 10 次筛选且至少半数输出无效。`no_auto_decisions` 表示同期新增至少 10 张身份审核卡，且没有已应用筛选、policy: 开头的决策或已应用自动条款更新。管线同页重读和拒绝记忆不计。`collect_stale` 表示从未完整采集成功或已超过 8 小时。全量采集的推迟页面和失败信源合计不超过 5% 仍算成功，系统性错误、跳过抽取和核验失败或推迟仍算失败。五类故障首次提醒，持续时至少间隔 24 小时，恢复报一次。`ym health` 默认仅在接口不可用时输出一行，`--verbose` 展示详情。
-- 09:00 日报即使没有变化也发“今天没有新变化”。新上架、3 天内结束、条款变化、已结束各显示最多 10 行及余数，确认覆盖全部条目。撤回条目仅可出现在已结束栏。常规审核按截止时间列总数、前 10 条和余数，未列出的待办保留给下一批。覆盖、复核、线索、快速研判、信源及投递异常合并为“采集状况”。
+- 09:00 日报即使没有变化也发“今天没有新变化”。新上架、3 天内结束、条款变化、已结束各显示最多 8 行及余数，重复项归入临期组。日报过长时优先保留人工决定和告警，缩减普通福利行，确认覆盖全部条目。撤回条目仅可出现在已结束栏。值班编辑未看的线索和卡片只报数量，搁置满三次及重置等人工待办保留提醒。常规审核最多 8 条，未列出的待办保留给下一批。覆盖、复核、线索、快速研判、信源及投递异常合并为“采集状况”。
 - `D1_DAILY_READ_LIMIT` 为每日读取行数阈值，默认 5000000。超过 70% 在日报提醒。付费账号请根据实际监控预算设正整数，配置后按自设阈值表述，不能据此推断停服。
 - `ym digest`、`ym urgent` 只预览，首次告警检查可登记宽限起点。`ym dispatch digest|urgent` 须发送授权，成功确认才记账。明确失败立即释放。每次管理员通道占位前，pending 超过 15 分钟、unknown 超过 2 小时自动释放，可能重复，迟到确认返回 409。飞书继续人工核对。人工结案用 `ym delivery-delivered <ID> <理由>` 或 `ym delivery-unsent <ID> <理由>`。
 
@@ -132,7 +132,7 @@ gh workflow run collect.yml --ref main -f fast_leads=true -f lead_limit=50
 
 1. 先检查待执行迁移，按序执行 `npx wrangler d1 migrations apply ai-yangmao --remote`，确认 `0053_reset_events.sql` 成功且回填完成。
 2. 在两次调度之间先将 Mac 实际运行目录的 `scripts/ym.ts`、`scripts/notice-client.ts` 和 `scripts/admin-http.ts` 一起更新到本版，避免旧客户端看不到新字段却确认已送达。核对重置产品列表和付费账号的 D1 读取阈值。
-3. 部署配套 Worker（`npx wrangler deploy --keep-vars --tag <Git短SHA> --message <说明>`），再启用发送报告的采集版本。不要让旧客户端跨版本运行。
+3. 部署配套 Worker（`npm run deploy -- --tag <Git短SHA> --message "<说明>"`），再启用发送报告的采集版本。不要让旧客户端跨版本运行。
 4. 核对首轮采集入账、`ym urgent` 预览和 `ym health --verbose`，等授权定时任务投递后检查 deliveries、reset_heartbeats、reset_events 和 notice_incidents。预览不会确认发送。
 
 飞书日报选常驻5、新星3、末班车3，跨榜去重。新星为近14天未通知，末班车为3天内截止；不含待审、独立变更或已结束榜。webhook未配置或未验证时不能声称送达。
@@ -180,7 +180,7 @@ npx wrangler deployments list
 
 按授权范围先处理必要迁移，再部署Worker、推送管线。文档同步不自动批准、发送、迁移或部署。生产seed不能用于刷新全部已有记录；新厂商使用定向新增并读回准入、信源和活动状态。
 
-部署用`wrangler deploy --keep-vars --tag <Git短SHA> --message <说明>`标记，凭证区分推送、部署及线上读回。旧部署缺marker时不能只凭时间认定代码对应。Worker回滚不回滚D1迁移，需单独恢复方案；回滚后核对页面/API/后台/台账。
+部署用`npm run deploy -- --tag <Git短SHA> --message "<说明>"`标记，凭证区分推送、部署及线上读回。旧部署缺marker时不能只凭时间认定代码对应。Worker回滚不回滚D1迁移，需单独恢复方案；回滚后核对页面/API/后台/台账。
 
 `verification-queue`500先查Worker/D1查询，不重复调用所有模型。已修复逐ID绑定超过100参数的问题；历史根因和迁移台账修复见[采集事故](incident-2026-10-07-collect.md)。迁移字段若已存在但台账漏记，先验证完整效果，仅补缺失台账，不重复ALTER。
 
@@ -391,9 +391,13 @@ Worker 的规则比较器在入库时已自动结案约 95% 候选（重复已�
 先在备份副本验证DDL迁移、数据迁移、FK完整性及回滚，再在生产迁移、部署、推送并读回公开目录/API/后台与浏览器筛选。新响应schema=membership-v1，更新identity_public_state.generation失效公开缓存。代码回滚必须先用兼容回滚恢复V1公开指针并核查所有新V2变更；保留新增字段、目录和不可变V2历史，禁止直接回到不识别V2的旧Worker处理新写入。
 
 
+## 公开网页与搜索收录
+
+福利和厂商分别使用 `/offer/<条目编号>`、`/vendor/<平台编号>`，旧编号跳转到现行编号，站点地图为 `/sitemap.xml`，`/robots.txt` 允许读取网页并排除 API。管理员确认开放收录后，只将 `wrangler.jsonc` 的 `vars.SEARCH_INDEXING` 从 `off` 改成 `on`，重新构建并部署静态首页和 Worker，核对首页、福利页、厂商页已移除 `noindex` 且 API 仍保留。
+
 ## D1配额熔断与公开快照
 
-公开快照必须只含已批准字段，由`scripts/build-public-snapshot.ts <受限备份.sqlite> <快照ISO时间> public/public-snapshot.json`生成并随静态资源部署；每次部署保留或更新该资产，原始数据库备份不得上传。`D1_PUBLIC_SNAPSHOT_UNTIL`设置未来时间时，公开启动接口走快照，后台和采集返回只读503，定时任务暂停；期限后重试数据库。明确的D1额度错误也会触发快照退路。
+部署统一使用 `npm run deploy -- --tag <Git短SHA> --message "<说明>"`。命令先构建页面，再用 `scripts/refresh-public-snapshot.ts` 从线上公开接口刷新 `public/public-snapshot.json`，确认文件有效且不超过 24 小时后才调用 Wrangler 并保留变量。任何一步失败都会停止，禁止上传原始数据库备份。`D1_PUBLIC_SNAPSHOT_UNTIL`设置未来时间时，公开启动接口走快照，后台和采集返回只读503，定时任务暂停；期限后重试数据库。明确的D1额度错误也会触发快照退路。
 
 `D1_REPAIR_RELATED_INDEXES=1`使恢复后的调度先幂等创建reviews(offer_id)、leads(offer_id)索引，再执行原任务；0038迁移登记相同索引。不得为节省读取消除身份回填的快照并发保护。判断额度异常先用Cloudflare分析接口取得日/小时/查询热点，避免继续消耗D1；不同adaptive数据集不能算精确占比。当前应急部署与尚待验证事项见[D1恢复凭证](d1-quota-recovery-2026-10-11.md)。
 

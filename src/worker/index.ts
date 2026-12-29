@@ -4,6 +4,8 @@ import {warmFeeds,feedOffers,calendar} from './subscriptions/feeds';
 import { IdentityError } from './identity/store';
 import { observation } from '../shared/free-models';
 import { reconcile, finishModels } from './free-models';
+import {publicPages} from './public-pages';
+import {offerUrl} from '../shared/public-links';
 import {duty} from './duty/routes';
 import {resetEnvelope,resetEventReport,type ResetEventReport} from '../shared/reset-ledger';
 import {recordResets} from './reset-notices';
@@ -69,6 +71,7 @@ export interface Env {
   AGENT_READ_KEY?:D1Database;
   D1_PUBLIC_SNAPSHOT_UNTIL?:string;
   D1_REPAIR_RELATED_INDEXES?:string;
+  SEARCH_INDEXING?: string;
   ASSETS: Fetcher;
   INGEST_TOKEN: string;
   IDENTITY_MODE?: 'off' | 'shadow' | 'enforce';
@@ -104,6 +107,11 @@ const app = new Hono<{ Bindings: Env }>();
 const db = (env: Env) => drizzle(env.DB, { schema: s });
 type OfferRow = typeof s.offers.$inferSelect;
 
+app.route('/', publicPages);
+app.use('/api/*',async(c,next)=>{
+ await next();
+ c.header('X-Robots-Tag','noindex');
+});
 app.use('/api/*',async(c,next)=>{
  if(snapshotActive(c.env.D1_PUBLIC_SNAPSHOT_UNTIL)||quotaCircuitOpen()){
   if(c.req.path==='/api/mcp'||c.req.path.startsWith('/api/agent')){c.env={...c.env,AGENT_FORCE_SNAPSHOT:true};return next();}
@@ -124,7 +132,6 @@ app.onError(async(error,c)=>{
 app.use('/api/*', async (c, next) => {
   if(c.env.IDENTITY_MODE==='enforce'||/\/api\/(?:ingest\/(?:identity-|observations|candidates)|admin\/identity)/.test(c.req.path))c.env={...c.env,AGENT_READ_KEY:c.env.DB,DB:withIdentityQueryBudget(c.env.DB)};
   await next();
-  c.header('X-Robots-Tag', 'noindex');
   if(c.req.method==='GET'&&c.req.path.startsWith('/api/offers')&&c.res.headers.get('Cache-Control')!=='no-store')c.header('Cache-Control','no-cache');
   if (c.req.method === 'GET' && !c.res.headers.get('Cache-Control')) c.header('Cache-Control', 'public, max-age=60');
 });
@@ -251,7 +258,7 @@ app.get('/calendar.ics',async c=>{
 });
 app.get('/rss.xml', async c => {
   const offers = await feedOffers(c.env,new URL(c.req.url).searchParams,new Date(),true);
-  const items = offers.map(offer => `<item><title>${xml(offer.title)}</title><link>https://ai-yangmao.com/#offer-${xml(offer.id)}</link><guid isPermaLink="false">${xml(offer.id)}</guid><pubDate>${new Date(offer.discoveredAt).toUTCString()}</pubDate><description>${xml(`${offer.valueText}；领取证据：${offer.url}`)}</description></item>`).join('');
+  const items = offers.map(offer => `<item><title>${xml(offer.title)}</title><link>${xml(offerUrl(offer.id))}</link><guid isPermaLink="false">${xml(offer.id)}</guid><pubDate>${new Date(offer.discoveredAt).toUTCString()}</pubDate><description>${xml(`${offer.valueText}；领取证据：${offer.url}`)}</description></item>`).join('');
   return c.body(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>AI 羊毛牧场 · 当前可领</title><link>https://ai-yangmao.com/</link><description>经过审核且仍可领取的 AI 额度与权益</description>${items}</channel></rss>`, 200, { 'Content-Type': 'application/rss+xml; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Robots-Tag': 'noindex' });
 });
 
