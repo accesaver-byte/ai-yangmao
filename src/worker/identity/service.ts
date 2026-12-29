@@ -201,6 +201,7 @@ export class IdentityService {
   try {if(!unmappedDraft)input.fields=await prepareMembershipFields(this.db,base,input.fields);}catch(error){if(error instanceof MembershipError)throw new IdentityError(error.status,error.message);throw error;}
   const parsed=validateStoredOffer({...base,...input.fields,id:offerId,platformId:entity.platform_id});
   if(!parsed.success)throw new IdentityError(400,'edited offer is invalid');
+  if(parsed.data.endKind!==base.endKind)input.fields.endKind=parsed.data.endKind;
   let facts=canonicalTermsSchema.parse(input.identityFacts??JSON.parse(oldVersion.facts_json));
   const materialFields=Object.keys(input.fields).filter(key=>stableJson(input.fields[key])!==stableJson((base as Record<string,unknown>)[key])).filter(key=>!['title','steps','publishedAt','sourceTz','usdEstimate','usdMax','valuation'].includes(key));
   const selected=parsed.data.membershipRequirement;
@@ -750,13 +751,13 @@ export class IdentityService {
      builder.update('free_model_sync',{local_models:sync.signature},'provider=?',[sync.provider]);
      if(sync.rewrite){
       const check={reason:'官方免费名单已更新，请按 models 重写标题和额度中的名单与数量，保留其他条款',requested_at:now,fingerprint:id};
-      builder.insert('free_model_checks',{offer_id:original.id,...check},'nothing');
-      builder.update('free_model_checks',check,'offer_id=?',[original.id]);
+      builder.insert('duty_checks',{offer_id:original.id,...check},'nothing');
+      builder.update('duty_checks',check,"offer_id=? AND kind='models'",[original.id]);
      }
     }else{
      builder.update('free_model_sync',{local_models:modelSignature(accepted.models)},'provider=?',[original.platformId]);
      builder.update('auto_term_updates',{state:'undone',owner_actor:input.actor,owner_at:now},'id=?',[id]);
-     builder.update('free_model_checks',{requested_at:''},'fingerprint=?',[id]);
+     builder.update('duty_checks',{requested_at:''},'fingerprint=?',[id]);
     }
    } else if(accepted)builder.update('offers',{...offerValues(accepted),review_state:'approved',...(restoring?{withdrawn_at:null,withdrawn_reason:null}:{}),updated_at:new Date().toISOString(),last_verified_at:new Date().toISOString(),verify_result:'审核员确认官方证据'},'id=?',[original.id]);
    else if(!entity.current_approved_version_id)builder.update('offers',{review_state:'rejected',updated_at:new Date().toISOString()},'id=?',[original.id]);

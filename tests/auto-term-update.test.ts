@@ -56,6 +56,8 @@ it('a later deadline on the perk’s own page is applied, listed for spot-check,
     expect(receipt).toMatchObject({ outcome: 'duplicate_approved', reasonCodes: ['same_source_reread', 'auto_update_queued'] });
     const [applied] = await applyQueuedAutoTermUpdates(f.db);
     expect(applied, JSON.stringify(applied)).toMatchObject({ state: 'applied' });
+    expect(f.sqlite.prepare(`SELECT 1 FROM reviews r WHERE r.offer_id=? AND r.action='edit' AND reviewer=?
+      AND EXISTS(SELECT 1 FROM json_each(r.edited_fields) WHERE value='claimEnd')`).get(offer.id,AUTO_UPDATE_ACTOR)).toBeTruthy();
     expect(f.sqlite.prepare('SELECT claim_end, review_state FROM offers WHERE id=?').get(offer.id)).toEqual({ claim_end: '2027-03-31', review_state: 'approved' });
     expect(f.sqlite.prepare("SELECT actor FROM review_decisions WHERE action='approve' ORDER BY created_at DESC LIMIT 1").get()).toEqual({ actor: AUTO_UPDATE_ACTOR });
     const [listed] = await listAutoTermUpdates(f.db);

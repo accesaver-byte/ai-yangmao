@@ -18,8 +18,10 @@ export function fixture(handle: (url: string, init?: RequestInit) => unknown | P
     echarts: { getInstanceByDom: (element: unknown) => liveCharts.get(element), init: (element: HTMLElement) => { const c = { setOption: (options: any) => charts.set(element.id, options), on() {}, dispose() { liveCharts.delete(element); }, isDisposed: () => liveCharts.get(element) !== c }; liveCharts.set(element, c); return c; } },
     fetch: async (url: string, init?: RequestInit) => new Response(JSON.stringify(url.endsWith('/memberships') ? catalog : await handle(url, init))),
   });
+  runInContext(readFileSync('web/src/subscribe.js','utf8'),context);
   const app = readFileSync('web/src/app.js', 'utf8');
   runInContext('window.echarts = echarts;', context);
+  runInContext(readFileSync('web/src/votes.js', 'utf8'), context);
   runInContext(readFileSync('web/src/urgent-review.js', 'utf8'), context);
   runInContext(readFileSync('web/src/data.js', 'utf8') + '\n' + readFileSync('web/src/membership.js', 'utf8') + '\n' + app.slice(0, app.indexOf('(async function boot()')), context);
   const run = (code: string) => runInContext(code, context);
