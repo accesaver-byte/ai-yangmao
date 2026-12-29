@@ -7,6 +7,7 @@ import {recordResets} from './reset-notices';
 import {aiHotResetRoutes} from './aihot-resets';
 import { sourceUnhealthy } from '../shared/source-health';
 import {readCollectionStatus} from './collection-status';
+import { voteRoutes } from './votes';
 import { commentRoutes } from './comments';
 import {publicationError} from './publication';
 import {agentRoutes,handleAgentMcp} from './agent';
@@ -128,10 +129,11 @@ app.use('/api/*', async (c, next) => {
 // 公开的羊毛和平台列表在 Cloudflare 边缘缓存 5 分钟：访客再多，数据库每 5 分钟每个地址只查一次（D1 免费版每天限读 500 万行）。
 // 审核通过后最多 5 分钟出现在网站上。
 const EDGE_TTL = 300;
-for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage']) app.use(path, async (c, next) => {
+for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage', '/api/votes']) app.use(path, async (c, next) => {
   if (c.req.method !== 'GET' || typeof caches === 'undefined') return next();
   // Schema changes must not serve a cached pre-valuation response to the new UI.
   const cacheUrl = new URL(c.req.url);
+  if (path === '/api/votes') cacheUrl.search = '';
   cacheUrl.searchParams.delete('fresh');
   cacheUrl.searchParams.set('__response_schema', 'valuation-v2-public-inputs');
   if(path==='/api/meta'||path==='/api/coverage')cacheUrl.searchParams.set('__collection_schema','partial-fetch-v1');
@@ -142,15 +144,16 @@ for (const path of ['/api/offers', '/api/platforms', '/api/meta', '/api/coverage
   const hit = await edgeCache.match(key);
   if (hit) return new Response(hit.body, hit);
   await next();
-  if (c.res.status !== 200) return;
+  if (c.res.status !== 200 || c.res.headers.get('Cache-Control') === 'no-store') return;
   const res = new Response(c.res.clone().body, c.res);
-  res.headers.set('Cache-Control', `public, max-age=60, s-maxage=${EDGE_TTL}`);
+  res.headers.set('Cache-Control', `public, max-age=60, s-maxage=${path === '/api/votes' ? 60 : EDGE_TTL}`);
   c.executionCtx.waitUntil(edgeCache.put(key, res));
 });
 
 // 公开接口不输出内部核验记录
 app.route('/api/agent',agentRoutes);
 app.route('/api', commentRoutes);
+app.route('/api', voteRoutes);
 app.all('/api/mcp',c=>{let ctx:Pick<ExecutionContext,'waitUntil'>|undefined;try{ctx=c.executionCtx;}catch{}return handleAgentMcp(c.req.raw,c.env,ctx);});
 
 const withStatus = (o: OfferRow, now: Date) => {

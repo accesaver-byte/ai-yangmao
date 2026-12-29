@@ -20,6 +20,7 @@ export function fixture(handle: (url: string, init?: RequestInit) => unknown | P
   });
   const app = readFileSync('web/src/app.js', 'utf8');
   runInContext('window.echarts = echarts;', context);
+  runInContext(readFileSync('web/src/votes.js', 'utf8'), context);
   runInContext(readFileSync('web/src/urgent-review.js', 'utf8'), context);
   runInContext(readFileSync('web/src/data.js', 'utf8') + '\n' + readFileSync('web/src/membership.js', 'utf8') + '\n' + app.slice(0, app.indexOf('(async function boot()')), context);
   const run = (code: string) => runInContext(code, context);

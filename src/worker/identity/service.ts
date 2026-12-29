@@ -750,13 +750,13 @@ export class IdentityService {
      builder.update('free_model_sync',{local_models:sync.signature},'provider=?',[sync.provider]);
      if(sync.rewrite){
       const check={reason:'官方免费名单已更新，请按 models 重写标题和额度中的名单与数量，保留其他条款',requested_at:now,fingerprint:id};
-      builder.insert('free_model_checks',{offer_id:original.id,...check},'nothing');
-      builder.update('free_model_checks',check,'offer_id=?',[original.id]);
+      builder.insert('duty_checks',{offer_id:original.id,...check},'nothing');
+      builder.update('duty_checks',check,"offer_id=? AND kind='models'",[original.id]);
      }
     }else{
      builder.update('free_model_sync',{local_models:modelSignature(accepted.models)},'provider=?',[original.platformId]);
      builder.update('auto_term_updates',{state:'undone',owner_actor:input.actor,owner_at:now},'id=?',[id]);
-     builder.update('free_model_checks',{requested_at:''},'fingerprint=?',[id]);
+     builder.update('duty_checks',{requested_at:''},'fingerprint=?',[id]);
     }
    } else if(accepted)builder.update('offers',{...offerValues(accepted),review_state:'approved',...(restoring?{withdrawn_at:null,withdrawn_reason:null}:{}),updated_at:new Date().toISOString(),last_verified_at:new Date().toISOString(),verify_result:'审核员确认官方证据'},'id=?',[original.id]);
    else if(!entity.current_approved_version_id)builder.update('offers',{review_state:'rejected',updated_at:new Date().toISOString()},'id=?',[original.id]);

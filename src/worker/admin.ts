@@ -1,3 +1,4 @@
+import {pendingVoteCount} from './votes';
 import {dutyDigest} from './duty/owner';
 import {resetPreview,claimReset} from './reset-notices';
 import {peerSource} from '../shared/reset-crosscheck';
@@ -914,8 +915,9 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
   const itemIds=new Set(Object.values(out).flat().map(o=>o.id));const identityGuards=[...identities.values()].filter(e=>itemIds.has(e.canonical_offer_id)).map(identityGuard);
   const noChanges = !alarmAlerts.length && !reviewAlerts.length && !d1Alert && !marks.length && !out.standing.length && !out.rising.length && !out.lastcall.length && (kind === 'urgent' || channel !== 'telegram' || (!pendingCount && !suggestAutoPublish.length && !needsVerificationCount && !coverageDegraded));
   const empty=noChanges&&!(kind==='digest'&&channel==='telegram');
+  const voteChecks=channel==='telegram'&&kind==='digest'?await pendingVoteCount(env.DB):0;
   const duty=channel==='telegram'&&kind==='digest'?await dutyDigest(env.DB,now):null;
-  return { kind, channel, duty, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
+  return { kind, channel, duty, voteChecks, noChanges, healthSummary, alarmAlerts, reviewCount, identityGuards, items: out, marks, moreCount, theme, d1Alert, pendingCount, reviewAlerts, leadBacklog, suggestAutoPublish, needsVerificationCount, coverageDegraded, empty, blockedCount: blocked.size+inherited.blocked.size,identityDeliveryConflicts:inherited.conflicts };
 }
 
 const wechatHandoff=(l:{resolution?:{status?:string;reason?:string}|null})=>l.resolution?.status==='manual'&&!!l.resolution.reason?.startsWith(WECHAT_FAST_TRACK_REASON);

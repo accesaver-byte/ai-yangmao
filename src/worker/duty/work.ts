@@ -243,8 +243,8 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
   }
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }),
     today = day.format(new Date());
-  const checks = new Map((await db.prepare(`SELECT offer_id,reason FROM free_model_checks c WHERE requested_at<>''
-    AND NOT EXISTS(SELECT 1 FROM duty_decisions d WHERE d.ref='offer:'||c.offer_id AND d.created_at>=c.requested_at)`)
+  const checks = new Map((await db.prepare(`SELECT offer_id,group_concat(reason,'。') reason FROM pending_duty_checks
+    GROUP BY offer_id`)
     .all<{offer_id:string;reason:string}>()).results.map(c => [c.offer_id,c.reason]));
   const passages = new Map(
     (
