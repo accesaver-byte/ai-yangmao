@@ -1,5 +1,5 @@
 import { targets } from './free-models';
-import { parseCampaignDuration, personalPeriod } from './campaign-deadline';
+import { fillCampaignDeadline, launchWindow, parseCampaignDuration, personalPeriod } from './campaign-deadline';
 import { normalizeMembership, type MembershipRequirement } from './membership';
 import { normalizeModelNames } from './model-names';
 import { isCloudReset } from './aihot-reset';
@@ -37,6 +37,7 @@ export type DutyItem = {
   modelReview?: string;
   eventDay?: string | null;
   durationEnd?: string;
+  durationAnchor?: string;
   durationQuote?: string;
   ref: string;
   kind: 'card' | 'lead' | 'offer';
@@ -631,7 +632,16 @@ function offerEnd(item: DutyItem, old: DutyTerms, quote: string, pages: DutyPage
     (pageContains(quote, item.durationQuote) || (pageContains(item.durationQuote, quote) && parseCampaignDuration(quote)))
   )
     return item.durationEnd < today ? { source: 'duration', date: item.durationEnd } : null;
-  if (/试用|\btrial\b/i.test(quote)) return null;
+  // The original excerpt may omit the duration. Only use the checked quote and the
+  // stored start, publication time or evidence post timestamp supplied by work().
+  if (item.durationAnchor && !old.claimEnd && item.sourceUrl && !item.durationEnd) {
+    const { claimEnd: date } = fillCampaignDeadline({
+      type: old.type, sourceTz: old.sourceTz, endKind: old.endKind, claimEnd: old.claimEnd,
+      publishedAt: item.durationAnchor, evidence: { url: item.sourceUrl, tier: 'official', excerpts: { validity: quote } },
+    }, 'duty');
+    if (date) return date < today ? { source: 'duration', date } : null;
+  }
+  if (launchWindow.test(quote) || /试用|\btrial\b/i.test(quote)) return null;
   const once = /一次性|单次|\bone[- ]time\b/i.test(quote);
   const event = /发放|重置|赠送|场次|单场|场直播|\b(?:reset|granted|issued|event|webinar)\b/i.test(quote);
   const datedEvent =

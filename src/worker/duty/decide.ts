@@ -38,11 +38,18 @@ import { closeIdentityLead } from '../identity/lead-closure';
 import { prepareMembershipFields, readMembershipCatalog, MembershipError } from '../membership';
 import { vendor, vendors, work, rememberPassages, type Work } from './work';
 
+const refusedAnswer = z.object({
+  verdict: z.enum(['same', 'update', 'ended', 'new', 'reject', 'park']),
+  reason: z.string(),
+  quotes: z.array(z.string()),
+  deadline: z.string().nullable(),
+});
 export const submission = z.object({
   runId: z.string().min(1).max(100),
   vendorId: z.string().nullable().optional(),
   item: z.object({ ref: z.string().regex(/^(card|offer|lead):.+/), revision: z.string() }),
   answer: dutyAnswer,
+  original: refusedAnswer.optional(),
   pages: z.array(z.object({ sourceText: z.string().max(250000), sourceFetch: sourceFetchSchema })).max(10),
 });
 type Input = z.infer<typeof submission>;
@@ -56,6 +63,8 @@ export type Detail = {
   newVendorKey?: string;
   transfer?: { platformId: string; url: string; title: string; note: string };
   answer: DutyAnswer;
+  original?: z.infer<typeof refusedAnswer>;
+  uncapped?: true;
   source: Work;
   target?: DutyEntry;
 
@@ -378,6 +387,8 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     return refuse('reset');
   const approved = i.kind === 'offer' && (same || watchPark || delist) ? entries.find((e) => e.id === w.offerId) : undefined;
   const d: Detail = { answer: a, source: w, target, problems: [] };
+  // The refused answer is for the owner's review only. Never reuse its evidence for publication.
+  if (a.verdict === 'park' && input.original) d.original = input.original;
   let state: State = 'done',
     due: string | null = null,
     task: string | null = null,
@@ -717,8 +728,10 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     state = 'waiting';
     due = new Date(Date.now() + 72000000).toISOString();
   }
-  const lane =
-    state === 'parked' ? null : d.transfer ? 'close' : fresh ? 'new' : edit && a.verdict !== 'same' ? 'update' : 'close';
+  const exempt = state === 'parked' || state === 'asked' || (i.kind === 'offer' && a.verdict === 'same');
+  // Preserve the exemption while the reservation is 'dropped' and after owner approval.
+  if (exempt) d.uncapped = true;
+  const lane = exempt ? null : d.transfer ? 'close' : fresh ? 'new' : edit && a.verdict !== 'same' ? 'update' : 'close';
   const id = crypto.randomUUID(),
     offerId = fresh ? (w.offerId ?? null) : (target?.id ?? w.offerId ?? null);
   const line = d.transfer?.title ?? (target ? '[' + target.code + '] ' + target.terms.title : i.title);
@@ -727,7 +740,9 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
     .prepare(
       `insert or ignore into duty_decisions(id,run_id,ref,revision,verdict,offer_id,line_zh,detail_json,state,created_at)
  select ?,?,?,?,?,?,?,?,'dropped',? where exists(select 1 from duty_runs where id=? and finished_at is null and started_at>?) and
- (? is null or (select count(*) from duty_decisions where run_id=? and state!='parked' and case verdict when 'new' then 'new' when 'update' then 'update' when 'ended' then 'update' else 'close' end=?)<?)`,
+ (? is null or (select count(*) from duty_decisions where run_id=? and state not in ('parked','asked')
+ and not (ref like 'offer:%' and verdict='same') and json_extract(detail_json,'$.uncapped') is not 1
+ and case verdict when 'new' then 'new' when 'update' then 'update' when 'ended' then 'update' else 'close' end=?)<?)`,
     )
     .bind(
       id,

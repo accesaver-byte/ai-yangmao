@@ -141,6 +141,12 @@ export async function workQueue(api: Api, kind: DutyItem['kind']) {
   return items;
 }
 
+function auditAnswer(answer: DutyAnswer) {
+  return {
+    verdict: answer.verdict, reason: answer.reason, deadline: answer.fields?.claimEnd ?? null,
+    quotes: [...new Set([...answer.snippets,...Object.values(answer.aspects).flatMap(a => a.quote ? [a.quote] : [])])],
+  };
+}
 function batches(work: Work[]) {
   const groups = new Map<string, Work[]>();
   for (const row of work.sort((a, b) => a.priority - b.priority)) {
@@ -300,6 +306,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
   const today = new Date(start).toLocaleDateString('sv-SE', { timeZone: 'America/New_York' });
   const work: Work[] = [];
   let stopped = false;
+  let closeFull = false;
   const vendors = new Map<string, Promise<VendorView>>();
   function loadVendor(id: string) {
     const cached = vendors.get(id);
@@ -422,6 +429,8 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
     sources = new Map<string, Source[]>(),
   ): Promise<'breach' | void> {
     if (expired() || stats.calls >= opts.maxCalls) return;
+    if (closeFull) group = group.filter(({item}) => item.kind === 'offer');
+    if (!group.length) return;
     const id = group[0].vendorId;
     const named = (ref: string) =>
       (issues?.[ref] ?? [])
@@ -511,7 +520,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
         return undefined;
       }
     }
-    async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false): Promise<string[]> {
+    async function submit(item: DutyItem, answer: DutyAnswer, canRetry = false, original?: ReturnType<typeof auditAnswer>): Promise<string[]> {
       const pages = sources.get(item.ref)!;
       const reassigned = item.kind === 'card' && (cleared.has(item.ref) || switched.has(item.ref));
       if (
@@ -713,6 +722,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
         item: { ref, revision },
         ...(item.kind === 'lead' || reassigned ? { vendorId: id } : {}),
         answer: decision,
+        ...(original ? {original} : {}),
         pages: pages.map(({ sourceText, sourceFetch }) => ({ sourceText, sourceFetch })),
       };
       return serialize(id, async () => {
@@ -734,6 +744,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
           stats.left--;
           return [];
         }
+        if (response.problems.includes('cap:close')) closeFull = true;
         return response.problems.some((p) => p.startsWith('cap:')) ? [] : response.problems;
       });
     }
@@ -747,6 +758,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
       const { item } = row,
         ref = item.ref;
       const answer = answers.find((a) => a.ref === ref) ?? parked(ref);
+      const original = auditAnswer(answer);
       let errors = await submit(item, answer, attempt < 2);
       if (
         attempt === 2 &&
@@ -790,7 +802,7 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
         switchTo = errors[0].startsWith('vendor_is:') ? errors[0].slice(10) : null;
       if (attempt === 2 || (wrong && cleared.has(ref)) || (switchTo && switched.has(ref))) {
         log(JSON.stringify({ ref, refused: errors }));
-        await submit(item, { ...parked(ref), reason: '核对未通过：' + errors.map(problemText).join('；') });
+        await submit(item, { ...parked(ref), reason: '核对未通过：' + errors.map(problemText).join('；') }, false, original);
         continue;
       }
       if (wrong) cleared.add(ref);

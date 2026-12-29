@@ -18,7 +18,7 @@ export function formatNotice(kind:Kind,r:any){
   for(const key of ['waiting','updating','asked']){
    const list=duty[key]??[];
    if(!list.length)continue;
-   lines.push(key==='waiting'?`🆕 明早上架 ${list.length} 条，不同意就点开拒绝`:key==='updating'?`✏️ 明早自动更新 ${list.length} 条，不同意就点开拒绝`:`✏️ 等你确认 ${list.length} 条${list.length>10?'（共 '+list.length+' 条，显示前 10 条）':''}`);
+   lines.push(key==='waiting'?`🆕 明早上架 ${list.length} 条，不同意就点开拒绝`:key==='updating'?`✏️ 明早自动更新 ${list.length} 条，不同意就点开拒绝`:list.length>10?`✏️ 等你确认（共 ${list.length} 条，显示前 10 条）`:`✏️ 等你确认 ${list.length} 条`);
    for(const item of list.slice(0,10))lines.push(`• ${clean(item.title)}  ${item.url}`);
   }
   if(duty.delist?.length){

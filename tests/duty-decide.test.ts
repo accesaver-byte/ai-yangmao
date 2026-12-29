@@ -931,3 +931,63 @@ it('recomputes an elapsed week at submission and keeps the proposal pending', as
   expect(detail.answer.reason).toContain('推算');
   expect(row('select claim_end from offers')?.claim_end).toBeNull();
 });
+
+function fillLane(n:number,kind:string,verdict:string,state:string,prefix=kind) {
+  for(let i=0;i<n;i++) {
+    const id=prefix+i;
+    f.sqlite.prepare("insert into duty_decisions(id,ref,revision,run_id,state,verdict,detail_json,line_zh,created_at) values(?,?,'0','run',?,?,'{}','','')")
+      .run(id,kind+':'+id,state,verdict);
+  }
+}
+it('keeps watching offers at the close cap and does not charge offer checks to cards',async()=>{
+  const old=await f.seed('old','live');
+  fillLane(62,'offer','same','done');
+  fillLane(59,'lead','reject','done');
+  await f.seed('candidate');
+  expect((await submit(f,await request(f,'card',{verdict:'reject',rejectCategory:'other'}))).state).toBe('done');
+  expect((await submit(f,await request(f,'offer',{verdict:'same',entryId:old.canonicalOfferId}))).state).toBe('done');
+  f.sqlite.exec(`update leads set resolution='{"status":"manual"}' where id=1`);
+  expect((await submit(f,await request(f,'lead',{verdict:'reject',rejectCategory:'other'}))).problems).toEqual(['cap:close']);
+});
+it.each(['update','ended'])('does not cap owner-confirmed %s',async verdict=>{
+  const r=await kiro(f,'offer');
+  fillLane(16,'offer','update','asked');
+  fillLane(15,'card','ended','waiting');
+  if(verdict==='ended'){
+    const text='This campaign has ended.';
+    r.answer.verdict='ended';r.answer.fields=null;
+    r.answer.aspects.models={state:'same',now:null,quote:null};
+    r.answer.aspects.available={state:'changed',now:'已结束',quote:text};
+    r.pages[0].sourceText+=' '+text;
+    r.pages[0].sourceFetch.contentHash=await (await import('../src/shared/identity/normalize')).sha256(r.pages[0].sourceText);
+  }
+  expect(await submit(f,r)).toEqual({state:'asked',problems:[]});
+});
+it.each([14,15])('counts only scheduled changes against 15 after promotion (%i)',async n=>{
+  const r=await kiro(f,'offer');
+  fillLane(30,'offer','update','asked');
+  f.sqlite.exec("update duty_decisions set outcome='right',outcome_at=created_at");
+  fillLane(n,'card','ended','waiting');
+  expect(await submit(f,r)).toEqual(n===14?{state:'waiting',problems:[]}:{state:'refused',problems:['cap:update']});
+});
+it.each([
+  ['FREE on Cloudbud for 7 days',null,null,'2026-10-19','2026-10-26'],
+  ['Free for the first month after launch','2026-01-10',null,null,'2026-02-10'],
+  ['上线首月免费',null,'2026-02-15',null,'2026-03-15'],
+  ['Free for the first month after launch',null,null,null,null],
+  ['Free for the first month after signup','2026-02-15',null,null,null],
+] as const)('checks newly found duration quotes with only an official anchor (%s, %s)',async(text,start,published,post,expected)=>{
+  const old=await f.seed('offer','live',{type:'free',claimStart:start,publishedAt:published,claimEnd:null,endKind:'unknown'});
+  if(post){
+    const url='https://x.com/cloudbud/status/'+((BigInt(Date.parse(post+'T12:00Z'))-1288834974657n)<<22n);
+    f.sqlite.prepare("update offers set evidence=json_set(evidence,'$.url',?)").run(url);
+  }
+  const r=await request(f,'offer',{verdict:'ended',entryId:old.canonicalOfferId,snippets:[text]});
+  r.pages[0].sourceText=text;
+  r.pages[0].sourceFetch.contentHash=await (await import('../src/shared/identity/normalize')).sha256(text);
+  r.answer.aspects.available={state:'changed',now:'已结束',quote:text};
+  const result=await submit(f,r);
+  if(!expected)return expect(result.problems).toContain('ended_without_proof');
+  expect(result).toEqual({state:'asked',problems:[]});
+  expect(JSON.parse(String(row('select detail_json from duty_decisions')?.detail_json)).answer.fields.claimEnd).toBe(expected);
+});

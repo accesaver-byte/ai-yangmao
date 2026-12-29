@@ -67,6 +67,7 @@ export async function listDuty(db: D1Database, days: number) {
       line: decisionLine(r, d),
       verdict: r.verdict,
       state: r.state,
+      ...(d.original ? { original: d.original } : {}),
       reason: [
         a?.reason,
         ...(a?.explained ?? []).map((x) => x.fact + '：' + x.why),

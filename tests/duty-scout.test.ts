@@ -180,7 +180,9 @@ it('dedupes 60 days across origins and decisions while preserving the ordinary u
   expect(legacy.run(item.link).changes).toBe(0);
 });
 it('keeps private sources and manual leads out of cloud queues and public assets', async () => {
-  await f.call('admin/sources', source, admin);
+  const reset = { kind: 'reset_peer', url: 'https://records.example.com/feed', config: { format: 'json', product: 'codex' } };
+  for (const input of [source, reset]) expect((await f.call('admin/sources', input, admin)).status).toBe(201);
+  expect((await api('/scout')).sources.map((s: any) => s.kind)).toEqual(['peer']);
   await api('/leads', { leads: [lead, { ...lead, origin: 'promo', end: null }] });
   for (const item of (await api('/work?kind=lead')).items) {
     expect((await f.call('admin/leads/' + item.ref.slice(5) + '/retry', { expectedVersion: item.revision }, admin)).status).toBe(
@@ -198,7 +200,7 @@ it('keeps private sources and manual leads out of cloud queues and public assets
     return r.text();
   };
   for (const path of ['coverage', 'ingest/sources', 'ingest/leads', 'ingest/lead-reviews/queue', 'ingest/screening/queue']) {
-    expect(await get(path)).not.toMatch(/list\.example\.com|云芽|"peer"|"promo"/);
+    expect(await get(path)).not.toMatch(/(records|list)\.example\.com|云芽|"(reset_)?peer"|"promo"/);
   }
   const dir = mkdtempSync(join(tmpdir(), 'scout-'));
   try {
@@ -215,7 +217,7 @@ it('keeps private sources and manual leads out of cloud queues and public assets
       ],
       { cwd: dir },
     );
-    expect(readFileSync(join(dir, 'snapshot.json'), 'utf8')).not.toMatch(/list\.example\.com|云芽|"peer"/);
+    expect(readFileSync(join(dir, 'snapshot.json'), 'utf8')).not.toMatch(/(records|list)\.example\.com|云芽|"(reset_)?peer"/);
     expect(readFileSync('scripts/build-public-skill.mjs', 'utf8')).not.toContain('list.example.com');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -354,4 +356,68 @@ it('does not create an offer when the lead changes between intake and resolution
   f.sqlite.exec("update leads set title='已更正' where origin='peer'");
   expect((await submit(f, input)).state).toBe('dropped');
   expect(f.sqlite.prepare('select count(*) n from offers').get()).toEqual({ n: 0 });
+});
+it('keeps undated and date-time entries, taking the first calendar date in each field', () => {
+  const dates = ['未注明', '长期', '常驻免费档', '至 2026-12-31 23:59（2027-01-02）'];
+  const text = JSON.stringify(
+    dates.map((to, i) => ({ ...item, link: item.link + i, from: i ? '开始于 2026-11-01 10:00' : '不详', to })),
+  );
+  const r = selectLeads(info, [{ id: 'a', config, text }], today);
+  expect(r.rejected).toEqual({});
+  expect(r.send.map((l) => [l.start, l.end])).toEqual([
+    [null, null],
+    ['2026-11-01', null],
+    ['2026-11-01', null],
+    ['2026-11-01', '2026-12-31'],
+  ]);
+});
+it('ignores changing counts only at the end of a second-level heading', () => {
+  const rows = parsePeer('## 活动（99）\n- 赠送 https://cloud.example.com\n## 活动预告 (2)\n- 其他 https://example.com', {
+    format: 'lines',
+    heading: '活动 (12)',
+    pattern: '^- (.+) (https://.+)$',
+    fields: { title: '1', url: '2' },
+  });
+  expect(rows).toMatchObject([{ title: '赠送' }]);
+});
+it('prunes expired and previously submitted overflow on the next non-preview run', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(today);
+  const { id } = (await f.call('admin/sources', source, admin)).body;
+  const l = { ...lead, sourceId: id };
+  await api('/leads', { leads: [l] });
+  await api('/leads', { defer: true, leads: [l, { ...l, end: '2026-12-27' }] });
+  const count = () => f.sqlite.prepare('select count(*) n from duty_scout_queue').get()!.n;
+  await scout(api, true, vi.fn(), async () => '[]');
+  expect(count()).toBe(2);
+  await scout(api, false, vi.fn(), async () => '[]');
+  expect(count()).toBe(0);
+});
+it('warns only for three consecutive failed days including parse failures, clearing on recovery', async () => {
+  const { dutyDigest } = await import('../src/worker/duty/owner');
+  const { formatNotice } = await import('../scripts/notice-client');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(today);
+  const { id } = (await f.call('admin/sources', source, admin)).body;
+  await api('/runs', { runId: 'daily' });
+  for (const n of [0, 2, 3, 3, 4, 5]) {
+    vi.setSystemTime(+today + n * 86400000);
+    await scout(api, false, vi.fn(), async () => {
+      if (n === 2) throw Error('offline');
+      if (n === 5) return JSON.stringify([item]);
+      return n === 3 ? '[{}]' : 'broken';
+    });
+    const duty = await dutyDigest(f.db, new Date());
+    const text = formatNotice('digest', { duty, items: { new: [], ending: [], changed: [], ended: [] } });
+    expect(text.includes('外部清单读不到：' + id)).toBe(n === 4);
+    expect(text).not.toContain(source.url);
+  }
+});
+it('compares decoded snapshot lines in both directions while retaining real changes', async () => {
+  const { newRelevantLines } = await import('../pipeline/lib');
+  const encoded = 'It&#x27;s free &amp; open&nbsp;today',
+    plain = "It's free & open today";
+  expect(newRelevantLines(encoded, plain)).toEqual([]);
+  expect(newRelevantLines(encoded + '&#10;赠送额度', plain + '\n赠送额度')).toEqual([]);
+  expect(newRelevantLines(plain, encoded + '\n20 credits')).toEqual(['20 credits']);
 });

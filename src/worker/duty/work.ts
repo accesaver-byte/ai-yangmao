@@ -2,7 +2,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import { eq, and, sql } from 'drizzle-orm';
 import { offers, platforms, leads, sources, type Evidence } from '../../db/schema';
 import type { DutyItem, DutyEntry, DutyTerms } from '../../shared/duty';
-import { fillCampaignDeadline, type ClaimEndDerivation } from '../../shared/campaign-deadline';
+import { fillCampaignDeadline, personalPeriod, type ClaimEndDerivation } from '../../shared/campaign-deadline';
 import { xPostTime } from '../../shared/lead-scope';
 import { isClaimable, isLimited, liveStatus } from '../../shared/lifecycle';
 import { AIHOT_RESET_PROFILES, isCloudReset } from '../../shared/aihot-reset';
@@ -185,7 +185,7 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
   }
   return [...result].filter(([key]) => !skip.has(key)).map(([, v]) => v);
 }
-function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'eventDay' | 'durationEnd' | 'durationQuote'> {
+function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'eventDay' | 'durationAnchor' | 'durationEnd' | 'durationQuote'> {
   if (o.claimEnd || !isLimited(o.type)) return {};
   const post = xPostTime(o.evidence.url);
   const publishedAt = o.publishedAt || (post == null ? null : new Date(post).toISOString());
@@ -195,9 +195,10 @@ function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'e
       ? new Date(anchor).toLocaleDateString('sv-SE', { timeZone: o.sourceTz })
       : anchor;
   const evidence: Evidence & { claimEndDerivation?: ClaimEndDerivation } = o.evidence;
-  const draft = fillCampaignDeadline({ ...o, evidence, publishedAt: o.claimStart ? null : publishedAt });
+  const draft = fillCampaignDeadline({ ...o, evidence, publishedAt: o.claimStart ? null : publishedAt }, 'duty');
   const durationQuote = draft.evidence.claimEndDerivation?.quote;
   return {
+    ...(anchor && !personalPeriod.test(evidence.excerpts.claim ?? '') ? { durationAnchor: anchor } : {}),
     backfillAt: o.claimStart || o.publishedAt || o.discoveredAt,
     eventDay,
     ...(draft.claimEnd && durationQuote ? { durationEnd: draft.claimEnd, durationQuote } : {}),

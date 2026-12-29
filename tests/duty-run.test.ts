@@ -827,3 +827,20 @@ it('keeps reviewing after scout fails before the first work read',async()=>{
   expect(f.judge).toHaveBeenCalled();
   expect(f.log).toHaveBeenCalledWith('scout_failed');
 });
+it('stops new card and lead batches after cap:close, while continuing offers',async()=>{
+  const f=fixture([...Array.from({length:20},(_,n)=>item('card',String(n))),item('lead','lead'),item('offer','old')]);
+  f.judge.mockImplementation(async b=>b.items.map(({item})=>item.kind==='offer'?parked(item.ref):{...parked(item.ref),verdict:'reject',rejectCategory:'non_ai'}));
+  f.decide.mockImplementation(body=>body.item.ref.startsWith('card:')?{state:'refused',problems:['cap:close']}:{state:'parked',problems:[]});
+  const r=await f.run();
+  const refs=f.judge.mock.calls.flatMap(([batch])=>batch.items.map(i=>i.item.ref));
+  expect(refs.filter(x=>x.startsWith('card:'))).toHaveLength(12);
+  expect(refs).not.toContain('lead:lead');
+  expect(refs).toContain('offer:old');
+  expect(r.stats.left).toBe(21);
+});
+it('sends the original answer with a validation park before the checker strips unverified quotes',async()=>{
+  const f=fixture([item('card','one')]);
+  f.judge.mockImplementation(async()=>[{...parked('card:one'),verdict:'ended',reason:'原判断',snippets:['未核实的引文'],fields:{claimEnd:'2026-12-01'}} as any]);
+  await f.run();
+  expect(f.decisions.at(-1)).toMatchObject({answer:{verdict:'park'},original:{verdict:'ended',reason:'原判断',quotes:['未核实的引文'],deadline:'2026-12-01'}});
+});

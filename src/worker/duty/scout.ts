@@ -48,25 +48,36 @@ export async function scoutInfo(db: D1Database) {
       .flatMap((o) => [o.url, o.watch].flatMap((url) => (url ? [{ url, end: o.claimEnd }] : []))),
   };
 }
-export async function claimSource(db: D1Database, raw: unknown) {
-  const input = z.union([
-    z.object({prune:z.literal(true)}),
-    z.object({success:z.array(z.object({id:z.string(),day:z.iso.date()}))}),
-    z.object({sourceId:z.string()}),
-  ]).parse(raw);
-  const today=day();
+export async function updateScout(db: D1Database, raw: unknown) {
+  const input = z
+    .union([
+      z.object({ prune: z.literal(true) }),
+      z.object({ success: z.array(z.object({ id: z.string(), day: z.iso.date() })) }),
+      z.object({ sourceId: z.string() }),
+    ])
+    .parse(raw);
+  const today = day();
   if ('prune' in input) {
-    await db.prepare(`delete from duty_scout_queue where json_extract(item,'$.end') < ?
+    await db
+      .prepare(
+        `delete from duty_scout_queue where json_extract(item,'$.end') < ?
       or exists(select 1 from leads where ${recent}
         and rtrim(json_extract(raw,'$.url'),'/')=rtrim(json_extract(item,'$.url'),'/')
-        and json_extract(raw,'$.end') is json_extract(item,'$.end'))`).bind(today,since()).run();
-    return {ok:true};
+        and json_extract(raw,'$.end') is json_extract(item,'$.end'))`,
+      )
+      .bind(today, since())
+      .run();
+    return { ok: true };
   }
   if ('success' in input) {
-    await db.prepare(`update duty_scout_reads set fails=0 where (source_id,day) in
-      (select json_extract(value,'$.id'),json_extract(value,'$.day') from json_each(?))`)
-      .bind(JSON.stringify(input.success)).run();
-    return {ok:true};
+    await db
+      .prepare(
+        `update duty_scout_reads set fails=0 where (source_id,day) in
+      (select json_extract(value,'$.id'),json_extract(value,'$.day') from json_each(?))`,
+      )
+      .bind(JSON.stringify(input.success))
+      .run();
+    return { ok: true };
   }
   // A claimed read counts as failed until parsing succeeds, including a killed scout.
   const r = await db
@@ -77,7 +88,7 @@ export async function claimSource(db: D1Database, raw: unknown) {
     )
     .bind(today, input.sourceId)
     .run();
-  return { claimed: !!r.meta.changes, day:today };
+  return { claimed: !!r.meta.changes, day: today };
 }
 export async function receiveLeads(db: D1Database, raw: unknown) {
   const { leads, defer } = z.object({ leads: z.array(scoutLead).max(100), defer: z.boolean().default(false) }).parse(raw);

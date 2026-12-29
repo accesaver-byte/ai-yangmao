@@ -80,7 +80,7 @@ type Provider = (input: SourceInput, add: (lead: ScoutLead) => void, drop: (reas
 const providers: Record<NonNullable<SourceInput['kind']>, Provider> = {
   peer({ id, config, text }, add, drop) {
     const rows = parsePeer(text, config);
-    if (!rows.some(r => r.title && r.url)) throw Error('unreadable');
+    if (!rows.some((r) => r.title && r.url)) throw Error('unreadable');
     for (const r of rows) {
       if (
         (config.statuses && !config.statuses.includes(r.status)) ||
@@ -103,8 +103,7 @@ const providers: Record<NonNullable<SourceInput['kind']>, Provider> = {
         drop('重置');
         continue;
       }
-      const gift =
-        /免费|限免|赠|送|试用|白嫖|加量|翻倍|提额|不限量|\b(free|bonus|trial|giveaway|gift|extra|double|unlimited)\b/i;
+      const gift = /免费|限免|赠|送|试用|白嫖|加量|翻倍|提额|不限量|\b(free|bonus|trial|giveaway|gift|extra|double|unlimited)\b/i;
       if (!gift.test(r.title) && /折|买断|[%％]\s*off|discount|半价|特价/i.test(offer)) {
         drop('仅折扣');
         continue;
@@ -207,7 +206,7 @@ export async function scout(api: ReturnType<typeof dutyApi>, dry: boolean, log: 
   const info = await api<Info>('/scout', undefined, signal);
   const inputs: Parameters<typeof selectLeads>[1] = [];
   let failures = 0;
-  const claimed = new Map<string,string>();
+  const claimed = new Map<string, string>();
   for (const s of info.sources) {
     if (reads.aborted) {
       failures++;
@@ -215,9 +214,9 @@ export async function scout(api: ReturnType<typeof dutyApi>, dry: boolean, log: 
     }
     try {
       if (!dry) {
-        const claim = await api<{ claimed: boolean; day: string }>('/scout', { sourceId:s.id }, reads);
+        const claim = await api<{ claimed: boolean; day: string }>('/scout', { sourceId: s.id }, reads);
         if (!claim.claimed) continue;
-        claimed.set(s.id,claim.day);
+        claimed.set(s.id, claim.day);
       }
       const config = peerConfig.parse(JSON.parse(s.config));
       inputs.push({ kind: s.kind, id: s.id, config, text: await read(s.url, reads) });
@@ -225,17 +224,16 @@ export async function scout(api: ReturnType<typeof dutyApi>, dry: boolean, log: 
       failures++;
     }
   }
-  const success: {id:string;day:string}[]=[];
-  const { send, pending, rejected } = selectLeads(info, inputs, new Date(), id => {
-    if (claimed.has(id)) success.push({id,day:claimed.get(id)!});
+  const success: { id: string; day: string }[] = [];
+  const { send, pending, rejected } = selectLeads(info, inputs, new Date(), (id) => {
+    if (claimed.has(id)) success.push({ id, day: claimed.get(id)! });
   });
   if (failures) rejected['清单失败'] = (rejected['清单失败'] ?? 0) + failures;
   if (dry) for (const { vendor, title, url, end } of send) log(JSON.stringify({ vendor, title, url, end }));
   let inserted = 0;
   if (!dry) {
-    if (success.length) await api('/scout',{success},signal);
-    for (let i = 0; i < pending.length; i += 100)
-      await api('/leads', { leads: pending.slice(i, i + 100), defer: true }, signal);
+    if (success.length) await api('/scout', { success }, signal);
+    for (let i = 0; i < pending.length; i += 100) await api('/leads', { leads: pending.slice(i, i + 100), defer: true }, signal);
     if (send.length) inserted = (await api<{ inserted: number }>('/leads', { leads: send }, signal)).inserted;
   }
   log(JSON.stringify({ scout: dry ? send.length : inserted, deferred: pending.length, rejected }));

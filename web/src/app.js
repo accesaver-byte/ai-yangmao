@@ -2492,7 +2492,11 @@ async function loadSpotCheck(body) {
   const group = (key, label, list, open) => list.length ? `<details ${open ? 'open' : ''} data-spot-group="${key}"><summary>${label} · ${list.length} 条</summary><p><button class="btn sm pri" data-spot-confirm>✅ 本组其余都关得对</button> <span role="status" data-spot-msg></span></p>${list.map(row).join('')}</details>` : '';
   const dutyRow = d => `<div data-duty-id="${esc(d.id)}" style="padding:8px 0;border-bottom:1px solid var(--line,#333)">
       <strong>${esc(d.line)}</strong> · ${esc(({same:'并入旧条目',reject:'不收',new:'新福利',update:'条款变更',ended:'结束',park:'搁置'})[d.verdict] || '')} · ${esc(({done:'已完成',waiting:'等待生效',asked:'待确认',parked:'已搁置',dropped:'未应用',undone:'已撤销'})[d.state] || '')}
-      <p>${esc(d.reason)}</p><details><summary>原文依据</summary>${d.quotes.map(q => `<blockquote>${esc(q)}</blockquote>`).join('')}</details>
+      <p>${esc(d.reason)}</p>
+      ${d.original ? `<div data-duty-original><strong>原判断（未通过核对） · ${esc(({same:'并入旧条目',reject:'不收',new:'新福利',update:'条款变更',ended:'结束',park:'搁置'})[d.original.verdict] || '')}</strong>
+        ${d.original.deadline ? ' · 截止 ' + esc(d.original.deadline) : ''}<p>${esc(d.original.reason)}</p>
+        ${d.original.quotes.map(q => `<blockquote>${esc(q)}</blockquote>`).join('')}</div>` : ''}
+      <details><summary>原文依据</summary>${d.quotes.map(q => `<blockquote>${esc(q)}</blockquote>`).join('')}</details>
       ${/^https?:\/\//i.test(d.officialUrl || '') ? `<a href="${esc(d.officialUrl)}" target="_blank" rel="noopener">官方原文</a>` : ''}
       ${d.offerId ? `<a href="#admin-offer-${encodeURIComponent(d.offerId)}">查看条目</a>` : ''}
       ${d.state === 'undone' || (d.state === 'dropped' && !['update','ended'].includes(d.verdict)) ? '' : '<button class="btn sm" data-duty-undo>↩ 撤销</button>'}</div>`;

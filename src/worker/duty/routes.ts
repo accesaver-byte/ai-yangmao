@@ -126,10 +126,10 @@ import { dutyStage, refreshOutcomes } from './stage';
 import { settle } from './settle';
 duty.post('/settle', async (c) => c.json(await settle(c.env.DB, z.object({ runId }).parse(await c.req.json()).runId)));
 
-import { claimSource, receiveLeads, scoutInfo } from './scout';
+import { updateScout, receiveLeads, scoutInfo } from './scout';
 duty.get('/scout', async (c) => c.json(await scoutInfo(c.env.DB)));
 for (const [path, handle] of [
-  ['/scout', claimSource],
+  ['/scout', updateScout],
   ['/leads', receiveLeads],
 ] as const) {
   duty.post(path, async (c) => {

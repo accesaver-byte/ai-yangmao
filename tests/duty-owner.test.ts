@@ -250,3 +250,13 @@ it.each([
   await undo();
   expect(money()).toEqual(original);
 });
+it('stores refused material solely for owner inspection',async()=>{
+  f.sqlite.exec(`update leads set title='待核实',resolution='{"status":"manual"}' where id=1`);
+  const input=await request(f,'lead',{verdict:'park',reason:'核对未通过',snippets:[]});
+  const original={verdict:'ended',reason:'活动已截止',quotes:['原引文'],deadline:'2026-10-10'};
+  expect((await submit(f,{...input,original})).state).toBe('parked');
+  expect(JSON.parse(row('select detail_json from duty_decisions').detail_json).original.reason).toBe('活动已截止');
+  const decision=(await f.call(path,undefined,admin)).body.decisions[0];
+  expect(decision.original).toEqual({verdict:'ended',reason:'活动已截止',quotes:['原引文'],deadline:'2026-10-10'});
+  expect(decision.quotes).toEqual([]);
+});
