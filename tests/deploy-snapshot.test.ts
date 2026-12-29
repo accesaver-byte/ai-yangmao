@@ -1,7 +1,7 @@
 import {it,expect} from 'vitest';
 import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 it('builds, refreshes and validates before forwarding deployment flags, stopping on failure',()=>{
@@ -9,6 +9,8 @@ it('builds, refreshes and validates before forwarding deployment flags, stopping
  try{
   const {deploy}=JSON.parse(readFileSync('package.json','utf8')).scripts;
   mkdirSync(join(dir,'scripts'));mkdirSync(join(dir,'public'));
+  copyFileSync('wrangler.jsonc',join(dir,'wrangler.jsonc'));
+  mkdirSync(join(dir,'public/vendor'));
   copyFileSync('scripts/check-public-snapshot.mjs',join(dir,'scripts/check-public-snapshot.mjs'));
   writeFileSync(join(dir,'fake.mjs'),`
    import {appendFileSync,writeFileSync} from 'node:fs';
@@ -24,11 +26,16 @@ it('builds, refreshes and validates before forwarding deployment flags, stopping
   // Only the local validation script runs for real. No CLI or network access.
   const script=deploy.replace('npm run build:web','node fake.mjs build')
    .replace('tsx scripts/refresh-public-snapshot.ts','node fake.mjs refresh')
+   .replace('scripts/check-public-assets.mjs','"'+resolve('scripts/check-public-assets.mjs')+'"')
    .replace('wrangler deploy','node fake.mjs wrangler deploy');
   expect(script).not.toMatch(/(?:^|&&\s*)(?:wrangler|npx|tsx|npm)\b/);
   writeFileSync(join(dir,'package.json'),JSON.stringify({scripts:{deploy:script}}));
   const args=['--tag','abc123','--message','测试 含空格'];
-  for(const FAIL of ['build','refresh','missing','stale','']){
+  for(const FAIL of ['build','refresh','missing','stale','clash','missing-js','missing-css','']){
+   const clash=join(dir,'public/vendor/nested.js');
+   if(FAIL==='clash')writeFileSync(clash,'');else rmSync(clash,{force:true});
+   writeFileSync(join(dir,'public/index.html'),FAIL==='missing-js'?'<script src="/missing.js"></script>':
+    FAIL==='missing-css'?'<link rel="stylesheet" href="/missing.css">':'<html></html>');
    writeFileSync(join(dir,'calls'),'');
    const r=spawnSync('npm',['run','deploy','--',...args],{cwd:dir,env:{...process.env,FAIL},encoding:'utf8'});
    expect(r.status===0,r.stderr).toBe(!FAIL);

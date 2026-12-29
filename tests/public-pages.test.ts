@@ -167,3 +167,12 @@ it('omits absent models and orders related and vendor rows by deadline then late
   expect(ids).toEqual(['early','recent','previous','last']);
  }
 });
+
+it('serves the legacy chart URL from static assets before vendor lookup',async()=>{
+ f.inject(()=>{throw Error('unexpected D1 read');});
+ const fetch=vi.fn(async(req:Request)=>new Response(new URL(req.url).pathname,{headers:{'Content-Type':'text/javascript'}}));
+ const r=await get('/vendor/echarts.min.js',{ASSETS:{fetch} as unknown as Fetcher});
+ expect(r.status).toBe(200);
+ expect(r.headers.get('Content-Type')).toBe('text/javascript');
+ expect(await r.text()).toBe('/lib/echarts.min.js');
+});
