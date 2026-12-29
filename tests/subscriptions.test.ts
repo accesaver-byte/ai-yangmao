@@ -336,3 +336,29 @@ it('shares the public offers cache with all parameter combinations', async () =>
   );
   expect(queries).toBe(0);
 });
+it('pauses when a platform explicitly reports a missing bot and recovers after manual resume', async () => {
+  const { body } = await create(destinations.feishu);
+  for (let n = 1; n <= 3; n++) {
+    if (n === 1) add('fresh');
+    outbound.mockResolvedValueOnce(Response.json({ code: 1, msg: '机器人不存在' }, { status: 400 }));
+    await tick(start + n * 600000);
+  }
+  expect(row().paused).toBe(1);
+  expect((await call('PUT', { vendors: [], topics, paused: false }, body.link.split('=')[1])).status).toBe(200);
+  await tick(start + 4 * 600000);
+  expect(row().failures).toBe(0);
+  expect(row().cursor).toBe(start + 4 * 600000);
+});
+it('routes the new cron directly without extra maintenance queries on a quiet tick', async () => {
+  await create();
+  queries = 0;
+  const tasks: Promise<unknown>[] = [];
+  worker.scheduled(
+    { cron: subscriptionCron, scheduledTime: start + 600000 } as any,
+    { ...env, D1_REPAIR_RELATED_INDEXES: '1' },
+    { waitUntil: (p: Promise<unknown>) => tasks.push(p) } as any,
+  );
+  await Promise.all(tasks);
+  expect(queries).toBe(2);
+  expect(row().cursor).toBe(start + 600000);
+});

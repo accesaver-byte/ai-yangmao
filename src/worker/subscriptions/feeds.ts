@@ -125,11 +125,12 @@ const compact = (date: Date) =>
     .toISOString()
     .replace(/[-:]/g, '')
     .replace(/\.\d{3}/, '');
+const utf8 = new TextEncoder();
 function fold(line: string) {
   let bytes = 0,
     result = '';
   for (const char of line) {
-    const size = new TextEncoder().encode(char).length;
+    const size = utf8.encode(char).length;
     if (bytes + size > 75) {
       result += '\r\n ';
       bytes = 1;

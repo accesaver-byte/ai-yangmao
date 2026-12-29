@@ -900,5 +900,15 @@ app.all('/api/*', c => c.json({ error: '没有这个接口' }, 404));
 export default {
   fetch: (req, env, ctx) => app.fetch(req, env, ctx),
   // 定时任务：飞书日报（东京 09:00）、每小时加急检查、每 6 小时触发采集
-  scheduled: (controller, env, ctx) => { if(snapshotActive(env.D1_PUBLIC_SNAPSHOT_UNTIL)||quotaCircuitOpen())return;ctx.waitUntil((async()=>{if(controller.cron===subscriptionCron)return deliverSubscriptions(env);if(env.D1_REPAIR_RELATED_INDEXES==='1')await ensureRelatedReadIndexes(env.DB);await runScheduled(controller.cron, env);})()); },
+  scheduled: (controller, env, ctx) => {
+    if (snapshotActive(env.D1_PUBLIC_SNAPSHOT_UNTIL) || quotaCircuitOpen()) return;
+    if (controller.cron === subscriptionCron) {
+      ctx.waitUntil(deliverSubscriptions(env, new Date(controller.scheduledTime || Date.now())));
+      return;
+    }
+    ctx.waitUntil((async () => {
+      if (env.D1_REPAIR_RELATED_INDEXES === '1') await ensureRelatedReadIndexes(env.DB);
+      await runScheduled(controller.cron, env);
+    })());
+  },
 } satisfies ExportedHandler<Env>;

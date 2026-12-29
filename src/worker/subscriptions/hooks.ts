@@ -93,21 +93,30 @@ export async function send(address: string, token: string, items?: string[]): Pr
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(message(kind, token, items)),
     });
-    if (!r.ok) {
+    if (
+      [401, 403, 404, 410].includes(r.status) ||
+      r.status === 429 ||
+      r.status >= 500 ||
+      (r.status < 300 && (kind === 'discord' || kind === 'slack')) ||
+      (r.status >= 300 && r.status < 400)
+    ) {
       await r.body?.cancel();
+      if (r.ok) return 'ok';
       return [401, 403, 404, 410].includes(r.status) ? 'invalid' : 'retry';
     }
-    if (kind === 'discord' || kind === 'slack') {
-      await r.body?.cancel();
-      return 'ok';
+    // Some providers describe a removed bot in an HTTP 400 response. Never return or log that payload.
+    const raw = await r.text();
+    let detail = raw;
+    try {
+      const body = JSON.parse(raw);
+      if (r.ok && (kind === 'feishu' ? body.code : body.errcode) === 0) return 'ok';
+      detail = String(body.msg ?? body.errmsg ?? body.message ?? body.error ?? '');
+    } catch {
+      /* Plain text errors, particularly Slack's no_service. */
     }
-    const body = (await r.json()) as { code?: number; errcode?: number; msg?: string; errmsg?: string };
-    const code = kind === 'feishu' ? body.code : body.errcode;
-    if (code === 0) return 'ok';
-    const detail = String(body.msg ?? body.errmsg ?? '');
     if (/关键词|关键字|key\s*word/i.test(detail)) return 'keyword';
     if (
-      /机器人.{0,10}(?:不存在|移除|删除|停用)|(?:webhook|bot|robot|key).{0,24}(?:not found|not exist|removed|deleted|invalid|不存在|无效)|invalid (?:webhook|key|robot|bot)/i.test(
+      /^(?:no_service|no_service_id|no_team|unknown_webhook)$|机器人.{0,10}(?:不存在|移除|删除|停用)|(?:webhook|bot|robot|key).{0,24}(?:not found|not exist|removed|deleted|invalid|不存在|无效)|invalid (?:webhook|key|robot|bot)/i.test(
         detail,
       )
     )
