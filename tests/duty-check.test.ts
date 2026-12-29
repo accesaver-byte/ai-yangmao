@@ -1,3 +1,4 @@
+import { targets } from '../src/shared/free-models';
 import { describe, it, expect } from 'vitest';
 import { ASPECTS, answerJsonSchema, checkAnswer, shortlist, dutyAnswer } from '../src/shared/duty';
 const terms = {
@@ -930,5 +931,19 @@ it('keeps the Hume cutoff verified by the separate deadline quotation', () => {
     } as any)).toEqual([]);
     expect(answer.fields?.claimEnd).toBe('2026-11-13');
     expect(answer.reason).not.toContain('按核对日');
+  }
+});
+
+it('keeps catalog models on all three managed offers while allowing duty to update copy', () => {
+  for (const id of [...Object.values(targets), entry.id]) {
+    const answer = {
+      ...same, entryId: id, verdict: 'update', aspects: { ...aspects, models: changed },
+      fields: { models: ['a'], title: '免费模型新说明' },
+    };
+    expect(checkAnswer({
+      answer, item, entries: [{ ...entry, id }], pages: [{ url, text, official: true }], today: '2026-12-27',
+    } as any)).toEqual([]);
+    expect(answer.fields.title).toBe('免费模型新说明');
+    expect(answer.fields.models).toEqual(id === entry.id ? ['a'] : null);
   }
 });
