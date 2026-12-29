@@ -37,11 +37,12 @@ export function parsePeer(text: string, c: PeerConfig) {
   if (c.format === 'lines') {
     const pattern = new RegExp(c.pattern, 'u'),
       list: unknown[] = [];
+    const heading = (value: string) => value.trim().replace(/\s*(?:\(\s*\d+\s*\)|（\s*\d+\s*）)$/, '');
     let inside = false;
     for (const line of text.split(/\r?\n/)) {
       if (/^##?\s/.test(line)) {
         if (inside) break;
-        inside = line.startsWith('## ') && line.slice(3).trim() === c.heading;
+        inside = line.startsWith('## ') && heading(line.slice(3)) === heading(c.heading);
       } else if (inside && /^\s*(?:[-*+]|\d+\.)\s/.test(line)) {
         const match = pattern.exec(line);
         list.push(match ? { ...match, ...match.groups } : {});
@@ -78,7 +79,9 @@ type SourceInput = { kind?: 'peer'; id: string; config: PeerConfig; text: string
 type Provider = (input: SourceInput, add: (lead: ScoutLead) => void, drop: (reason: string) => void) => void;
 const providers: Record<NonNullable<SourceInput['kind']>, Provider> = {
   peer({ id, config, text }, add, drop) {
-    for (const r of parsePeer(text, config)) {
+    const rows = parsePeer(text, config);
+    if (!rows.some(r => r.title && r.url)) throw Error('unreadable');
+    for (const r of rows) {
       if (
         (config.statuses && !config.statuses.includes(r.status)) ||
         /^(ended|expired|closed|已结束|已过期|已截止)$/i.test(r.status)
@@ -110,7 +113,7 @@ const providers: Record<NonNullable<SourceInput['kind']>, Provider> = {
         drop('无免费权益');
         continue;
       }
-      const date = (s: string) => (s ? s.replace(/^(\d{4}-\d\d-\d\d)T.*$/, '$1') : null);
+      const date = (s: string) => s.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? null;
       const result = scoutLead.safeParse({
         origin: 'peer',
         sourceId: id,
@@ -125,7 +128,7 @@ const providers: Record<NonNullable<SourceInput['kind']>, Provider> = {
     }
   },
 };
-export function selectLeads(info: Info, inputs: SourceInput[], now = new Date()) {
+export function selectLeads(info: Info, inputs: SourceInput[], now = new Date(), parsed?: (id: string) => void) {
   const rejected: Record<string, number> = {};
   const drop = (reason: string) => {
     rejected[reason] = (rejected[reason] ?? 0) + 1;
@@ -160,6 +163,7 @@ export function selectLeads(info: Info, inputs: SourceInput[], now = new Date())
   for (const input of inputs) {
     try {
       providers[input.kind ?? 'peer'](input, add, drop);
+      parsed?.(input.id);
     } catch {
       drop('清单失败');
     }
@@ -199,27 +203,37 @@ export async function scout(api: ReturnType<typeof dutyApi>, dry: boolean, log: 
   const signal = AbortSignal.timeout(180000);
   // Reserve time to submit successfully parsed lists even if other hosts time out.
   const reads = AbortSignal.timeout(150000);
+  if (!dry) await api('/scout', { prune: true }, signal);
   const info = await api<Info>('/scout', undefined, signal);
   const inputs: Parameters<typeof selectLeads>[1] = [];
   let failures = 0;
+  const claimed = new Map<string,string>();
   for (const s of info.sources) {
     if (reads.aborted) {
       failures++;
       continue;
     }
     try {
+      if (!dry) {
+        const claim = await api<{ claimed: boolean; day: string }>('/scout', { sourceId:s.id }, reads);
+        if (!claim.claimed) continue;
+        claimed.set(s.id,claim.day);
+      }
       const config = peerConfig.parse(JSON.parse(s.config));
-      if (!dry && !(await api<{ claimed: boolean }>('/scout', { sourceId: s.id }, reads)).claimed) continue;
       inputs.push({ kind: s.kind, id: s.id, config, text: await read(s.url, reads) });
     } catch {
       failures++;
     }
   }
-  const { send, pending, rejected } = selectLeads(info, inputs);
+  const success: {id:string;day:string}[]=[];
+  const { send, pending, rejected } = selectLeads(info, inputs, new Date(), id => {
+    if (claimed.has(id)) success.push({id,day:claimed.get(id)!});
+  });
   if (failures) rejected['清单失败'] = (rejected['清单失败'] ?? 0) + failures;
   if (dry) for (const { vendor, title, url, end } of send) log(JSON.stringify({ vendor, title, url, end }));
   let inserted = 0;
   if (!dry) {
+    if (success.length) await api('/scout',{success},signal);
     for (let i = 0; i < pending.length; i += 100)
       await api('/leads', { leads: pending.slice(i, i + 100), defer: true }, signal);
     if (send.length) inserted = (await api<{ inserted: number }>('/leads', { leads: send }, signal)).inserted;

@@ -363,6 +363,8 @@ export async function dutyDigest(db: D1Database, now: Date) {
     parked: current.filter((x) => x.state === 'parked').length,
     left: ny(new Date(r.started_at)) === today ? (stats.left ?? 0) : 0,
     unreadable: r.unreadable,
+    unreadablePeers: (await db.prepare(`select source_id from duty_scout_reads join sources on sources.id=source_id
+      where kind='peer' and enabled=1 and fails>=3 order by source_id`).all<{source_id:string}>()).results.map(x=>x.source_id),
     stageChange: ny(new Date(r.started_at)) === today ? stageChange(previous.stage, stats.stage) : null,
     week,
   };
