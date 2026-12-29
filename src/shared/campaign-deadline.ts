@@ -46,16 +46,22 @@ function advance(value:Date,components:z.infer<typeof durationSchema>[],tz:strin
  }
  return at;
 }
-/** Fill collection drafts only; reviewed stored baselines are not rewritten by unrelated validation. */
-export function fillCampaignDeadline<T extends Candidate>(offer:T):T {
+export const launchWindow = /\bfirst\s+(day|week|month|year)\s+after\s+(?:the\s+)?launch\b|上线(?:后)?首([天周月年])/i;
+/** Duty can recognize launch windows without rewriting the quoted evidence or changing collection. */
+export function fillCampaignDeadline<T extends Candidate>(offer:T, mode:'collect'|'duty'='collect'):T {
  if(offer.claimEnd||['standing','apply'].includes(offer.type)||offer.evidence.tier==='media')return offer;
- const quote=[offer.evidence.excerpts.validity,offer.evidence.excerpts.benefit].find(q=>q&&q.length<=4000&&parseCampaignDuration(q)&&!personalPeriod.test(q));
+ const duration=(q:string)=>parseCampaignDuration(mode==='duty'
+   ? q.replace(launchWindow,(_,en,zh)=>en?'1 '+en:'1'+zh)
+   : q);
+ const quote=[offer.evidence.excerpts.validity,offer.evidence.excerpts.benefit].find(q=>q&&q.length<=4000&&duration(q)&&!personalPeriod.test(q));
  if(!quote||personalPeriod.test(offer.evidence.excerpts.claim??''))return offer;
- const globalStatement=/(?:活动|限免|限时|campaign|promotion|offer\s+(?:runs|lasts)|availability)/i.test(quote);
+ if(mode==='duty' && /试用|\btrial\b/i.test(quote))return offer;
+ const dutyWindow=mode==='duty' && (launchWindow.test(quote)||/\bfree\s+on\s+[^.!?\n]{1,80}\s+for\b/i.test(quote));
+ const globalStatement=dutyWindow||/(?:活动|限免|限时|campaign|promotion|offer\s+(?:runs|lasts)|availability)/i.test(quote);
  if(offer.type!=='free'&&!globalStatement)return offer;
  if(/会员|订阅|试用|有效期|membership|subscription|trial|credits?\s+(?:valid|expire)/i.test(quote)&&!globalStatement)return offer;
  if(offer.sourceText&&!norm(offer.sourceText).includes(norm(quote)))return offer;
- const components=parseCampaignDuration(quote)!;
+ const components=duration(quote)!;
  const valid=(s:string|null|undefined)=>!!s&&/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(s)&&Number.isFinite(Date.parse(s));
  if(!valid(offer.claimStart)&&!valid(offer.publishedAt))return offer;
  try {

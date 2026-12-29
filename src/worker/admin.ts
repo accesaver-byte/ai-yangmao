@@ -156,8 +156,18 @@ admin.post('/fast-track/:id/reconcile', async c => {
 admin.post('/fast-track/:id/retry', async c => {
   try { return c.json(await retryFastTrack(c.env, c.req.param('id'))); } catch (error) { return fastTrackError(c, error); }
 });
+import { peerConfig } from '../shared/scout';
 admin.post('/sources', async c => {
   const input = await c.req.json().catch(() => null);
+  if (input?.kind === 'peer') {
+    if (c.get('role') !== 'admin') return c.json({ error: '仅管理员可登记外部清单' }, 403);
+    const parsed = z.object({ url: z.url({ protocol: /^https$/ }), config: peerConfig }).safeParse(input);
+    if (!parsed.success) return c.json({ error: '外部清单配置不正确' }, 400);
+    const id = crypto.randomUUID();
+    const result = await c.env.DB.prepare("insert into sources(id,kind,url,tier,config) select ?,'peer',?,'lead',? where not exists(select 1 from sources where url=?)")
+      .bind(id, parsed.data.url, JSON.stringify(parsed.data.config), parsed.data.url).run();
+    return result.meta.changes ? c.json({ id }, 201) : c.json({ error:'信源已存在' },409);
+  }
   if (input?.kind === 'reset_peer') {
     if (c.get('role') !== 'admin') return c.json({ error: '仅管理员可配置外部重置记录' }, 403);
     const parsed = peerSource.extend({tier:z.literal('lead').optional()}).safeParse(input);
@@ -616,6 +626,11 @@ admin.post('/leads/:id/:action{dismiss|reviewing|retry}', async c => {
   if(!['new','reviewing'].includes(l.status)||body.expectedVersion!==leadReviewVersion(l))return c.json({error:'线索版本已变化或缺少版本，请刷新后处理'},409);
   if(l.resolution?.identityTaskIds?.length)return c.json({error:'请使用身份任务或拒绝决定的显式重开接口'},409);
   const resolution:LeadResolution={status:action==='dismiss'?'closed':'retry',jobId:crypto.randomUUID(),attempts:0,inconclusive:0,checkedAt:new Date().toISOString(),nextAttemptAt:action==='dismiss'?null:new Date().toISOString(),reason:String(body.reason??(action==='dismiss'?'管理员忽略线索':ADMIN_RETRY_REASON)).slice(0,1000),queries:[],candidates:[]};
+  if (action !== 'dismiss' && (l.origin === 'peer' || l.origin === 'promo')) {
+    resolution.status = 'manual';
+    resolution.nextAttemptAt = null;
+    resolution.reason = '交回值班编辑核对';
+  }
   if(action==='dismiss'){
     const ownerLabel=ownerRejectInput(body as {reasonCategory?:unknown;reasonCode?:unknown});
     if(!ownerLabel)return c.json({error:'请选择拒绝类别'},400);
@@ -1077,7 +1092,7 @@ async function healthReport(env:Env,now:Date,brief=false) {
   const staleBefore=new Date(+now-12*3600_000).toISOString();
   const allSources = await d.select({ id: s.sources.id, failStreak: s.sources.failStreak, lastError: s.sources.lastError, lastOkAt: s.sources.lastOkAt,
     kind: s.sources.kind, url: s.sources.url, autoPublish: s.sources.autoPublish, cleanStreak: s.sources.cleanStreak, enabled: s.sources.enabled, createdAt: s.sources.createdAt }).from(s.sources)
-    .where(and(sql`kind<>'reset_peer'`,brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
+    .where(and(sql`kind not in ('peer','reset_peer')`,brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
       (enabled=1 AND last_ok_at IS NULL AND created_at<${staleBefore})`:undefined));
   const failing = allSources.filter(source => source.enabled && sourceUnhealthy(source,+now)).map(source => ({ ...source, reason: sourceHealthReason(source,+now) }));
   const hours = lastOk?.finishedAt ? (now.getTime() - Date.parse(lastOk.finishedAt)) / 3600_000 : null;

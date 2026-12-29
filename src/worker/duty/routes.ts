@@ -7,6 +7,7 @@ export const duty = new Hono<{ Bindings: Env }>();
 export const caps = { new: 15, update: 15, close: 60 };
 export const runId = z.string().min(1).max(100);
 duty.use('*', async (c, next) => {
+  c.header('Cache-Control', 'private, no-store');
   const key = c.env.DUTY_TOKEN;
   if (
     !key ||
@@ -124,3 +125,19 @@ duty.post('/decisions', async (c) => {
 import { dutyStage, refreshOutcomes } from './stage';
 import { settle } from './settle';
 duty.post('/settle', async (c) => c.json(await settle(c.env.DB, z.object({ runId }).parse(await c.req.json()).runId)));
+
+import { updateScout, receiveLeads, scoutInfo } from './scout';
+duty.get('/scout', async (c) => c.json(await scoutInfo(c.env.DB)));
+for (const [path, handle] of [
+  ['/scout', updateScout],
+  ['/leads', receiveLeads],
+] as const) {
+  duty.post(path, async (c) => {
+    try {
+      return c.json(await handle(c.env.DB, await c.req.json()));
+    } catch (e) {
+      if (e instanceof z.ZodError || e instanceof SyntaxError) return c.json({ error: 'invalid' }, 400);
+      throw e;
+    }
+  });
+}

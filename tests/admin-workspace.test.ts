@@ -122,3 +122,11 @@ it('groups duty decisions and collapses quotes and routine closures',async()=>{
  expect(groups.map(el=>el.hasAttribute('open'))).toEqual([true,true,false,false,false]);
  expect(f.document.querySelectorAll('[data-duty-id] details:not([open])')).toHaveLength(6);
 });
+it('shows escaped refused material in the parked duty group',async()=>{
+ const original={verdict:'ended',reason:'结束理由',deadline:'2026-10-10',quotes:['<img src=x>原引文']};
+ const f=fixture(()=>({items:[],cards:[],refusals:[],updates:[],decisions:[{id:'one',state:'parked',verdict:'park',reason:'核对未通过',quotes:[],line:'活动',original}]}));
+ await f.run("loadSpotCheck(document.querySelector('#admBody'))");
+ const box=f.document.querySelector('[data-duty-group="park"] [data-duty-original]')!;
+ for(const value of ['结束','结束理由','2026-10-10','原引文'])expect(box.textContent).toContain(value);
+ expect(box.querySelector('img')).toBeNull();
+});

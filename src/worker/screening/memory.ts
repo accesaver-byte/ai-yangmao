@@ -72,7 +72,7 @@ export async function buildMemoryPage(db: D1Database, cursor: string | null, lim
   const room = limit - records.length;
   const leads = await db.prepare(`SELECT l.id, l.origin, l.title, l.raw, l.status, l.url_key, l.resolution, l.offer_id, l.created_at, d.category label_category, d.actor_kind label_actor
     FROM leads l LEFT JOIN decision_labels d ON d.subject_kind='lead' AND d.subject_id=CAST(l.id AS TEXT)
-    WHERE l.status IN ('linked','rejected') AND l.id > ? ORDER BY l.id LIMIT ?`).bind(leadCursor, room + 1).all<LeadSql>();
+    WHERE l.origin not in ('peer','promo') AND l.status IN ('linked','rejected') AND l.id > ? ORDER BY l.id LIMIT ?`).bind(leadCursor, room + 1).all<LeadSql>();
   const page = leads.results.slice(0, room);
   records.push(...page.map(row => leadRecord(row, names)));
   return { records, nextCursor: leads.results.length > room ? `lead:${page.at(-1)!.id}` : null };

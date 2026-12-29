@@ -50,3 +50,10 @@ it('limits paid-bundle suggestions to eight while counting all of them',()=>{
  expect(text).toContain('🗑 建议下架 9 条，点开决定\n• 套餐0 · 只限付费  https://example.org/0');
  expect(text).toContain('套餐7');expect(text).not.toContain('套餐8');
 });
+it('shows the total even when only the first ten suggestions fit',()=>{
+ const asked=Array.from({length:29},(_,i)=>({title:'提案'+i,url:'https://example.com'}));
+ const text=formatNotice('digest',{duty:{asked},items:{new:[],ending:[],changed:[],ended:[]}});
+ expect(text).toContain('共 29 条，显示前 10 条');
+ expect(text).toContain('提案9');
+ expect(text).not.toContain('提案10');
+});

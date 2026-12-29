@@ -67,13 +67,13 @@ async function fetchTextWithUrl(url: string, opts: { accept?: string; timeoutMs?
   return { text: await res.text(), finalUrl: res.url || url };
 }
 
+import { decodeHTML } from 'entities';
 export function htmlToText(html: string): string {
-  return html
+  return decodeHTML(html
     .replace(/<(script|style|noscript|svg|nav|footer)[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<\/(p|div|li|tr|h[1-6]|section|article|br)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, ' ')).replace(/\u00a0/g, ' ')
     .replace(/[ \t\r\f\v]+/g, ' ')
     .replace(/\n\s*\n+/g, '\n')
     .trim();
@@ -352,8 +352,8 @@ export function relevantText(text: string, max = 12000): string {
 /** 本次相关文本里上次没有的句子（按空白规整后逐行比较）。 */
 export function newRelevantLines(previous: string, current: string): string[] {
   const key = (l: string) => l.normalize('NFKC').replace(/\s+/g, ' ').trim();
-  const seen = new Set(previous.split('\n').map(key).filter(Boolean));
-  return current.split('\n').map(key).filter(l => l && !seen.has(l));
+  const seen = new Set(decodeHTML(previous).split('\n').map(key).filter(Boolean));
+  return decodeHTML(current).split('\n').map(key).filter(l => l && !seen.has(l));
 }
 
 export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');

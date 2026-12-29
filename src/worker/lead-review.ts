@@ -19,7 +19,7 @@ leadReviewRoutes.get('/queue',async c=>{
   const limit=Math.max(1,Math.min(10,Number(c.req.query('limit'))||4));
   const ids=(c.req.query('ids')??'').split(',').filter(Boolean).map(Number);
   const urgency = new Map((await readUrgentReviews(c.env.DB)).filter(r=>r.kind==='lead').map(r=>[Number(r.id),r]));
-  const rows=(await db(c.env).select().from(s.leads).where(eq(s.leads.status,'reviewing')))
+  const rows=(await db(c.env).select().from(s.leads).where(and(eq(s.leads.status,'reviewing'),sql`origin not in ('peer','promo')`)))
     .filter(l=>(!ids.length||ids.includes(l.id))&&leadReviewDue(l)&&(ids.length>0||!leadReviewStale(l)))
     .sort((a,b)=>{const ua=urgency.get(a.id),ub=urgency.get(b.id);return (ua&&ub?urgentFirst(ua,ub):0)||leadPriority(a)-leadPriority(b)||(a.resolution?.attempts??0)-(b.resolution?.attempts??0)||a.id-b.id;});
   const selected=rows.slice(0,limit);
@@ -29,7 +29,7 @@ leadReviewRoutes.get('/queue',async c=>{
   return c.json({jobs:selected.map(l=>({id:l.id,title:l.title,urgent:urgent(l.id)})),remaining:rows.length});
 });
 leadReviewRoutes.post('/:id/claim',async c=>{
-  const d=db(c.env),[l]=await d.select().from(s.leads).where(eq(s.leads.id,Number(c.req.param('id'))));
+  const d=db(c.env),[l]=await d.select().from(s.leads).where(and(eq(s.leads.id,Number(c.req.param('id'))),sql`origin not in ('peer','promo')`));
   if(!l||!leadReviewDue(l))return c.json({claimed:false});
   const resolution:LeadResolution={status:'checking',jobId:crypto.randomUUID(),attempts:(l.resolution?.attempts??0)+1,inconclusive:l.resolution?.inconclusive??0,
     checkedAt:new Date().toISOString(),nextAttemptAt:null,reason:'正在读取原文并搜索官方出处',queries:[],candidates:[],offerIds:l.resolution?.offerIds??[]};
@@ -37,7 +37,7 @@ leadReviewRoutes.post('/:id/claim',async c=>{
     sql`COALESCE(${s.leads.resolution},'')=COALESCE(${l.resolution?JSON.stringify(l.resolution):null},'')`)).returning({id:s.leads.id});
   if(!changed.length)return c.json({claimed:false});
   const platforms=await d.select().from(s.platforms).where(eq(s.platforms.status,'approved'));
-  const sources=await d.select({platformId:s.sources.platformId,url:s.sources.url,tier:s.sources.tier}).from(s.sources);
+  const sources=await d.select({platformId:s.sources.platformId,url:s.sources.url,tier:s.sources.tier}).from(s.sources).where(sql`kind not in ('peer','reset_peer')`);
   const existing=await d.select({id:s.offers.id,platformId:s.offers.platformId,title:s.offers.title,valueText:s.offers.valueText,claimStart:s.offers.claimStart,claimEnd:s.offers.claimEnd,sourceTz:s.offers.sourceTz,tags:s.offers.tags,publishedAt:s.offers.publishedAt,reviewState:s.offers.reviewState,evidenceUrl:sql<string>`json_extract(${s.offers.evidence},'$.url')`}).from(s.offers);
   return c.json({claimed:true,jobId:resolution.jobId,lead:l,platforms,sources,existing,previousCandidates:l.resolution?.candidates??[]});
 });
@@ -46,7 +46,7 @@ leadReviewRoutes.post('/:id/result',async c=>{
     offerIds:z.array(z.string()).max(50).default([]),queries:z.array(z.string().max(350)).max(4),candidates:z.array(z.url()).max(12),
     evidenceUrl:z.url().optional(),quote:z.string().max(2000).optional(),sourceText:z.string().max(250000).optional()}).safeParse(await c.req.json().catch(()=>null));
   if(!body.success)return c.json({error:'线索复核结果不完整'},400);
-  const b=body.data,d=db(c.env),[l]=await d.select().from(s.leads).where(eq(s.leads.id,Number(c.req.param('id'))));
+  const b=body.data,d=db(c.env),[l]=await d.select().from(s.leads).where(and(eq(s.leads.id,Number(c.req.param('id'))),sql`origin not in ('peer','promo')`));
   if(!l||l.resolution?.jobId!==b.jobId||l.status!=='reviewing')return c.json({error:'线索已由其他操作处理，请刷新'},409);
   if(l.resolution.status!=='checking')return c.json({ok:true,status:l.resolution.status,nextAttemptAt:l.resolution.nextAttemptAt});
   // 关联到线索之前就存在的重置条目时，线索必须属于同一轮次；否则降为人工处理，不能把新一轮重置并入旧条目（2026-10-15）。
@@ -65,7 +65,7 @@ leadReviewRoutes.post('/:id/result',async c=>{
   if(b.outcome==='linked'&&!b.offerIds.length)return c.json({error:'缺少关联条目'},400);
   if(b.outcome==='closed'){
     const platforms=await d.select().from(s.platforms).where(eq(s.platforms.status,'approved'));
-    const sources=await d.select({platformId:s.sources.platformId,url:s.sources.url,tier:s.sources.tier}).from(s.sources);
+    const sources=await d.select({platformId:s.sources.platformId,url:s.sources.url,tier:s.sources.tier}).from(s.sources).where(sql`kind not in ('peer','reset_peer')`);
     const norm=(v:string)=>v.replace(/\s+/g,' ').trim().toLowerCase();
     if(!b.evidenceUrl||normUrl(b.evidenceUrl)!==normUrl(l.url)||!b.quote||b.quote.trim().length<12||!b.sourceText||!norm(b.sourceText).includes(norm(b.quote))
       ||!platforms.some(p=>officialTier(b.evidenceUrl!,p,sources.filter(x=>x.platformId===p.id))))return c.json({error:'结束线索需要可信官方原文与具体依据'},400);

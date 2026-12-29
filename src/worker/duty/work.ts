@@ -2,7 +2,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import { eq, and, sql } from 'drizzle-orm';
 import { offers, platforms, leads, sources, type Evidence } from '../../db/schema';
 import type { DutyItem, DutyEntry, DutyTerms } from '../../shared/duty';
-import { fillCampaignDeadline, type ClaimEndDerivation } from '../../shared/campaign-deadline';
+import { fillCampaignDeadline, personalPeriod, type ClaimEndDerivation } from '../../shared/campaign-deadline';
 import { xPostTime } from '../../shared/lead-scope';
 import { isClaimable, isLimited, liveStatus } from '../../shared/lifecycle';
 import { AIHOT_RESET_PROFILES, isCloudReset } from '../../shared/aihot-reset';
@@ -111,7 +111,7 @@ export async function vendor(db: D1Database, id: string) {
         .prepare('select profile_json from platform_profiles where platform_id=?')
         .bind(id)
         .first<string>('profile_json')) ?? '',
-    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(eq(sources.platformId, id)),
+    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(and(eq(sources.platformId, id), sql`kind not in ('peer','reset_peer')`)),
   };
 }
 export type Work = {
@@ -185,7 +185,7 @@ async function cards(db: D1Database, id?: string): Promise<Work[]> {
   }
   return [...result].filter(([key]) => !skip.has(key)).map(([, v]) => v);
 }
-function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'eventDay' | 'durationEnd' | 'durationQuote'> {
+function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'eventDay' | 'durationAnchor' | 'durationEnd' | 'durationQuote'> {
   if (o.claimEnd || !isLimited(o.type)) return {};
   const post = xPostTime(o.evidence.url);
   const publishedAt = o.publishedAt || (post == null ? null : new Date(post).toISOString());
@@ -195,9 +195,10 @@ function timing(o: typeof offers.$inferSelect): Pick<DutyItem, 'backfillAt' | 'e
       ? new Date(anchor).toLocaleDateString('sv-SE', { timeZone: o.sourceTz })
       : anchor;
   const evidence: Evidence & { claimEndDerivation?: ClaimEndDerivation } = o.evidence;
-  const draft = fillCampaignDeadline({ ...o, evidence, publishedAt: o.claimStart ? null : publishedAt });
+  const draft = fillCampaignDeadline({ ...o, evidence, publishedAt: o.claimStart ? null : publishedAt }, 'duty');
   const durationQuote = draft.evidence.claimEndDerivation?.quote;
   return {
+    ...(anchor && !personalPeriod.test(evidence.excerpts.claim ?? '') ? { durationAnchor: anchor } : {}),
     backfillAt: o.claimStart || o.publishedAt || o.discoveredAt,
     eventDay,
     ...(draft.claimEnd && durationQuote ? { durationEnd: draft.claimEnd, durationQuote } : {}),
@@ -231,10 +232,10 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
           revision: leadReviewVersion(l),
           platformId: null,
           title: l.title ?? '',
-          text: l.raw ?? '',
-          sourceUrl: l.url,
+          text: [l.raw, l.resolution?.reason === '可能有更新' ? '可能有更新' : ''].filter(Boolean).join(' '),
+          sourceUrl: l.origin === 'peer' || l.origin === 'promo' ? JSON.parse(l.raw!).url : l.url,
           terms: null,
-          deadline: null,
+          deadline: l.origin === 'peer' || l.origin === 'promo' ? JSON.parse(l.raw!).end : null,
           quotes: [],
           snippets: null,
         },
@@ -309,7 +310,7 @@ export async function work(db: D1Database, kind: DutyItem['kind'], ref?: string)
         -- is for settlement to check, never permission for a same-day run to edit again.
         select 'card:'||d.task_id,d.revision,d.state,d.created_at,1
           from duty_decisions d join review_tasks t on t.id=d.task_id
-         where d.state in ('waiting','asked') and t.state in ('open','manual','checking')
+         where (d.state in ('waiting','asked') or (d.state='undone' and d.verdict='new')) and t.state in ('open','manual','checking')
         union all
         -- Resolving an identity card can create a different initial task. The guard failed on that draft, at its post-edit revision.
         select 'card:'||task_id,cast(max(task_revision) as text),state,max(created_at),count(*) from duty_decisions

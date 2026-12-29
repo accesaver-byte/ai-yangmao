@@ -3,6 +3,7 @@
  * different sources describe it differently, so identity shortcuts compare what actually defines a perk — the
  * vendor, amounts, models and requirements — and treat wording only as a tiebreaker.
  */
+import { decodeHTMLStrict } from 'entities';
 import { modelIdentityKey } from '../model-names';
 
 /** Fold the drift that does not change meaning: width, case, whitespace, punctuation, digit grouping. */
@@ -14,8 +15,8 @@ export function foldText(text: string): string {
 
 /** Does the page still carry this approved quote, allowing reflow, punctuation and width changes? */
 export function pageContains(page: string, quote: string): boolean {
-  const q = foldText(quote);
-  return q.length >= 6 && foldText(page).includes(q);
+  const q = foldText(decodeHTMLStrict(quote));
+  return q.length >= 6 && foldText(decodeHTMLStrict(page)).includes(q);
 }
 
 const YEAR = /^(19|20)\d{2}$/;

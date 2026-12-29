@@ -32,7 +32,7 @@ export const platforms = sqliteTable('platforms', {
 export const sources = sqliteTable('sources', {
   id: text('id').primaryKey(),
   platformId: text('platform_id').references(() => platforms.id),
-  kind: text('kind', { enum: ['rss', 'web_list', 'json', 'aihot', 'email', 'manual', 'sweep', 'hn', 'reddit', 'discord', 'feed', 'reset_peer'] }).notNull(),
+  kind: text('kind', { enum: ['rss', 'web_list', 'json', 'aihot', 'email', 'manual', 'sweep', 'hn', 'reddit', 'discord', 'feed', 'peer', 'reset_peer'] }).notNull(),
   url: text('url').notNull(),
   tier: text('tier', { enum: ['site', 'docs', 'official', 'staff', 'lead'] }).notNull(),
   config: text('config', { mode: 'json' }).$type<Record<string, unknown>>().notNull().default(sql`'{}'`),
@@ -135,7 +135,7 @@ export const snapshots = sqliteTable('snapshots', {
 export const leads = sqliteTable('leads', {
   resolution: text('resolution', { mode: 'json' }).$type<LeadResolution | null>(),
   id: integer('id').primaryKey({ autoIncrement: true }),
-  origin: text('origin', { enum: ['aihot', 'email', 'sweep', 'manual', 'telegram', 'hn', 'reddit', 'discord', 'media', 'linuxdo', 'ithome', 'v2ex'] }).notNull(),
+  origin: text('origin', { enum: ['aihot', 'email', 'sweep', 'manual', 'telegram', 'hn', 'reddit', 'discord', 'media', 'linuxdo', 'ithome', 'v2ex', 'peer', 'promo'] }).notNull(),
   url: text('url').notNull(),
   title: text('title'),
   raw: text('raw'),
