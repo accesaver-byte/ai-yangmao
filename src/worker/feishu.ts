@@ -279,12 +279,13 @@ export async function runScheduled(cron: string, env: Env, now = new Date()) {
       catch (error) { console.warn('飞书日报补跑失败', String(error)); }
     }
   }
+  let prepared=false;
   if (cron === CRON.leads) {
-    try { await crosscheckResets(env,now); } catch { console.warn('外部重置记录对账未完成'); }
+    try { prepared=await crosscheckResets(env,now); } catch { console.warn('外部重置记录对账未完成'); }
   }
   if (cron === CRON.leads) console.log('触发快速线索研判', JSON.stringify(await scheduledCollect(env, undefined, true)));
   // 2026-11-24 (admin): queued automatic term updates of approved perks; a failure leaves an ordinary update card.
-  if (cron === CRON.leads) { try { console.log('自动条款更新', JSON.stringify(await applyQueuedAutoTermUpdates(env.DB))); } catch (error) { console.warn('自动条款更新失败', String(error)); } }
+  if (cron === CRON.leads && !prepared) { try { console.log('自动条款更新', JSON.stringify(await applyQueuedAutoTermUpdates(env.DB))); } catch (error) { console.warn('自动条款更新失败', String(error)); } }
   if (cron === CRON.collect) console.log('触发采集', JSON.stringify(await scheduledCollect(env)));
 }
 

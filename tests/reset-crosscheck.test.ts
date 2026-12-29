@@ -6,6 +6,10 @@ import {crosscheckResets} from '../src/worker/reset-crosscheck';
 import {noticeAlarms} from '../src/worker/notice-alarms';
 import {claimNotice,ackDelivery} from '../src/worker/admin';
 import {prepareAiHotReset} from '../src/worker/aihot-resets';
+import {withIdentityQueryBudget} from '../src/worker/identity/budget';
+import {runScheduled,CRON} from '../src/worker/feishu';
+import {enrichPage,refreshEvents} from '../src/shared/reset-crosscheck';
+import {resetEvidence} from '../src/shared/reset-evidence';
 import worker from '../src/worker/index';
 
 const at=Date.parse('2026-12-27T07:30:00Z'),now=new Date(at+2*hour);
@@ -33,10 +37,31 @@ function setup(product:AiHotResetProduct='codex',body='Global reset for everyone
  vi.stubGlobal('fetch',get);
  return get;
 }
+async function resume(product='codex'){
+ const request=async(path:string,method='GET')=>{
+  const token='local-ingest-token-123';
+  const r=await worker.fetch(new Request('https://local.test/api/ingest/aihot-resets/'+path,
+   {method,headers:{Authorization:'Bearer '+token}}),{...env(),INGEST_TOKEN:token},{} as any);
+  if(!r.ok)throw Error(await r.text());
+  return await r.json() as any;
+ };
+ const {candidates}=await request('pending?product='+product);
+ for(const {candidateId} of candidates){
+  for(let i=0;i<12;i++){
+   const receipt=await request(candidateId+'/advance','POST');
+   if(receipt.outcome==='published')break;
+   expect(receipt.outcome).not.toBe('manual');
+  }
+ }
+}
+async function collect(product='codex'){
+ await crosscheckResets(env(),now);
+ await resume(product);
+}
 const alerts=async(date=now)=>(await noticeAlarms(env(),date)).alarmAlerts.filter(a=>/^reset_(mismatch|peer)/.test(a.key));
 it.each(['codex','claude','antigravity','grok'] as const)('recovers %s with real identity approval and restores after durable notice',async product=>{
  setup(product);
- await crosscheckResets(env(),now);
+ await collect(product);
  expect(f.sqlite.prepare('SELECT review_state FROM offers').all()).toEqual([{review_state:'approved'}]);
  const first=await claimNotice(env(),'urgent','telegram');
  expect(first.alarmAlerts?.find(a=>a.key.startsWith('reset_mismatch'))?.textZh).toContain('已自动补上');
@@ -56,15 +81,15 @@ it.each(['codex','claude','antigravity','grok'] as const)('recovers %s with real
 });
 it('joins the linkless record to the official post even with different publication minutes',async()=>{
  const get=setup();add(rssUrl,rssConfig);
- await crosscheckResets(env(),now);
+ await collect();
  expect(get).toHaveBeenCalledTimes(3);
  expect(await alerts()).toHaveLength(1);
  expect(f.sqlite.prepare('SELECT count(*) n FROM offers').get()?.n).toBe(1);
 });
-it.each(['','2x usage','No global reset today','Reset your password','We might reset usage limits','Any updates on the global reset?'])('only alerts for unavailable or inconclusive original %s',async body=>{
+it.each(['','2x usage','No global reset today','Reset your password','We cancelled this reset','The reset has been delayed'])('only alerts for unavailable or inconclusive original %s',async body=>{
  setup('codex',body);
  await crosscheckResets(env(),now);
- expect(f.sqlite.prepare('SELECT count(*) n FROM offers').get()?.n).toBe(0);
+ expect(f.sqlite.prepare('SELECT count(*) n FROM intake_candidates').get()?.n).toBe(0);
  const first=await claimNotice(env(),'urgent','telegram');
  expect(first.alarmAlerts?.filter(a=>a.key.startsWith('reset_mismatch'))).toHaveLength(1);
  await ackDelivery(env(),first.deliveryId!,'sent');
@@ -124,7 +149,7 @@ it('sends only one incident when the second record supplies the link later',asyn
  expect(first.alarmAlerts?.filter(a=>a.key==='reset_mismatch')).toHaveLength(1);
  await ackDelivery(env(),first.deliveryId!,'sent');
  setup();
- await crosscheckResets(env(),now);
+ await collect();
  expect(await alerts()).toEqual([expect.objectContaining({key:'reset_mismatch',active:0})]);
 });
 it('rejects mismatched original IDs and refuses disabled peer retries',async()=>{
@@ -151,7 +176,7 @@ it('does not send another source failure after 24 hours and restores on a valid 
 });
 it('keeps credit templates and holds a later announcement across Pacific midnight',async()=>{
  setup('codex','Giving everyone a banked reset!',true);
- await crosscheckResets(env(),now);
+ await collect();
  expect(f.sqlite.prepare('SELECT title FROM offers').get()?.title).toContain('重置卡');
  const later=at+hour;
  const url='https://x.com/thsottiaux/status/'+String((BigInt(later)-1288834974657n)<<22n);
@@ -164,17 +189,17 @@ it('keeps credit templates and holds a later announcement across Pacific midnigh
  expect(late.outcome).toBe('manual');
  expect(f.sqlite.prepare('SELECT count(*) n FROM offers').get()?.n).toBe(1);
 });
-it('uses an exact post before time proximity and ignores withdrawn listings',()=>{
+it('never treats the same post announcing a later day as a match and ignores withdrawn listings',()=>{
  const url='https://x.com/thsottiaux/status/'+id;
  const event:ResetEvent={product:'codex',at,credit:false,url};
- const offer={id:'approved',platformId:'openai',tags:['reset'],evidence:{url:url+'?ref=other'},publishedAt:new Date(at+15*hour).toISOString()};
+ const offer={id:'approved',claimStart:'2026-12-27',platformId:'openai',tags:['reset'],evidence:{url:url+'?ref=other'},publishedAt:new Date(at+15*hour).toISOString()};
  const rows=compareResets([[event,{...event,at:at+15*hour,url:null}]],[offer],at+17*hour);
- expect(rows.map(x=>x.offerId)).toEqual(['approved',undefined]);
- expect(compareResets([[event]],[{...offer,withdrawnAt:now.toISOString()}],+now)[0].offerId).toBeUndefined();
+ expect(rows.map(x=>x.offerId)).toEqual([undefined,'approved']);
+ expect(compareResets([[event]],[{...offer,claimStart:'2026-12-26',withdrawnAt:now.toISOString()}],+now)[0].offerId).toBeUndefined();
 });
 it('stays silent when an approved reset already exists and flags only the absent product',async()=>{
  setup();
- await crosscheckResets(env(),now);
+ await collect();
  f.sqlite.exec("UPDATE sources SET config=json_remove(config,'$.events') WHERE kind='reset_peer'");
  await crosscheckResets(env(),now);
  expect(await alerts()).toEqual([]);
@@ -183,4 +208,130 @@ it('stays silent when an approved reset already exists and flags only the absent
  await crosscheckResets(env(),now);
  const missing=await alerts();
  expect(missing).toHaveLength(1);expect(missing[0].textZh).toContain('Claude');
+});
+it.each([1,2])('prepares one candidate within the scheduled budget for %i feeds and resumes via the pending API',async n=>{
+ const get=setup();
+ if(n===2)add(rssUrl,rssConfig);
+ const read=get.getMockImplementation()!;
+ get.mockImplementation(async u=>u.startsWith('https://api.github.com/')?new Response(null,{status:204}):read(u));
+ let count=0;
+ f.inject(()=>{count++;});
+ await runScheduled(CRON.leads,{...env(),GH_DISPATCH_TOKEN:'local-test',DB:withIdentityQueryBudget(f.db,50)},now);
+ f.inject();
+ expect(count).toBe(36+n);
+ expect(count).toBeLessThanOrEqual(50);
+ expect(f.sqlite.prepare('SELECT state FROM intake_candidates').all()).toEqual([{state:'deferred'}]);
+ expect(f.sqlite.prepare('SELECT count(*) n FROM offers').get()?.n).toBe(0);
+ await resume();
+ expect(f.sqlite.prepare('SELECT review_state FROM offers').get()?.review_state).toBe('approved');
+});
+const event=(time:number):ResetEvent=>({at:time,product:'codex',url:null,credit:false});
+const listing=(time:number,claimStart:string|null=null)=>({id:String(time),platformId:'openai',publishedAt:new Date(time).toISOString(),claimStart,tags:['reset'],evidence:{url:''}});
+it('moves a nearer assignment to maximize coverage and minimizes total distance among full matches',()=>{
+ const events=[event(at),event(at+11*hour)],early=listing(at-10*hour),middle=listing(at+hour);
+ const compare=(offers:ReturnType<typeof listing>[])=>compareResets([events],offers,at+13*hour).map(r=>r.offerId);
+ expect(compare([middle,early])).toEqual([early.id,middle.id]);
+ const late=listing(at+10*hour);
+ expect(compare([late,middle,early])).toEqual([middle.id,late.id]);
+ const preview=listing(at-23*hour,'2026-12-26');
+ expect(compare([middle,preview])).toEqual([preview.id,middle.id]);
+ expect(compare([listing(at,'2026-12-27')])[0]).toBeUndefined();
+});
+it('merges only close or same-day shared posts in a feed, and pairs feeds one to one',()=>{
+ const url='https://x.com/thsottiaux/status/'+id;
+ const rows=(...feeds:ResetEvent[][])=>compareResets(feeds,[],at+30*hour);
+ expect(rows([event(at),event(at+120000)])).toHaveLength(1);
+ expect(rows([event(at),event(at+120001)])).toHaveLength(2);
+ expect(rows([{...event(at),url},{...event(at+hour),url}])).toHaveLength(2);
+ expect(rows([{...event(at-hour),url},{...event(at),url}])).toHaveLength(1);
+ expect(rows([event(at),event(at+6*hour)],[event(at+5*hour)]).map(r=>!!r.event.both)).toEqual([false,true]);
+ expect(rows([event(at)],[{...event(at),credit:true}])).toHaveLength(2);
+});
+it('replaces covered cache including withdrawals, preserves earlier history and a corrected incident',()=>{
+ const old=[event(at-hour),{...event(at),detected:true},event(at+hour)];
+ const refreshed=refreshEvents(old,[event(at+60000)],at,+now);
+ expect(refreshed).toHaveLength(2);
+ expect(refreshed[1]).toMatchObject({detected:true,incidentAt:at,at:at+60000});
+ const unknown=new Set<string>();
+ parsePeer(rss().replace('</channel>','<item><category>Example product</category><title>Other</title><pubDate>'+now.toUTCString()+'</pubDate></item></channel>'),rssConfig,unknown);
+ expect([...unknown]).toEqual(['Example product']);
+});
+it('only reads one same-host page and limits official links to the exact section',async()=>{
+ const url='https://feed.example/log',post='https://x.com/thsottiaux/status/'+id;
+ const a={...event(at),link:url+'#test-2026-12-01'},b={...event(at+hour),link:url+'#test-2026-12-02-1'};
+ const get=vi.fn(async()=>new Response(`<div id="test-2026-12-01">${post} https://x.com/bot/status/7</div><div id="test-2026-12-02-1">${post}1</div><div id="test-2026-12-03">${post}2</div>`));
+ vi.stubGlobal('fetch',get);
+ await enrichPage([{url:rssUrl,events:[a,b]}],[a,b]);
+ expect(get).toHaveBeenCalledTimes(1);
+ expect(a.urls).toEqual([post]);expect(b.urls).toEqual([post+'1']);
+ const wrong={...a,link:'https://other.example/log#test-2026-12-01'};
+ await enrichPage([{url:rssUrl,events:[wrong]}],[wrong]);
+ expect(get).toHaveBeenCalledTimes(1);
+ get.mockImplementation(async()=>new Response('x'.repeat(2*1024*1024+1)));
+ const large={...a,urls:undefined};
+ await enrichPage([{url:rssUrl,events:[large]}],[large]);
+ expect(large.urls).toBeUndefined();
+});
+it.each(['Everything is at full capacity again.','The queue cleared and it went through.','Finished!'])('accepts a verified completion only with corroboration: %s',async body=>{
+ setup('codex',body);
+ add(rssUrl,rssConfig);
+ await collect();
+ expect(f.sqlite.prepare('SELECT review_state FROM offers').get()?.review_state).toBe('approved');
+});
+it.each(['A reset went live without extra cost. Catch you tomorrow!','Only joking! This is our reset day.','Reset delivered. Another reset will arrive tomorrow.'])('keeps a current reset despite incidental language: %s',async body=>{
+ setup('codex',body);await collect();
+ expect(f.sqlite.prepare('SELECT claim_start FROM offers').get()?.claim_start).toBe('2026-12-26');
+});
+it('publishes from an RSS section, preserving post time and using the event day',async()=>{
+ setup('grok');
+ f.sqlite.exec("DELETE FROM sources WHERE kind='reset_peer'");
+ add(rssUrl,rssConfig);
+ const page='https://feed.example/calendar',url='https://x.com/bot/status/'+id;
+ const get=vi.fn(async (u:string)=>{
+  if(u===rssUrl)return new Response(rss('Automatic reset',at+23*hour).replaceAll('ChatGPT &amp; Codex','Grok Bot').replace('<item>',`<item><link>${page}#example-2026-12-02</link>`));
+  if(u===page)return new Response(`<article id="example-2026-12-02"><a href="${url}">post</a></article>`);
+  return Response.json({url,author_url:'https://x.com/bot',html:`<blockquote class="twitter-tweet"><p>Our reset starts tomorrow.</p><a href="${url}">December 27, 2026</a></blockquote>`});
+ });
+ vi.stubGlobal('fetch',get);
+ const later=new Date(at+25*hour);vi.setSystemTime(later);
+ await crosscheckResets(env(),later);
+ await resume('grok');
+ expect(f.sqlite.prepare('SELECT claim_start,claim_end,published_at FROM offers').get()).toEqual({claim_start:'2026-12-27',claim_end:'2026-12-27',published_at:new Date(at).toISOString()});
+});
+it('prefers the current explicit reset and rejects posts outside the evidence window',async()=>{
+ const post=(t:number)=>'https://x.com/thsottiaux/status/'+String((BigInt(t)-1288834974657n)<<22n);
+ const get=vi.fn(async (u:string)=>{
+  const url=new URL(u).searchParams.get('url')!;
+  return Response.json({url,author_url:'https://x.com/thsottiaux',html:`<blockquote class="twitter-tweet"><p>${url===post(at)?'All set!':'Reset delivered today.'}</p><a href="${url}">December 27, 2026</a></blockquote>`});
+ });
+ vi.stubGlobal('fetch',get);
+ const result=await resetEvidence({...event(at),both:true,urls:[post(at),post(at-hour),post(at-37*hour),post(at+13*hour)]},now);
+ expect(get).toHaveBeenCalledTimes(2);expect(result).toMatchObject({input:{url:post(at-hour)}});
+});
+it('distinguishes a separate model access perk from restrictions on the reset itself',async()=>{
+ setup('antigravity','We reset quotas for all users! Pro subscribers get access to new models.');
+ await collect('antigravity');
+ expect(f.sqlite.prepare('SELECT review_state FROM offers').get()?.review_state).toBe('approved');
+});
+it('rotates two missing rounds, never preparing both in the same run',async()=>{
+ const get=setup();
+ const records=[at,at-25*hour].map(t=>{
+  const id=String((BigInt(t)-1288834974657n)<<22n);
+  return {id,announced_at:new Date(t).toISOString(),reset_type:'regular',source:{type:'x_post',url:'https://x.com/thsottiaux/status/'+id}};
+ });
+ get.mockImplementation(async u=>{
+  if(u===jsonUrl)return Response.json({data:records});
+  const url=new URL(u).searchParams.get('url')!;
+  return Response.json({url,author_url:'https://x.com/thsottiaux',html:`<blockquote class="twitter-tweet"><p>Our reset is complete.</p><a href="${url}">December 27, 2026</a></blockquote>`});
+ });
+ await crosscheckResets(env(),now);
+ expect(f.sqlite.prepare('SELECT count(*) n FROM intake_candidates').get()?.n).toBe(1);
+ expect(await alerts()).toHaveLength(2);
+ await crosscheckResets(env(),new Date(+now+hour));
+ expect(f.sqlite.prepare('SELECT count(*) n FROM intake_candidates').get()?.n).toBe(2);
+});
+it('holds a reset explicitly limited to unmapped paid tiers',async()=>{
+ setup('antigravity','Usage reset for Pro users only.');await collect('antigravity');
+ expect(f.sqlite.prepare('SELECT count(*) n FROM offers').get()?.n).toBe(0);
+ expect(await alerts()).toHaveLength(1);
 });
