@@ -14,6 +14,8 @@ export function formatNotice(kind:Kind,r:any){
  if(kind==='digest'&&duty){
   const clean=(s:string)=>String(s).replace(/[\r\n]+/g,' ');
   lines.push(duty.ran?`值班编辑：看了 ${duty.seen} 条，查了 ${duty.checked} 个老条目`:'值班编辑今天没有完成'+(duty.note?'：'+clean(duty.note):''));
+  const broken=duty.unreadableDirectories??[];
+  if(broken.length)lines.push(`官方目录读不到 ${broken.length} 个：${broken.slice(0,5).map(clean).join('、')}${broken.length>5?'…':''}`);
   for(const id of duty.unreadablePeers??[])lines.push('外部清单读不到：'+clean(id));
   for(const key of ['waiting','updating','asked']){
    const list=duty[key]??[];

@@ -16,7 +16,8 @@
 
 使用 Node 24、已登录的 Codex CLI 和仓库已有依赖。在项目根目录的 `.prod.secrets` 中配置专用的 `DUTY_TOKEN`（至少 32 字符，与 Worker 一致）。`API_BASE` 可选，环境变量优先于文件，默认使用生产站点。不要使用管理员或审核员密钥。
 
-- `npx tsx scripts/duty.ts scout --dry` 预览外部清单线索，去掉 `--dry` 只送审。每轮 run 开头自动执行，纽约时间每天每份清单读一次，每轮最多送 40 条。连续三天读取或解析失败，日报仅提示信源编号，恢复后停止提示。
+- `npx tsx scripts/duty.ts scout --dry` 预览线索、官方目录匹配数和缺信源的厂商，去掉 `--dry` 只送审。每轮 run 开头自动执行，合计最多 5 分钟。按纽约日期，每份清单、每个网站成功后当天不再读，失败可在后续轮次重试，每天最多 3 次。连续失败 3 天在日报提醒，恢复后停止。官方目录只提醒曾成功读取的站点，最多列 5 个。首次未读到、内容站和跨站跳转见 `--dry`。
+- 外部清单每轮最多送 40 条。官方目录按 robots.txt 读取网站地图，缺图时用管理员在 `/api/admin/sources` 登记的 `help_index` 栏目，删除用 `DELETE /api/admin/sources/:id`。最多跟 10 个子图（含嵌套索引）。首次只记匹配网址，以后按历史并集去重。累计超过 60 个匹配网址的站点只记录，不送审。其余每站每天最多送 3 条，全站每天 20 条，余下顺延。跳过的网站见 `src/shared/promo-exclusions.json`。
 - `npx tsx scripts/duty.ts status` 只读统计当前可领取的老条目、卡片和线索数量，不开新一轮。
 - `npx tsx scripts/duty.ts selftest` 用一次真实模型调用检查隔离。只有模型报告不能读 /etc/hosts 且不能运行命令才打印 `selftest_ok`。这是能力自报，不能证明系统级隔离。
 - `npx tsx scripts/duty.ts run --max-calls 90 --minutes 75 --backfill 40` 执行真实审核并写入。这三个数字也是默认值。首次人工补基线可调高补查和调用上限。运行时间须为 1 至 89 分钟，避免超过 90 分钟的服务端锁。到点停止新判断，在途请求和收尾可能稍晚结束。

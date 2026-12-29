@@ -57,3 +57,8 @@ it('shows the total even when only the first ten suggestions fit',()=>{
  expect(text).toContain('提案9');
  expect(text).not.toContain('提案10');
 });
+it('summarizes unreadable official directories on one line with up to five names',()=>{
+ const duty={unreadableDirectories:['a','b','c','d','e','f','g']};
+ const text=formatNotice('digest',{duty,items:{new:[],ending:[],changed:[],ended:[]}});
+ expect(text.split('\n').filter(line=>line.includes('官方目录'))).toEqual(['官方目录读不到 7 个：a、b、c、d、e…']);
+});

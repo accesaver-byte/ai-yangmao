@@ -156,9 +156,26 @@ admin.post('/fast-track/:id/reconcile', async c => {
 admin.post('/fast-track/:id/retry', async c => {
   try { return c.json(await retryFastTrack(c.env, c.req.param('id'))); } catch (error) { return fastTrackError(c, error); }
 });
+import { siteUrl } from '../shared/promo';
 import { peerConfig } from '../shared/scout';
+admin.delete('/sources/:id',async c=>{
+  if(c.get('role')!=='admin')return c.json({error:'仅管理员可删除帮助栏目'},403);
+  const change=await c.env.DB.prepare("delete from sources where kind='help_index' and id=?").bind(c.req.param('id')).run();
+  return change.meta.changes?c.json({ok:true}):c.json({error:'没有这个帮助栏目'},404);
+});
 admin.post('/sources', async c => {
   const input = await c.req.json().catch(() => null);
+  if(input?.kind==='help_index'){
+    if(c.get('role')!=='admin')return c.json({error:'仅管理员可登记帮助栏目'},403);
+    const value=z.object({platformId:z.string().min(1),url:z.url({protocol:/^https$/}).refine(u=>!!siteUrl(u))}).safeParse(input);
+    if(!value.success)return c.json({error:'帮助栏目配置不正确'},400);
+    const id='help-'+crypto.randomUUID();
+    const change=await c.env.DB.prepare(`insert into sources(id,platform_id,kind,url,tier)
+      select ?,id,'help_index',?,'lead' from platforms where id=? and status='approved'
+      and not exists(select 1 from sources where url=? and kind='help_index')`)
+      .bind(id,value.data.url,value.data.platformId,value.data.url).run();
+    return change.meta.changes?c.json({id},201):c.json({error:'栏目已存在或厂商未准入'},409);
+  }
   if (input?.kind === 'peer') {
     if (c.get('role') !== 'admin') return c.json({ error: '仅管理员可登记外部清单' }, 403);
     const parsed = z.object({ url: z.url({ protocol: /^https$/ }), config: peerConfig }).safeParse(input);
@@ -1092,7 +1109,7 @@ async function healthReport(env:Env,now:Date,brief=false) {
   const staleBefore=new Date(+now-12*3600_000).toISOString();
   const allSources = await d.select({ id: s.sources.id, failStreak: s.sources.failStreak, lastError: s.sources.lastError, lastOkAt: s.sources.lastOkAt,
     kind: s.sources.kind, url: s.sources.url, autoPublish: s.sources.autoPublish, cleanStreak: s.sources.cleanStreak, enabled: s.sources.enabled, createdAt: s.sources.createdAt }).from(s.sources)
-    .where(and(sql`kind not in ('peer','reset_peer')`,brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
+    .where(and(sql`kind not in ('peer','reset_peer','help_index')`,brief?sql`(enabled=1 AND fail_streak>0) OR (enabled=1 AND last_ok_at<${staleBefore}) OR
       (enabled=1 AND last_ok_at IS NULL AND created_at<${staleBefore})`:undefined));
   const failing = allSources.filter(source => source.enabled && sourceUnhealthy(source,+now)).map(source => ({ ...source, reason: sourceHealthReason(source,+now) }));
   const hours = lastOk?.finishedAt ? (now.getTime() - Date.parse(lastOk.finishedAt)) / 3600_000 : null;

@@ -844,3 +844,18 @@ it('sends the original answer with a validation park before the checker strips u
   await f.run();
   expect(f.decisions.at(-1)).toMatchObject({answer:{verdict:'park'},original:{verdict:'ended',reason:'原判断',quotes:['未核实的引文'],deadline:'2026-12-01'}});
 });
+it.each([new TypeError('fetch failed',{cause:{code:'ECONNRESET'}}), new TypeError('Cannot read properties of undefined')])('logs a diagnostic locally only',async error=>{
+ const f=fixture([item('card','a')]);
+ f.decide.mockImplementation(()=>{throw error});
+ const result=await f.run();
+ const detail=error.cause?'ECONNRESET':error.message;
+ expect(JSON.stringify(f.log.mock.calls)).toContain(detail);
+ expect(JSON.stringify(result)).not.toContain(detail);
+ expect(JSON.stringify(f.api.mock.calls.filter(([url])=>url.endsWith('/finish')))).not.toContain(detail);
+});
+it('bounds type error text and withholds secrets and page text',async()=>{
+ const {localDiagnostic}=await import('../scripts/duty/diagnostics');
+ expect(localDiagnostic(new TypeError('缺少字段'.repeat(50))).message).toHaveLength(120);
+ for(const message of ['Authorization: Bearer fake','<html>private</html>','broken: page contents','api_key=abc'])
+   expect(localDiagnostic(new TypeError(message),['page contents'])).toEqual({});
+});
