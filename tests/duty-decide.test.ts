@@ -790,10 +790,11 @@ it.each([
     title: 'Devin 限时优惠',
     type: 'free',
     claimStart, sourceTz: 'America/New_York',
-    claimEnd: '2026-02-16',
+    claimEnd: null,
     endKind: 'unknown',
   });
-  f.sqlite.prepare('update offers set discovered_at=?').run(discovered);
+  // Simulate the pre-guard legacy inconsistency. New writes already normalize this to date.
+  f.sqlite.prepare("update offers set discovered_at=?,claim_end='2026-02-16'").run(discovered);
   const text = 'Limited-time promotional pricing for self serve users until Feb 16:';
   const r = await request(f, 'offer', { verdict: 'ended', entryId: old.canonicalOfferId, snippets: [text] });
   r.pages[0].sourceText = text;

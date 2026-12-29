@@ -97,8 +97,8 @@ export async function finishModels(db: D1Database, requestId: string, reviewer =
 function check(db: D1Database, id: string, reason: string, fingerprint: string, now: string) {
   return db
     .prepare(
-      `INSERT INTO free_model_checks(offer_id,reason,fingerprint,requested_at) VALUES(?,?,?,?)
-    ON CONFLICT(offer_id) DO UPDATE SET reason=excluded.reason,fingerprint=excluded.fingerprint,requested_at=excluded.requested_at
+      `INSERT INTO duty_checks(offer_id,reason,fingerprint,requested_at) VALUES(?,?,?,?)
+    ON CONFLICT(offer_id,kind) DO UPDATE SET reason=excluded.reason,fingerprint=excluded.fingerprint,requested_at=excluded.requested_at
     WHERE fingerprint<>excluded.fingerprint`,
     )
     .bind(id, reason, fingerprint, now);
@@ -109,12 +109,12 @@ async function routeVercel(db: D1Database, plan: ReturnType<typeof vercelPlan>, 
   const statements = [
     db
       .prepare(
-        "DELETE FROM free_model_checks WHERE fingerprint='paid' AND offer_id NOT IN (SELECT value FROM json_each(?))",
+        "DELETE FROM duty_checks WHERE fingerprint='paid' AND offer_id NOT IN (SELECT value FROM json_each(?))",
       )
       .bind(ids),
     db
       .prepare(
-        `INSERT OR IGNORE INTO free_model_checks(offer_id,reason,fingerprint,requested_at)
+        `INSERT OR IGNORE INTO duty_checks(offer_id,reason,fingerprint,requested_at)
       SELECT value,'Vercel 官方目录显示模型已收费，请复核免费条件','paid',? FROM json_each(?)`,
       )
       .bind(now, ids),
@@ -242,7 +242,7 @@ export async function reconcile(db: D1Database, obs: Observation, clock = new Da
     return anomaly;
   }
   if (entry && state?.anomaly_since)
-    await db.prepare("DELETE FROM free_model_checks WHERE offer_id=? AND fingerprint='empty'").bind(entry.id).run();
+    await db.prepare("DELETE FROM duty_checks WHERE offer_id=? AND fingerprint='empty'").bind(entry.id).run();
   if (target === local) return 'unchanged';
   if (waiting) return 'pending';
   if (plan) {

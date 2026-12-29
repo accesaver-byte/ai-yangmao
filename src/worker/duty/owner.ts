@@ -1,3 +1,4 @@
+import { voteCheckCounts } from '../votes';
 import { ASPECTS } from '../../shared/duty';
 import { IdentityService } from '../identity/service';
 import { IdentityError } from '../identity/store';
@@ -260,7 +261,7 @@ function stageChange(before?: Stage, after?: Stage) {
     notes.push(after.newWaitHours ? '新福利恢复等待 20 小时' : '新福利改为当天上架');
   return notes.join('，') || null;
 }
-export async function dutyDigest(db: D1Database, now: Date) {
+export async function dutyDigest(db: D1Database, now: Date, heldVotes?: string[]) {
   const runs = await db
     .prepare(
       `select id,started_at,finished_at,ok,stats_json,note,(select count(*) from offer_passages where fails>=3) unreadable from duty_runs order by started_at desc limit 2`,
@@ -276,6 +277,7 @@ export async function dutyDigest(db: D1Database, now: Date) {
     }>();
   const [r, last] = runs.results;
   if (!r) return null;
+  heldVotes ??= (await voteCheckCounts(db)).held;
   const today = ny(now),
     ran = !!r.ok && !!r.finished_at && ny(new Date(r.finished_at)) === today;
   const stats = JSON.parse(r.stats_json ?? '{}'),
@@ -361,7 +363,7 @@ export async function dutyDigest(db: D1Database, now: Date) {
     }),
     same: current.filter((x) => x.state === 'done' && x.verdict === 'same' && !x.ref.startsWith('offer:')).length,
     rejected: current.filter((x) => x.state === 'done' && x.verdict === 'reject').length,
-    parked: current.filter((x) => x.state === 'parked').length,
+    parked: new Set([...heldVotes, ...current.filter((x) => x.state === 'parked').map(x => x.ref)]).size,
     left: ny(new Date(r.started_at)) === today ? (stats.left ?? 0) : 0,
     unreadable: r.unreadable,
     unreadableDirectories:(await db.prepare("select host from duty_promo_sites where matched is not null and fails>=3 order by host").all<{host:string}>()).results.map(s=>s.host),
