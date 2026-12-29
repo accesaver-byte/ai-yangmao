@@ -37,7 +37,7 @@ leadReviewRoutes.post('/:id/claim',async c=>{
     sql`COALESCE(${s.leads.resolution},'')=COALESCE(${l.resolution?JSON.stringify(l.resolution):null},'')`)).returning({id:s.leads.id});
   if(!changed.length)return c.json({claimed:false});
   const platforms=await d.select().from(s.platforms).where(eq(s.platforms.status,'approved'));
-  const sources=await d.select({platformId:s.sources.platformId,url:s.sources.url,tier:s.sources.tier}).from(s.sources).where(sql`kind not in ('peer','reset_peer')`);
+  const sources=await d.select({platformId:s.sources.platformId,url:s.sources.url,tier:s.sources.tier}).from(s.sources).where(sql`kind not in ('peer','reset_peer','help_index')`);
   const existing=await d.select({id:s.offers.id,platformId:s.offers.platformId,title:s.offers.title,valueText:s.offers.valueText,claimStart:s.offers.claimStart,claimEnd:s.offers.claimEnd,sourceTz:s.offers.sourceTz,tags:s.offers.tags,publishedAt:s.offers.publishedAt,reviewState:s.offers.reviewState,evidenceUrl:sql<string>`json_extract(${s.offers.evidence},'$.url')`}).from(s.offers);
   return c.json({claimed:true,jobId:resolution.jobId,lead:l,platforms,sources,existing,previousCandidates:l.resolution?.candidates??[]});
 });
@@ -65,7 +65,7 @@ leadReviewRoutes.post('/:id/result',async c=>{
   if(b.outcome==='linked'&&!b.offerIds.length)return c.json({error:'缺少关联条目'},400);
   if(b.outcome==='closed'){
     const platforms=await d.select().from(s.platforms).where(eq(s.platforms.status,'approved'));
-    const sources=await d.select({platformId:s.sources.platformId,url:s.sources.url,tier:s.sources.tier}).from(s.sources).where(sql`kind not in ('peer','reset_peer')`);
+    const sources=await d.select({platformId:s.sources.platformId,url:s.sources.url,tier:s.sources.tier}).from(s.sources).where(sql`kind not in ('peer','reset_peer','help_index')`);
     const norm=(v:string)=>v.replace(/\s+/g,' ').trim().toLowerCase();
     if(!b.evidenceUrl||normUrl(b.evidenceUrl)!==normUrl(l.url)||!b.quote||b.quote.trim().length<12||!b.sourceText||!norm(b.sourceText).includes(norm(b.quote))
       ||!platforms.some(p=>officialTier(b.evidenceUrl!,p,sources.filter(x=>x.platformId===p.id))))return c.json({error:'结束线索需要可信官方原文与具体依据'},400);

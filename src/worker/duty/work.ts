@@ -111,7 +111,7 @@ export async function vendor(db: D1Database, id: string) {
         .prepare('select profile_json from platform_profiles where platform_id=?')
         .bind(id)
         .first<string>('profile_json')) ?? '',
-    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(and(eq(sources.platformId, id), sql`kind not in ('peer','reset_peer')`)),
+    sources: await d.select({ url: sources.url, tier: sources.tier }).from(sources).where(and(eq(sources.platformId, id), sql`kind not in ('peer','reset_peer','help_index')`)),
   };
 }
 export type Work = {
@@ -230,7 +230,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
           ref: 'lead:' + l.id,
           kind,
           revision: leadReviewVersion(l),
-          platformId: null,
+          platformId: l.origin==='promo' ? JSON.parse(l.raw!).platformId??null : null,
           title: l.title ?? '',
           text: [l.raw, l.resolution?.reason === '可能有更新' ? '可能有更新' : ''].filter(Boolean).join(' '),
           sourceUrl: l.origin === 'peer' || l.origin === 'promo' ? JSON.parse(l.raw!).url : l.url,
