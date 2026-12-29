@@ -157,6 +157,7 @@ curl 'https://ai-yangmao.com/api/agent/search' \
 
 ## 其他订阅方式
 
+- **按厂商订阅**：在[订阅页](https://ai-yangmao.com/#subscribe)选厂商，用飞书、企业微信、钉钉、Discord 或 Slack 群机器人接收新上架、快截止和额度重置提醒，也可以加到日历。
 - **RSS**：[ai-yangmao.com/rss.xml](https://ai-yangmao.com/rss.xml)，当前可领的全部羊毛。
 - **llms.txt**：[ai-yangmao.com/llms.txt](https://ai-yangmao.com/llms.txt)，给大模型的站点入口。
 
