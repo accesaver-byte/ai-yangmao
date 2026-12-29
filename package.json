@@ -6,7 +6,7 @@
   "scripts": {
     "build:web": "bash web/build.sh",
     "dev": "npm run build:web && wrangler dev",
-    "deploy": "npm run build:web && tsx scripts/refresh-public-snapshot.ts && node scripts/check-public-snapshot.mjs && wrangler deploy --keep-vars",
+    "deploy": "npm run build:web && tsx scripts/refresh-public-snapshot.ts && node scripts/check-public-snapshot.mjs && node scripts/check-public-assets.mjs && wrangler deploy --keep-vars",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply ai-yangmao --local",
     "db:migrate": "wrangler d1 migrations apply ai-yangmao --remote",
