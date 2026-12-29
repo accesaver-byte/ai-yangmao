@@ -16,7 +16,7 @@ node --input-type=module -e 'import { build } from "esbuild"; await build({entry
 node --input-type=module -e 'import { build } from "esbuild"; await build({entryPoints:["src/shared/model-names.ts"],bundle:true,format:"iife",globalName:"YMModels",platform:"browser",outfile:"public/model-names.js"});'
 cat web/src/data.js web/src/membership.js web/src/urgent-review.js web/src/votes.js web/src/app.js > public/app.js
 cp node_modules/echarts/dist/echarts.min.js public/vendor/echarts.min.js
-cp web/_headers public/_headers
+node web/build-pages.mjs
 cp web/src/theme.js public/theme.js
 cp web/src/initial-data.js public/initial-data.js
 node scripts/build-public-skill.mjs

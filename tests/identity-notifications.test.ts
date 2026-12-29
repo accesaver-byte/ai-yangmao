@@ -72,3 +72,32 @@ it('allows withdrawn entries only under ended, preserving the rest of the identi
  const claim=await claimNotice(env(),'digest','telegram',digest);expect(claim.deliveryId).toBeTruthy();
  expect((await ackDelivery(env(),claim.deliveryId!,'sent')).ok).toBe(true);
 });
+it('summarizes unseen duty work without consuming its later escalation',async()=>{
+ const a=await intake('unseen'),e={...env(),DUTY_TOKEN:'synthetic-duty-token'};
+ f.sqlite.exec(`UPDATE leads SET title='Example API',resolution='{"status":"manual","jobId":"review"}' WHERE id=1`);
+ const summary=await claimNotice(e,'digest','telegram');
+ expect(summary.unseenDuty).toBe(2);
+ expect(summary.reviewAlerts).toEqual([]);
+ await ackDelivery(e,summary.deliveryId!,'sent');
+ expect(f.sqlite.prepare("SELECT status FROM identity_events WHERE kind='review'").get()?.status).toBe('pending');
+ for(let i=1;i<=3;i++){
+  const iso=new Date().toISOString();
+  f.sqlite.prepare('INSERT INTO duty_runs(id,started_at) VALUES(?,?)').run('r'+i,iso);
+  for(const ref of ['card:'+a.taskId,'lead:1']){
+   f.sqlite.prepare("INSERT INTO duty_decisions(id,run_id,ref,revision,verdict,line_zh,detail_json,state,created_at) VALUES(?,?,?,'0','park','hold','{}','parked',?)").run(ref+i,'r'+i,ref,iso);
+  }
+  const review=await buildNotice(e,'digest','telegram');
+  expect(review.unseenDuty).toBe(0);
+  expect(review.reviewAlerts).toHaveLength(i===3?2:0);
+ }
+});
+it('shows a new expiring identity only in ending but confirms both marks',async()=>{
+ const a=await intake('expiring');
+ await service.decideTask(a.taskId!,{requestId:'approve',expectedRevision:0,action:'approve',actor:'admin',role:'admin'});
+ f.sqlite.prepare("UPDATE offers SET claim_end=?,end_kind='date',type='new' WHERE id=?").run(new Date(Date.now()+86400000).toISOString().slice(0,10),a.canonicalOfferId!);
+ const n=await claimNotice(env(),'digest','telegram');
+ expect(n.items.new).toHaveLength(0);expect(n.items.ending).toHaveLength(1);
+ expect(n.marks.map(m=>m.stage).sort()).toEqual(['ending','new']);
+ await ackDelivery(env(),n.deliveryId!,'sent');
+ expect((await buildNotice(env(),'digest','telegram')).marks).toHaveLength(0);
+});
