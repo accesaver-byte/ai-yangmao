@@ -106,13 +106,13 @@ export async function feedOffers(env: Env, params: URLSearchParams, now: Date, r
       .sort(),
   );
   const reset = rss && params.get('tag') === 'reset';
-  const filtered = rows.filter(
-    (o) =>
-      (!rss || o.rss || requested.size > 0 || reset) &&
-      (!requested.size || requested.has(o.platformId)) &&
-      (!reset || o.tags?.includes('reset')) &&
-      (isClaimable(liveStatus(o, now)) || (!rss && o.tags?.includes('reset'))),
-  );
+  const filtered = rows.filter((o) => {
+    if (rss && !o.rss && !requested.size && !reset) return false;
+    if (requested.size && !requested.has(o.platformId)) return false;
+    if (reset && !o.tags?.includes('reset')) return false;
+    const status = liveStatus(o, now);
+    return isClaimable(status) || (!rss && (status === 'open' || o.tags?.includes('reset')));
+  });
   return rss ? filtered.slice(0, 100) : filtered;
 }
 const text = (s: string) =>
@@ -170,7 +170,8 @@ export function calendar(rows: Catalog, now: Date) {
       lines.push('END:VEVENT');
     }
     const end = claimDeadline(o);
-    if (end && isClaimable(liveStatus(o, now))) add(end, 'ending');
+    const status = liveStatus(o, now);
+    if (end && (isClaimable(status) || status === 'open')) add(end, 'ending');
     if (o.tags?.includes('reset'))
       add(o.claimStart || new Date(o.discoveredAt).toLocaleDateString('sv-SE', { timeZone: o.sourceTz }), 'reset');
   }

@@ -27,14 +27,14 @@ async function pSubscribe() {
     ph('订阅提醒', '选择关注的厂商，随时调整。无需注册。') +
     `
  <div id="subscribePanel" style="display:grid;gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)">
- <section class="card"><div class="row" style="justify-content:space-between"><h2>关注厂商</h2><button type="button" class="btn sm" data-all-vendors>全部厂商</button></div>
+ <div class="card"><div class="row" style="justify-content:space-between"><h2>关注厂商</h2><button type="button" class="btn sm" data-all-vendors>全部厂商</button></div>
  <div id="followed" class="chips" aria-live="polite" style="margin-bottom:12px"></div>
  <input type="search" id="vendorSearch" aria-label="搜索厂商" placeholder="搜索厂商">
- <div class="chips" id="vendorChoices" style="margin-top:12px;max-height:210px;overflow:auto;padding:4px"></div></section>
- <section id="botSubscription" class="card" hidden></section>
- <section class="card"><h2>日历</h2><p class="sub">在截止前一天提醒，重置按发生日显示。</p>
- ${addr('calendarUrl', '日历地址')}<a class="btn" id="webcal" style="margin-top:12px">添加到日历</a></section>
- <section class="card"><h2>RSS</h2><label><input type="checkbox" id="resetOnly"> 只看额度重置</label>${addr('rssUrl', 'RSS 地址')}</section>
+ <div class="chips" id="vendorChoices" style="margin-top:12px;max-height:210px;overflow:auto;padding:4px"></div></div>
+ <div id="botSubscription" class="card" hidden></div>
+ <div class="card"><h2>日历</h2><p class="sub">在截止前一天提醒，重置按发生日显示。</p>
+ ${addr('calendarUrl', '日历地址')}<a class="btn" id="webcal" style="margin-top:12px">添加到日历</a></div>
+ <div class="card"><h2>RSS</h2><label><input type="checkbox" id="resetOnly"> 只看额度重置</label>${addr('rssUrl', 'RSS 地址')}</div>
  <p role="status" id="copyStatus"></p></div>`;
   const panel = document.getElementById('subscribePanel'),
     find = (s) => panel.querySelector(s);
@@ -67,7 +67,7 @@ async function pSubscribe() {
           .join('')
       : '<span class="muted">当前关注全部厂商</span>';
     try {
-      localStorage.setItem(store, JSON.stringify(ids()));
+      if (!token) localStorage.setItem(store, JSON.stringify(ids()));
     } catch {}
     choices();
     urls();

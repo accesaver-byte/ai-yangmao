@@ -55,7 +55,10 @@ it('uses only the authorization header to reopen settings and never persists a t
     '/api/subscriptions/manage',
     expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer ' + '1'.repeat(32) }) }),
   );
-  expect(JSON.stringify(storage.mock.calls)).not.toContain('1'.repeat(32));
+  expect(storage).not.toHaveBeenCalled();
+  (f.document.querySelector('[data-all-vendors]') as HTMLButtonElement).click();
+  expect(storage).not.toHaveBeenCalled();
+  expect(f.document.querySelectorAll('#subscribePanel > div.card')).toHaveLength(4);
   expect(f.document.querySelector('#hookAddress')).toBeNull();
   expect(f.document.querySelector('#botSubscription')?.textContent).toContain('abcd');
 });

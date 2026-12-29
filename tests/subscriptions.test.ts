@@ -185,10 +185,10 @@ it('matches vendor and each topic once, prioritizes resets and ignores withdrawn
   await tick(start + 1200000);
   expect(outbound).toHaveBeenCalledOnce();
   expect(queries).toBeLessThanOrEqual(2);
-  await tick(start + day);
+  await tick(start + day + 60000);
   expect(outbound).toHaveBeenCalledTimes(2);
   expect(outbound.mock.calls[1][1].body).toContain('/near');
-  await tick(start + day + 600000);
+  await tick(start + day + 660000);
   expect(outbound).toHaveBeenCalledTimes(2);
   await call('PUT', { vendors: [], topics, paused: true }, token);
   add('paused');
@@ -205,12 +205,12 @@ it.each(['new', 'ending', 'reset'])('sends %s alone only once', async (topic) =>
   add('ordinary');
   add('monthly', { tags: ['reset'] });
   add('finishing', { listed: start - day, end: '2026-12-31' });
-  await tick(start + day);
+  await tick(start + day + 60000);
   const body = JSON.parse(outbound.mock.calls[0][1].body);
   expect(body).toMatchObject({ unfurl_links: false, unfurl_media: false });
   for (const [k, id] of Object.entries({ new: 'ordinary', reset: 'monthly', ending: 'finishing' }))
     expect(body.text.includes('/offer/' + id)).toBe(k === topic);
-  await tick(start + day + 600000);
+  await tick(start + day + 660000);
   expect(outbound).toHaveBeenCalledOnce();
 });
 it('processes 40 then the remainder with one event read and bounded queries', async () => {
@@ -325,7 +325,7 @@ it('does not lose a recently approved draft, and retries a network failure on th
   expect(row().cursor).toBe(start);
   await tick(start + 1200000);
   expect(outbound).toHaveBeenCalledTimes(2);
-  expect(row().cursor).toBe(start + 1200000);
+  expect(row().cursor).toBe(start + 1200000 - 60000);
 });
 it('shares the public offers cache with all parameter combinations', async () => {
   add('one');
@@ -347,7 +347,7 @@ it('pauses when a platform explicitly reports a missing bot and recovers after m
   expect((await call('PUT', { vendors: [], topics, paused: false }, body.link.split('=')[1])).status).toBe(200);
   await tick(start + 4 * 600000);
   expect(row().failures).toBe(0);
-  expect(row().cursor).toBe(start + 4 * 600000);
+  expect(row().cursor).toBe(start + 4 * 600000 - 60000);
 });
 it('routes the new cron directly without extra maintenance queries on a quiet tick', async () => {
   await create();
@@ -360,5 +360,152 @@ it('routes the new cron directly without extra maintenance queries on a quiet ti
   );
   await Promise.all(tasks);
   expect(queries).toBe(2);
-  expect(row().cursor).toBe(start + 600000);
+  expect(row().cursor).toBe(start + 600000 - 60000);
+});
+
+it('sends a reset approved after Pacific midnight exactly once', async () => {
+  await create();
+  outbound.mockClear();
+  const posted = Date.parse('2026-12-27T23:40:00-08:00');
+  const approved = Date.parse('2026-12-28T00:20:00-08:00');
+  add('late-reset', { tags: ['reset'], end: '2026-12-27', listed: posted });
+  add('old-reset', { tags: ['reset'], end: '2026-12-24', listed: start - 7 * day });
+  add('normal', { end: '2026-12-27', listed: posted });
+  f.sqlite.exec("update offers set review_state='pending',claim_start=claim_end,source_tz='America/Los_Angeles'");
+  await tick(approved - 600000);
+  expect(outbound).not.toHaveBeenCalled();
+  f.sqlite.exec("update offers set review_state='approved'");
+  f.sqlite
+    .prepare("insert into reviews(offer_id,action,at) select id,'approve',? from offers")
+    .run(new Date(approved).toISOString());
+  await tick(approved + 600000);
+  expect(outbound).toHaveBeenCalledOnce();
+  const sent = JSON.parse(outbound.mock.calls[0][1].body).content;
+  expect(sent).toContain('重置｜Vendor｜late-reset');
+  expect(sent).not.toMatch(/old-reset|normal|快截止/);
+  await tick(approved + 1200000);
+  expect(outbound).toHaveBeenCalledOnce();
+});
+
+it('uses the issuer day for reset start and publication fallbacks', async () => {
+  await create();
+  outbound.mockClear();
+  for (const id of ['recent', 'stale', 'start-only']) add(id, { tags: ['reset'] });
+  f.sqlite.exec(`update offers set source_tz='America/Los_Angeles',
+   published_at=case id when 'recent' then '2026-12-26T01:00:00Z' else '2026-12-25T01:00:00Z' end,
+   claim_start=case id when 'start-only' then '2026-12-26' end`);
+  await tick(start + 9 * 3600000);
+  const sent = JSON.parse(outbound.mock.calls[0][1].body).content;
+  expect(sent).toContain('recent');
+  expect(sent).toContain('start-only');
+  expect(sent).not.toContain('stale');
+});
+
+it('holds the cursor back one minute for a late commit without moving it backwards', async () => {
+  await create();
+  outbound.mockClear();
+  await tick(start + 10000);
+  expect(row().cursor).toBe(start);
+  const trigger = start + 610000;
+  add('just-visible', { listed: trigger - 1000 });
+  await tick(trigger);
+  expect(outbound).not.toHaveBeenCalled();
+  expect(row().cursor).toBe(trigger - 60000);
+  add('late-commit', { listed: start - 10 * day });
+  f.sqlite
+    .prepare("insert into reviews(offer_id,action,at) values('late-commit','approve',?)")
+    .run(new Date(trigger - 250).toISOString());
+  await tick(trigger + 600000);
+  expect(outbound).toHaveBeenCalledOnce();
+  expect(outbound.mock.calls[0][1].body).toContain('新上架｜Vendor｜late-commit');
+  expect(outbound.mock.calls[0][1].body).toContain('新上架｜Vendor｜just-visible');
+  expect(row().cursor).toBe(trigger + 540000);
+  await tick(trigger + 1200000);
+  expect(outbound).toHaveBeenCalledOnce();
+});
+
+it('sends one ending alert when a deadline edit moves a standing offer inside 72 hours', async () => {
+  await create();
+  outbound.mockClear();
+  add('shortened', { listed: start - 60 * day });
+  add('unrelated', { listed: start - 60 * day, end: '2026-12-29' });
+  add('distant', { listed: start - 60 * day, end: '2027-02-01' });
+  f.sqlite.exec("update offers set type='standing',end_kind='standing' where id='shortened'");
+  await tick();
+  expect(outbound).not.toHaveBeenCalled();
+  f.sqlite.exec("update offers set type='free',claim_end='2026-12-29',end_kind='date' where id='shortened'");
+  f.sqlite
+    .prepare(
+      `insert into reviews(offer_id,action,edited_fields,at)
+   select id,'edit',case when id='unrelated' then '["title"]' else '["type","claimEnd"]' end,? from offers`,
+    )
+    .run(new Date(start + 650000).toISOString());
+  await tick(start + 1200000);
+  expect(outbound).toHaveBeenCalledOnce();
+  const text = JSON.parse(outbound.mock.calls[0][1].body).content;
+  expect(text).toContain('快截止｜Vendor｜shortened');
+  expect(text).not.toMatch(/unrelated|distant/);
+  await tick(start + 1800000);
+  expect(outbound).toHaveBeenCalledOnce();
+});
+
+it('includes open applications in new, ending and calendar but not RSS', async () => {
+  await create();
+  outbound.mockClear();
+  add('apply-now', { end: '2026-12-31' });
+  f.sqlite.exec("update offers set type='apply'");
+  await tick();
+  expect(outbound.mock.calls[0][1].body).toContain('新上架｜Vendor｜apply-now');
+  await tick(start + day + 60000);
+  expect(outbound.mock.calls[1][1].body).toContain('快截止｜Vendor｜apply-now');
+  const events = new ICAL.Component(ICAL.parse(await get('/calendar.ics'))).getAllSubcomponents('vevent');
+  expect(events[0].getFirstPropertyValue('summary')).toBe('截止｜Vendor｜apply-now');
+  expect(await get('/rss.xml')).not.toContain('apply-now');
+});
+it('prefers reset then ending over new for simultaneous events', async () => {
+  await create();
+  outbound.mockClear();
+  add('a', { tags: ['reset'], end: '2026-12-29' });
+  add('b', { end: '2026-12-29' });
+  add('c');
+  await tick();
+  const text = JSON.parse(outbound.mock.calls[0][1].body).content;
+  expect(text.match(/(?:重置|快截止|新上架)｜Vendor｜./g)).toEqual([
+    '重置｜Vendor｜a',
+    '快截止｜Vendor｜b',
+    '新上架｜Vendor｜c',
+  ]);
+});
+it.each([
+  ['dingtalk', 200, JSON.stringify({ errcode: 300005, errmsg: 'token is not exist' })],
+  ['feishu', 200, JSON.stringify({ code: 19001, msg: 'param invalid: incoming webhook access token invalid' })],
+  ['discord', 404, 'Unknown Webhook'],
+  ['slack', 404, 'no_team'],
+] as const)('recognizes a removed %s destination at setup and on delivery', async (kind, status, body) => {
+  const address = destinations[kind].replace('open.feishu.cn', 'open.larksuite.com');
+  const bad = () => new Response(body, { status });
+  outbound.mockResolvedValueOnce(bad());
+  expect((await create(address)).body.error).toContain('机器人不存在');
+  expect(row()).toBeUndefined();
+  await create(address);
+  add('gift');
+  for (let i = 1; i <= 3; i++) {
+    outbound.mockResolvedValueOnce(bad());
+    await tick(start + i * 600000);
+  }
+  expect(row().paused).toBe(1);
+});
+it('keeps DingTalk rate limits retryable and includes the requested test message', async () => {
+  await create(destinations.dingtalk);
+  expect(JSON.parse(outbound.mock.calls[0][1].body).text.content).toContain(
+    '羊毛提醒：测试消息。收到这条就说明地址可用，之后关注的厂商有额度重置、新福利或快截止时会发到这里。',
+  );
+  add('gift');
+  for (let i = 1; i <= 3; i++) {
+    outbound.mockResolvedValueOnce(Response.json({ errcode: 660026, errmsg: 'sending too many messages per minute' }));
+    await tick(start + i * 600000);
+  }
+  expect(row()).toMatchObject({ paused: 0, cursor: start, failures: 0 });
+  await tick(start + 2400000);
+  expect(row().cursor).toBe(start + 2340000);
 });

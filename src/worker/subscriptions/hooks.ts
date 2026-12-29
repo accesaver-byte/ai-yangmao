@@ -62,7 +62,9 @@ export async function keys(secret: string) {
 export const management = (token: string) => SITE + '/#subscribe=' + token;
 export function message(kind: Provider, token: string, items: string[] = []) {
   const footer = '管理订阅 ' + management(token);
-  const header = items.length ? '羊毛提醒' : '羊毛提醒测试成功后，群成员可通过下方链接管理订阅。';
+  const header = items.length
+    ? '羊毛提醒'
+    : '羊毛提醒：测试消息。收到这条就说明地址可用，之后关注的厂商有额度重置、新福利或快截止时会发到这里。';
   const lines = items.slice(0, 10);
   for (;;) {
     const more = items.length - lines.length;
@@ -110,6 +112,9 @@ export async function send(address: string, token: string, items?: string[]): Pr
     try {
       const body = JSON.parse(raw);
       if (r.ok && (kind === 'feishu' ? body.code : body.errcode) === 0) return 'ok';
+      if (kind === 'dingtalk' && body.errcode === 300005) return 'invalid';
+      if (kind === 'dingtalk' && body.errcode === 660026) return 'retry';
+      if (kind === 'feishu' && body.code === 19001 && /access token invalid/i.test(body.msg)) return 'invalid';
       detail = String(body.msg ?? body.errmsg ?? body.message ?? body.error ?? '');
     } catch {
       /* Plain text errors, particularly Slack's no_service. */
