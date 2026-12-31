@@ -71,9 +71,11 @@ export function offerPage(v:Vendor,o:Offer,rows:Summary[],now:Date,index:boolean
   ?`参考值 $${o.usdEstimate}${o.usdMax!=null&&o.usdMax>o.usdEstimate?'–$'+o.usdMax:''}`
   :o.type==='apply'&&o.usdMax!=null?`最高可申请 $${o.usdMax}（无保底）`:'';
  const models=normalizeModelNames(o.models??[]);
+ const resetDay=state==='upcoming'&&o.tags?.includes('reset')&&o.evidence.landsBy&&o.claimStart&&o.claimStart===o.claimEnd;
  const fields=[
   ['谁能领',AUD[o.audience]],['领取门槛',o.requirements.map(reqText).join('、')],['领取方式',CLAIM[o.claimMethod]],
-  ['开始日期',o.claimStart],['截止日期',o.claimEnd||(o.endKind==='standing'?'常驻，无固定截止日':null)],
+  ...(resetDay?[['预计重置日',o.claimStart],['到账状态','等待重置']]:
+   [['开始日期',o.claimStart],['截止日期',o.claimEnd||(o.endKind==='standing'?'常驻，无固定截止日':null)]]),
   ['日期时区',o.sourceTz],['额度有效期',o.creditValidity],
   ...(models.length?[['免费模型',models.join('、')]]:[]),
  ];

@@ -318,7 +318,7 @@ function oneTimeEffectiveAt(o) {
 function leftText(o) {
   const st = statusOf(o);
   if (st === 'ended') { const effectiveAt = oneTimeEffectiveAt(o); return effectiveAt ? `${effectiveAt}生效 · 单次发放` : actualEnd(o) ? `${md(actualEnd(o))}结束` : '已结束'; }
-  if (st === 'upcoming') return o.s === 1 ? '明天开始' : `${o.s} 天后开始`;
+  if (st === 'upcoming') return comingLabel(o) ?? (o.s === 1 ? '明天开始' : `${o.s} 天后开始`);
   if (st === 'stale') return `${Math.round(-o.vf)} 天未核验成功`;
   if (o.ek === 'date' && (st === 'standing' || st === 'open')) return `${md(dayAt(o.e))}截止`;
   if (st === 'standing') return `常驻 · ${ago(o.vf)}核验`;
@@ -1468,8 +1468,14 @@ function pOffer(id) {
     ? definiteMissing ? `按你的条件，还差 ${definiteMissing} 项；个人会员资格请按原条件核对` : '活动已通过；个人会员资格请按原条件核对'
     : definiteMissing ? `按你的条件，还差 ${definiteMissing} 项` : '按你的条件，全部满足';
   const tzName = TZ[o.tz] || o.tz, viewerTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const announced = st === 'upcoming' && comingBy(o) > NOW;
+  const resetPreview = announced && o.evidence?.landsBy && o.tags?.includes('reset');
+  const resetDay = resetPreview && o.s != null && o.s === o.e;
   let timeBlock;
-  if (o.ek === 'date' && st !== 'ended') {
+  if (announced) {
+    // The event day can have started while the announced reset is still pending.
+    timeBlock = `<div class="ring-big">${ringUnknown(92, 8)}<div><div class="cd">${resetPreview ? '等待重置' : '即将开始'}</div><div class="small muted">${esc(comingLabel(o))}</div></div></div>`;
+  } else if (o.ek === 'date' && st !== 'ended') {
     const target = st === 'upcoming' ? startInstant(o) : endInstant(o);
     const total = endInstant(o) - startInstant(o), frac = st === 'upcoming' ? 1 : (endInstant(o) - NOW) / total;
     const col = o.e === 0 ? 'var(--critical)' : st === 'ending' ? 'var(--serious)' : st === 'upcoming' ? 'var(--s1)' : 'var(--good)';
@@ -1487,8 +1493,8 @@ function pOffer(id) {
   const officialUrl = (o.evidence && o.evidence.url) || o.plat.site;
   const hist = [];
   hist.push([o.fs, `系统发现（最早出现在：${o.early}）`]);
-  if (o.pub != null && o.pub !== o.s) hist.push([o.pub, '官方发布']);
-  if (o.s != null && o.s <= 0) hist.push([o.s, effectiveAt ? `权益于${effectiveAt}生效` : '活动开始（按官方公布时间）']);
+  if (o.pub != null && (o.pub !== o.s || announced)) hist.push([o.pub, resetPreview ? '官方发布重置预告' : '官方发布']);
+  if (st !== 'upcoming' && o.s != null && o.s <= 0) hist.push([o.s, effectiveAt ? `权益于${effectiveAt}生效` : '活动开始（按官方公布时间）']);
   (o.rev || []).forEach(rv => hist.push([rv.at, `条款修订：${rv.from} → ${rv.to}`]));
   if (st === 'ended' && !effectiveAt) hist.push([o.withdrawnAt ? dayIdx(new Date(o.withdrawnAt)) : o.e, o.withdrawnAt ? `确认停止领取${o.why ? `（${o.why}）` : ''}` : '已到官方公布的领取截止时间']);
   if (o.vfDay != null) hist.push([o.vfDay, '最近一次成功核验']);
@@ -1515,9 +1521,11 @@ function pOffer(id) {
       ${valuationBlock(o)}
       <div class="facts">
         <div class="fact"><div class="l">领取方式</div><div class="v">${CLAIM[o.c]}</div></div>
-        <div class="fact"><div class="l">领取开始</div><div class="v">${o.s != null ? md(dayAt(o.s)) : '已开放'}</div></div>
-        <div class="fact"><div class="l">${effectiveAt ? '权益生效' : '领取截止'}</div><div class="v">${deadline}</div></div>
-        <div class="fact"><div class="l">额度有效期</div><div class="v">${esc(o.val)}<small>领取之后多久失效，和领取截止是两回事</small></div></div>
+        ${resetDay ? `<div class="fact"><div class="l">预计重置日</div><div class="v">${md(dayAt(o.s))}<small>${esc(tzName)}</small></div></div>
+        <div class="fact"><div class="l">到账状态</div><div class="v">等待重置</div></div>` : `
+        <div class="fact"><div class="l">领取开始</div><div class="v">${o.s != null ? md(dayAt(o.s)) : announced ? '尚未开放' : '已开放'}</div></div>
+        <div class="fact"><div class="l">${effectiveAt ? '权益生效' : '领取截止'}</div><div class="v">${deadline}</div></div>`}
+        <div class="fact"><div class="l">额度有效期</div><div class="v">${esc(o.val)}${resetDay ? '' : '<small>领取之后多久失效，和领取截止是两回事</small>'}</div></div>
         <div class="fact"><div class="l">适用对象</div><div class="v">${AUD[o.aud]}</div></div>
         <div class="fact"><div class="l">模态</div><div class="v">${o.m.map(m => MODAL[m]).join('、')}</div></div>
       </div>
