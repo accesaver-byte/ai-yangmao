@@ -218,7 +218,37 @@ it('shows the approved announcement in all offers and its public page, excluding
   expect(all.offers).toMatchObject([{id:key,status:'upcoming'}]);
   const active=await (await read('/api/offers?view=claimable&platform=openai')).json() as any;
   expect(active.offers).toEqual([]);
-  expect(await (await read('/offer/'+key)).text()).toContain('即将开始');
+  const share=await (await read('/offer/'+key)).text();
+  expect(share).toContain('即将开始');
+  expect(share).toContain('预计重置日');
+  expect(share).not.toContain('截止日期');
   expect(await (await read('/vendor/openai')).text()).toContain('当前有 0 条可领福利');
+ }finally{vi.useRealTimers();}
+});
+it('never counts down to a past midnight or calls an announced reset already live in interactive details',async()=>{
+ const {fixture,publicOffer}=await import('./fixtures/frontend');
+ vi.useFakeTimers({toFake:['Date']});
+ try{
+  vi.setSystemTime(new Date('2026-12-31T17:30:00Z'));
+  const page=fixture(()=>({}),'#offer-public-offer');
+  const day=page.run('dayIdx(new Date(2026,11,31))');
+  publicOffer(page.run,{ty:'perk',ek:'date',s:day,e:day,pub:day,tz:'America/Los_Angeles',tags:['reset'],evidence:{tier:'staff',landsBy:through,excerpts:{benefit:quote}}});
+  page.run("pOffer('public-offer')");
+  const text=(selector:string)=>page.document.querySelector(selector)!.textContent!;
+  expect(text('.ring-big')).toContain('美西 12月31日，时刻待定');
+  expect(text('.ring-big')).not.toMatch(/已结束|距离开始/);
+  expect(page.document.querySelector('.ring-big [data-end]')).toBeNull();
+  expect(text('.facts')).not.toMatch(/23:59|领取截止/);
+  expect(text('.tl')).toContain('官方发布重置预告');
+  expect(text('.tl')).not.toContain('活动开始');
+  expect(page.run('leftText(OFFERS[0])')).toMatch(/时刻待定/);
+  page.run("OFFERS[0].evidence.landsBy='2026-12-31T23:00:00Z';pOffer('public-offer')");
+  expect(text('.ring-big')).toContain('前落地');
+  expect(text('.ring-big')).not.toMatch(/已结束|距离开始|时刻待定/);
+  page.run("delete OFFERS[0].evidence.landsBy;pOffer('public-offer')");
+  expect(text('.ring-big')).toContain('距离领取截止');
+  expect(text('.tl')).not.toContain('官方发布重置预告');
+  page.run("OFFERS[0].s=2;OFFERS[0].e=3;pOffer('public-offer')");
+  expect(text('.ring-big')).toContain('距离开始');
  }finally{vi.useRealTimers();}
 });
