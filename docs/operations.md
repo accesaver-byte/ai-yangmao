@@ -286,6 +286,8 @@ Worker 变量 `SCREENING_GATE0_MODE=auto`（与 `SCREENING_MODE` 分开，模型
 
 ### 即将开始：官方预告（2026-10-23）
 
+Codex 重置预告只公布美西日期时，整天保留在「即将开始」，直至同一事件确认或该日结束。看到「原文与原帖不一致」时，先核对 X oEmbed 是否截断正文或省略回复收件人，见[预告与确认](aihot-reset-auto-publish-2026-10-18.md#2026-12-31-预告与确认)。
+
 首页「即将开始」除写明未来开始日的限时活动外，还收官方已预告、尚未开放的福利：抽取输出 `notYetLive` 与可选 `liveBy`，`toOffer` 写入 `evidence.upcoming = {announcedAt, by?}`；AIHOT 已预告未确认的重置写 `evidence.landsBy`。首页在 `by`/`landsBy` 之前显示为即将开始（标注预计开放或落地时间）；没写时间的预告只在公布后 14 天内显示，之后列入初筛页「预告待确认」（`GET /api/admin/screening/coming-soon-review`），由管理员在线编辑去掉预告或撤下。常驻类福利的预告同样显示。
 
 ### 无法定位的重读与线索卡筛选（2026-10-23）

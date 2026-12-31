@@ -95,6 +95,7 @@ export const offers = sqliteTable('offers', {
 
 export interface Evidence {
   url: string;
+  landsBy?: string;
   tier: 'site' | 'docs' | 'official' | 'staff' | 'media' | 'tested';
   capturedAt: string;
   pageHash?: string;

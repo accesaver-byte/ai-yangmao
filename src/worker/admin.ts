@@ -915,6 +915,7 @@ async function buildRegularNotice(env: Env, kind: NoticeKind, channel: NoticeCha
       }
     }
     const unresolved = (await d.select().from(s.leads).where(inArray(s.leads.status,['new','reviewing']))).filter(l=>!hidden.has('lead:'+l.id));
+    for(const l of unresolved)if(l.resolution?.jobId?.startsWith('aihot-codex-hold:'))owner.add('lead:'+l.id);
     leadBacklog = unresolved.length;
     const leadEnds=new Map((await env.DB.prepare("SELECT subject_id,deadline FROM screening_items WHERE subject_kind='lead' AND subject_id IN (SELECT value FROM json_each(?)) AND deadline IS NOT NULL").bind(JSON.stringify(unresolved.map(l=>String(l.id)))).all<{subject_id:string;deadline:string}>()).results.map(r=>[r.subject_id,r.deadline]));
     // Identity backlog (2026-10-16): warn on day one of a pile-up, not at 90 open cards. Once a day at most.

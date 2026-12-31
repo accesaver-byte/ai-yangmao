@@ -23,7 +23,8 @@ const xml=(rows:Parameters<typeof sitemap>[0],now:Date)=>response(sitemap(rows,n
 type Page={kind:'vendor'|'offer'|'map';id:string;now:Date;index:boolean};
 const summary={id:offers.id,platformId:offers.platformId,title:offers.title,valueText:offers.valueText,type:offers.type,
  claimStart:offers.claimStart,claimEnd:offers.claimEnd,endKind:offers.endKind,sourceTz:offers.sourceTz,reviewState:offers.reviewState,
- lastVerifiedAt:offers.lastVerifiedAt,updatedAt:offers.updatedAt};
+ lastVerifiedAt:offers.lastVerifiedAt,updatedAt:offers.updatedAt,
+ evidence:sql<{landsBy?:string}>`json_object('landsBy',json_extract(${offers.evidence},'$.landsBy'))`.mapWith(JSON.parse)};
 const visible=and(eq(offers.reviewState,'approved'),isNull(offers.withdrawnAt),canonicalOffers);
 
 async function live(env:Env,{kind,id,now,index}:Page){

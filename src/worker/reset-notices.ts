@@ -1,5 +1,5 @@
 import {offerUrl,SITE} from '../shared/public-links';
-import {AIHOT_RESET_PROFILES,resetPacificDay} from '../shared/aihot-reset';
+import {AIHOT_RESET_PROFILES,CLOUD_RESET_REASON,resetPacificDay} from '../shared/aihot-reset';
 import {officialStatusKey} from '../shared/dedupe';
 import type {ResetEventReport} from '../shared/reset-ledger';
 import type {Env} from './index';
@@ -26,6 +26,19 @@ export async function recordResets(db:D1Database,product:keyof typeof products,e
  // A manually approved listing may predate the reset lane. Only reconcile this batch.
  const pending=rows.filter(r=>r.lane!=='published');
  if(!pending.length)return;
+ // A held reset must not be reinterpreted as a different campaign by general
+ // web search. Keep it visible for review while the dedicated lane retries.
+ if(product==='codex'){
+  const profile=AIHOT_RESET_PROFILES.codex;
+  const links=pending.flatMap(r=>r.kind==='direct_reset'&&r.officialUrl&&
+   profile.handles.includes(officialStatusKey(r.officialUrl)?.split('/')[1]??'')?[r.officialUrl]:[]);
+  if(links.length)await db.prepare(`UPDATE leads SET status='reviewing',resolution=json_object(
+   'status','manual','jobId','aihot-codex-hold:'||id,'checkedAt',?,'attempts',0,'inconclusive',0,
+   'nextAttemptAt',NULL,'reason',?,'queries',json_array(),'candidates',json_array(),'offerIds',json_array())
+   WHERE url IN (SELECT value FROM json_each(?)) AND status='new' AND origin='aihot' AND resolution IS NULL
+    AND EXISTS(SELECT 1 FROM sources WHERE id=? AND kind='aihot' AND url=? AND enabled=1 AND auto_publish=1)`)
+   .bind(now,CLOUD_RESET_REASON,JSON.stringify(links),profile.source,profile.url).run();
+ }
  const unlisted=await db.prepare(`SELECT event_id,official_url,use_before FROM reset_events
  WHERE product=? AND event_id IN (SELECT value FROM json_each(?)) AND lane<>'published' AND official_url IS NOT NULL`)
  .bind(product,JSON.stringify(pending.map(r=>r.eventId))).all<{event_id:string;official_url:string;use_before:string|null}>();

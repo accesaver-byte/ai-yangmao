@@ -3,6 +3,7 @@ import {sourceFetchSchema} from './identity/fetch-evidence';
 import {officialStatusKey} from './dedupe';
 import {xPostTime} from './lead-scope';
 import {offerIn,type OfferIn} from './ingest';
+import {zonedTime} from './lifecycle';
 import type {CanonicalTermsV1} from './identity/types';
 export type AiHotResetProduct='codex'|'antigravity'|'claude'|'grok';
 /** One AIHOT reset feed the admin authorized for auto-publish: Codex 2026-10-18; Antigravity and Claude 2026-11-22; Grok Bot 2026-11-23. */
@@ -40,7 +41,7 @@ export const aiHotEventSchema=z.object({
  presentation,
  id:z.string().min(1).max(200),type:z.string().max(40),status:z.string().max(40),title:z.string().max(300).nullish(),createdAt:iso,confirmedAt:iso.nullish(),scope:z.string().max(200).nullish(),
  schedule:z.object({precision:z.string().max(40).nullish(),from:iso.nullish(),through:iso.nullish()}).nullish(),
- posts:z.array(z.object({id:z.string().max(40),url:z.string().max(300),stage:z.string().max(40).nullish(),text:note,fullText:note,originalText:note,fullOriginalText:note,
+ posts:z.array(z.object({id:z.string().max(40),url:z.string().max(300),stage:z.string().max(40).nullish(),action:optionalText,text:note,fullText:note,originalText:note,fullOriginalText:note,
   context:z.array(z.object({id:z.string().max(40).nullish(),author:z.string().max(80).nullish(),relation:z.string().max(20).nullish(),text:note,originalText:note})).max(10).nullish()})).max(30),
 });
 export type AiHotEvent=z.infer<typeof aiHotEventSchema>;
@@ -55,24 +56,108 @@ const decodeEntities=(text:string)=>text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi
 const fold=(text:string)=>decodeEntities(text).replace(/https?:\/\/\S+/gi,'').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu,'');
 export class PostMismatch extends AiHotResetReviewRequired {}
 interface ResetReading {banked:boolean;number:string|null;eventDay:string;landsBy?:string;scope?:string}
+const dayAfter=(day:string)=>new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+const pacificMidnight=(day:string)=>+zonedTime(day,'00:00:00','America/Los_Angeles');
+function scheduledDay(event:AiHotEvent){
+ const s=event.schedule;
+ if(s?.precision!=='date'||!s.from||!s.through)return;
+ const day=resetPacificDay(new Date(s.from));
+ if(Date.parse(s.from)===pacificMidnight(day)&&Date.parse(s.through)===pacificMidnight(dayAfter(day)))return day;
+}
+
+type PostInput=z.infer<typeof post>&Pick<AiHotResetInput,'leadUrl'|'supportingPosts'>;
+/** Use the same supporting post in the collector and on replay. */
+export function codexExecutionPost(event:AiHotEvent,url:string){
+ const at=xPostTime(url);
+ if(at==null||event.status!=='confirmed'||event.type!=='direct_reset')return;
+ const tomorrow=dayAfter(resetPacificDay(new Date(at)));
+ return event.posts.find(post=>{
+  if(!['progress','confirm'].includes(post.action??'')||post.url===url||
+     officialStatusKey(post.url)!=='x.com/thsottiaux/status/'+post.id||
+     resetPacificDay(new Date(xPostTime(post.url)??0))!==tomorrow)return false;
+  const text=post.fullOriginalText??'';
+  return /\b(?:propagated|rolling out|has landed|is live)\b/i.test(text)&&
+   !/[?？]|\b(?:no|not|never|won['’]t|can['’]t|cannot|isn['’]t|hasn['’]t|would|whether|may|if|should|could)\b/i.test(text)&&
+   !/并非|还没|尚未|不会|没有|未能|未开始|未完成|[?？]/.test(post.fullText||post.text||'');
+ });
+}
+
+function conflictingCodexTerms(event:AiHotEvent){
+ const limited=/\b(?:only|paid|selected|eligible|except|excluding|subscribers?|plans?|plus|pro|enterprise|banked|free users?|limited to|restricted to|not available to|affected (?:teams?|accounts?|users?)|for (?:some|certain)|(?:accounts?|users?|teams?) (?:will not|won['’]t|cannot|can['’]t))\b/i;
+ const uncertain=/[?？]|\b(?:cancel(?:l?ed)?|postpone[ds]?|delay(?:ed)?|might|maybe|perhaps)\b/i;
+ const restrictedZh=/仅(?:限|向|供|面向|针对|对|给)|只(?:限|向|供|面向|针对|对|给)|不含|除外|不适用|不包括|不享受|受影响的?(?:团队|用户|账户|账号)|[?？]/;
+ if(restrictedZh.test(event.title??''))return true;
+ return event.posts.some(post=>{
+  const text=post.fullOriginalText||post.originalText||'';
+  return deniesReset(text)||limited.test(text)||uncertain.test(text)||restrictedZh.test(post.fullText||post.text||'');
+ });
+}
+/** X oEmbed omits reply recipients. A reply can corroborate a specific announcement,
+ * never start a round on its own. Keep the full reply as evidence, the root as the clock. */
+function codexReplyTime(input:PostInput,event:AiHotEvent,id:string,body:string,timestamp:number){
+ const own=event.posts.find(p=>p.id===id),p=event.presentation,s=event.schedule;
+ const match=/^@(\w{1,15})\s+(.+)$/s.exec(own?.fullOriginalText??'');
+ if(!match||!own||own.action!=='announce'||own.stage!=='预告'||event.type!=='direct_reset'||
+    !p?.kindExplicit||p.timeInferred!==false||p.formUnclear!==false||event.scope?.trim()||
+    p.scopeLabel||p.audienceZh||p.exceptionsZh||input.sourceFetch.truncated||
+    input.sourceFetch.method!=='first_party_embed'||!input.sourceFetch.sourceVerified)return;
+ const endpoint=new URL(input.sourceFetch.fetchedUrl);
+ const recipient=own.context?.[0];
+ if(endpoint.origin!=='https://publish.x.com'||endpoint.pathname!=='/oembed'||
+    officialStatusKey(endpoint.searchParams.get('url')??'')!==officialStatusKey(input.url)||
+    recipient?.relation!=='reply'||recipient.author?.replace(/^@/,'').toLowerCase()!==match[1].toLowerCase()||
+    match[2].trim()!==body||!/^(?:tomorrow\s*=\s*reset|we will reset(?: again)? tomorrow)[.!]?$/i.test(body))return;
+ const tomorrow=dayAfter(resetPacificDay(new Date(timestamp)));
+ const scheduled=s?.precision==='deadline'&&s.through?resetPacificDay(new Date(Date.parse(s.through)-1000)):scheduledDay(event);
+ const confirmed=event.status==='confirmed'&&event.confirmedAt?resetPacificDay(new Date(event.confirmedAt)):undefined;
+ if((confirmed??scheduled)!==tomorrow||scheduled&&scheduled!==tomorrow)return;
+ if(conflictingCodexTerms(event))return;
+ // If this is itself the initial post, require AIHOT confirmation with a distinct
+ // first-party update in the same event. A future plan or a progress post alone is never enough.
+ if(!input.leadUrl){
+  if(event.status!=='confirmed'||Math.abs(Date.parse(event.createdAt)-timestamp)>60000)return;
+  const update=codexExecutionPost(event,input.url);
+  const proof=input.supportingPosts?.find(x=>x.url===update?.url);
+  if(!update||!proof||proof.sourceFetch.truncated||!update.fullOriginalText||
+    proof.sourceText.split('\n').slice(2).join('\n').replace(/\s*https:\/\/t\.co\/\w+\s*$/,'').trim()!==update.fullOriginalText.trim())return;
+  checkPostHeader(proof,AIHOT_RESET_PROFILES.codex);
+  return timestamp;
+ }
+ const root=event.posts.find(x=>x.url===input.leadUrl);
+ const proof=input.supportingPosts?.find(x=>x.url===input.leadUrl);
+ if(!root||!proof||root.action!=='announce'||root.stage!=='预告'||!root.fullOriginalText||
+    !own.context?.some(x=>x.relation==='reply'&&x.id===root.id&&x.author?.replace(/^@/,'').toLowerCase()==='thsottiaux'&&x.originalText===root.fullOriginalText))return;
+ const header=checkPostHeader(proof,AIHOT_RESET_PROFILES.codex);
+ const prefix=fold(header.body.replace(/(?:…|\.\.\.)$/,''));
+ const source=new URL(proof.sourceFetch.fetchedUrl);
+ if(source.origin!=='https://publish.x.com'||source.pathname!=='/oembed'||!proof.sourceFetch.sourceVerified||
+    proof.sourceFetch.method!=='first_party_embed'||officialStatusKey(source.searchParams.get('url')??'')!==officialStatusKey(root.url)||
+    header.id!==root.id||header.timestamp>=timestamp||Math.abs(Date.parse(event.createdAt)-header.timestamp)>60000||
+    resetPacificDay(new Date(header.timestamp))!==resetPacificDay(new Date(timestamp))||
+    !proof.sourceFetch.truncated||!/(?:…|\.\.\.)$/.test(header.body)||prefix.length<80||
+    !fold(root.fullOriginalText).startsWith(prefix)||!mentionsReset(root.fullOriginalText))return;
+ return header.timestamp;
+}
 /**
  * AIHOT's own reading of the event decides (admin rule 2026-10-22): employee English is too loose and figurative for
  * patterns ("but no, it's reset day" read as a denial on Day 17). The type, status and time come from AIHOT, the
  * Chinese note must state a reset, and the fetched post must be the one AIHOT describes. Anything else is reviewed.
  */
-function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHotResetProfile,author:string):ResetReading {
+function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHotResetProfile,author:string,corroborated=false):ResetReading {
  const banked=event.type==='reset_credit';
  if(event.type!=='direct_reset'&&!banked)throw new AiHotResetReviewRequired(`AIHOT 事件类型 ${event.type} 不在自动范围，保留常规审核`);
  if(!['announced','confirmed'].includes(event.status))throw new AiHotResetReviewRequired(`AIHOT 事件状态 ${event.status} 不在自动范围，保留常规审核`);
+ if(profile.product==='codex'&&event.status==='announced'&&event.confirmedAt)throw new AiHotResetReviewRequired('AIHOT 预告状态与确认时刻冲突，保留常规审核');
  const handle=(url:string)=>officialStatusKey(url)?.split('/')[1]??'',registered=(name:string)=>profile.handles.includes(name.replace(/^@/,'').toLowerCase());
  if(event.posts.some(p=>!registered(handle(p.url))))throw new AiHotResetReviewRequired('AIHOT 事件含非登记员工的帖子，保留常规审核');
  // Same-author reply parents are the announcement itself (Day 13); quoted posts may be an older round and stay out.
  const parents=event.posts.flatMap(p=>(p.context??[]).filter(c=>c.relation==='reply'&&!!c.author&&registered(c.author)));
  const own=event.posts.find(p=>p.id===postId),parent=parents.find(c=>c.id===postId);
+ if(profile.product==='codex'&&(own?.action==='progress'||own?.stage==='进展'))throw new AiHotResetReviewRequired('进度帖不能作为独立的 Codex 重置公告');
  const original=own?own.fullOriginalText||own.originalText:parent?.originalText;
  if(own?handle(own.url)!==author||officialStatusKey(own.url)?.split('/').at(-1)!==postId:parent?.author?.replace(/^@/,'').toLowerCase()!==author)throw new AiHotResetReviewRequired('AIHOT 事件不包含这条原帖，保留常规审核');
  if(/\b(?:was going to reset|no (?:banked |global )?reset (?:today|this time)|won['’]t (?:be )?reset(?:ting)?|reset (?:is |was )?(?:cancelled|canceled|postponed)|reset(?:s)? (?:every (?:day|week|month)|daily|weekly)(?! (?:usage |rate )?limits))\b/i.test(body))throw new AiHotResetReviewRequired('原帖不是确定的独立重置');
- if(!original||!fold(original)||!fold(body).includes(fold(original)))throw new PostMismatch('AIHOT 记录的原文与原帖不一致，保留常规审核');
+ if(!corroborated&&(!original||!fold(original)||!fold(body).includes(fold(original))))throw new PostMismatch('AIHOT 记录的原文与原帖不一致，保留常规审核');
  const mention=/^@(\w+)/.exec(body)?.[1];
  if(mention&&!registered(mention))throw new AiHotResetReviewRequired('员工回复他人的帖子，不是独立公告，保留常规审核');
  // AIHOT's Chinese title and notes together are its reading; a figurative post ("piggy bank") still says 重置 there.
@@ -96,7 +181,9 @@ function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHot
  // Tibo numbers his rounds ("Day 15 /"); the other feeds have no such series.
  const number=profile.product!=='codex'?null:/\bday\s*(\d+)\s*\//i.exec(body)?.[1]??/第\s*(\d+)\s*天/.exec(notes)?.[1]??null;
  // Announced but not yet confirmed, with a landing deadline: coming soon until it lands (2026-10-23).
- const landsBy=event.status==='announced'&&!event.confirmedAt&&s?.precision==='deadline'&&s.through?new Date(Date.parse(s.through)).toISOString():undefined;
+ // Date-only is an exclusive Pacific day boundary, not a prediction of the landing time.
+ const dated=profile.product==='codex'&&!banked&&p?.timeInferred===false&&scheduledDay(event);
+ const landsBy=event.status==='announced'&&!event.confirmedAt&&(s?.precision==='deadline'||dated)&&s?.through?new Date(Date.parse(s.through)).toISOString():undefined;
  const scope=event.scope?.trim();
  return {banked,number,eventDay:resetPacificDay(new Date(at)),...(landsBy?{landsBy}:{}),...(scope?{scope}:{})};
 }
@@ -145,7 +232,7 @@ export function useByDays(body:string,eventDay:string):string[] {
  }
  return days;
 }
-function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:AiHotEvent,peer?:PeerReading){
+function checkPostHeader(input:z.infer<typeof post>,profile:AiHotResetProfile){
  const key=officialStatusKey(input.url),id=key?.split('/').at(-1),author=key?.split('/')[1]??'',at=xPostTime(input.url);
  if(!id||!profile.handles.includes(author)||at==null)throw Error(profile.product==='codex'?'不是登记的 Tibo 重置原帖':`不是登记的 ${profile.label} 重置原帖`);
  const lines=input.sourceText.split('\n');
@@ -154,6 +241,10 @@ function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:Ai
  if(!Number.isFinite(timestamp)||Math.abs(timestamp-at)>60000)throw Error('发布时间与原帖 ID 不符');
  // The fetched post binds author, ID and time; AIHOT's event, when supplied, decides what it announces and when.
  const body=lines.slice(2).join('\n').trim();
+ return {id,author,lines,body,timestamp};
+}
+function readPost(input:PostInput,profile:AiHotResetProfile,event?:AiHotEvent,peer?:PeerReading){
+ const {id,author,lines,body,timestamp}=checkPostHeader(input,profile);
  // X oEmbed flags any trailing ellipsis, including an unrelated paragraph after a complete announcement.
  // Require the entire AIHOT reset sentence and still check the card deadline below.
  if(input.sourceFetch?.truncated){
@@ -162,8 +253,9 @@ function readPost(input:z.infer<typeof post>,profile:AiHotResetProfile,event?:Ai
    !/(?:…|\.\.\.)(?:\s*https:\/\/t\.co\/\w+)*$/.test(body)||!(peer?peer.both||mentionsReset(body):/\breset(?:s|t?ing)?\b/i.test(own?.fullOriginalText||own?.originalText||'')))
    throw new PostMismatch('官方原帖正文被截断，保留常规审核');
  }
- const reading=event?readAiHotEvent(event,id,body,profile,author):readStaffText(body,timestamp,peer);
- return {reading,id,author,lines,body,timestamp};
+ const originalAt=event&&profile.product==='codex'?codexReplyTime(input,event,id,body,timestamp):undefined;
+ const reading=event?readAiHotEvent(event,id,body,profile,author,originalAt!=null):readStaffText(body,timestamp,peer);
+ return {reading,id,author,lines,body,timestamp:originalAt??timestamp};
 }
 const monthDay=(value:string)=>`${Number(value.slice(5,7))} 月 ${Number(value.slice(8,10))} 日`;
 /** A deterministic template for independent announcements, never model-generated fields or progress replies. */
