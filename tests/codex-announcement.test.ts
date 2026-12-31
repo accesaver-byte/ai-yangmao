@@ -94,6 +94,10 @@ it('rejects missing, tampered, cross-thread, uncertain, ineligible and misdated 
   (p:AiHotResetInput)=>{p.aihotEvent!.posts[1].fullOriginalText=full+' Reset cancelled.';},
   (p:AiHotResetInput)=>{p.aihotEvent!.posts[1].fullOriginalText=full+' For Pro subscribers only.';},
   (p:AiHotResetInput)=>{p.aihotEvent!.posts[0].fullText='可能会重置';},
+  (p:AiHotResetInput)=>{p.aihotEvent!.posts[0].fullText='仅限受影响团队，明天重置';},
+  (p:AiHotResetInput)=>{p.aihotEvent!.confirmedAt='2026-12-25T09:00:00Z';},
+  (p:AiHotResetInput)=>{p.aihotEvent!.posts[1].fullOriginalText=p.aihotEvent!.posts[0].context![1].originalText=full+' Free users will not get it.';},
+  (p:AiHotResetInput)=>{p.aihotEvent!.posts[1].fullOriginalText=p.aihotEvent!.posts[0].context![1].originalText=full+' Limited to invited teams.';},
   (p:AiHotResetInput)=>{p.aihotEvent!.presentation!.timeInferred=true;},
   (p:AiHotResetInput)=>{p.aihotEvent!.schedule!.from='2026-12-30T08:00:00Z';},
   (p:AiHotResetInput)=>{p.aihotEvent!.schedule!.through='2027-01-02T08:00:00Z';},
@@ -156,6 +160,15 @@ it('requires a verified same-event progress post when the initial explicit annou
  expect(()=>buildAiHotReset({...p,supportingPosts:[]})).toThrow();
  const no=structuredClone(p);no.aihotEvent!.posts[0].fullOriginalText='Reset cancelled.';
  expect(()=>buildAiHotReset(no)).toThrow();
+ for(const message of ['Will the reset be propagated?','The reset is not rolling out.','The reset will never be propagated.']){
+  const bad=structuredClone(p);bad.aihotEvent!.posts[0].fullOriginalText=message;
+  bad.supportingPosts=[await page(updateAt,message)];
+  expect(()=>buildAiHotReset(bad)).toThrow();
+ }
+ const progressPost=await page(updateAt,'The reset is rolling out.');
+ const progressOnly={...p,...progressPost,leadUrl:p.url,aihotEvent:structuredClone(event)};
+ progressOnly.aihotEvent.posts[0].fullOriginalText='The reset is rolling out.';
+ expect(()=>buildAiHotReset(progressOnly)).toThrow(/进度帖/);
  expect(buildAiHotReset(p)).toMatchObject({claimStart:'2026-12-31',publishedAt:mainAt,evidence:{excerpts:{benefit:body}}});
  expect(await publish(p)).toBeTruthy();
 });

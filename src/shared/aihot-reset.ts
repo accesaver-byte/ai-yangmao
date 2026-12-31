@@ -66,6 +66,32 @@ function scheduledDay(event:AiHotEvent){
 }
 
 type PostInput=z.infer<typeof post>&Pick<AiHotResetInput,'leadUrl'|'supportingPosts'>;
+/** Use the same supporting post in the collector and on replay. */
+export function codexExecutionPost(event:AiHotEvent,url:string){
+ const at=xPostTime(url);
+ if(at==null||event.status!=='confirmed'||event.type!=='direct_reset')return;
+ const tomorrow=dayAfter(resetPacificDay(new Date(at)));
+ return event.posts.find(post=>{
+  if(!['progress','confirm'].includes(post.action??'')||post.url===url||
+     officialStatusKey(post.url)!=='x.com/thsottiaux/status/'+post.id||
+     resetPacificDay(new Date(xPostTime(post.url)??0))!==tomorrow)return false;
+  const text=post.fullOriginalText??'';
+  return /\b(?:propagated|rolling out|has landed|is live)\b/i.test(text)&&
+   !/[?？]|\b(?:no|not|never|won['’]t|can['’]t|cannot|isn['’]t|hasn['’]t|would|whether|may|if|should|could)\b/i.test(text)&&
+   !/并非|还没|尚未|不会|没有|未能|未开始|未完成|[?？]/.test(post.fullText||post.text||'');
+ });
+}
+
+function conflictingCodexTerms(event:AiHotEvent){
+ const limited=/\b(?:only|paid|selected|eligible|except|excluding|subscribers?|plans?|plus|pro|enterprise|banked|free users?|limited to|restricted to|not available to|affected (?:teams?|accounts?|users?)|for (?:some|certain)|(?:accounts?|users?|teams?) (?:will not|won['’]t|cannot|can['’]t))\b/i;
+ const uncertain=/[?？]|\b(?:cancel(?:l?ed)?|postpone[ds]?|delay(?:ed)?|might|maybe|perhaps)\b/i;
+ const restrictedZh=/仅(?:限|向|供|面向|针对|对|给)|只(?:限|向|供|面向|针对|对|给)|不含|除外|不适用|不包括|不享受|受影响的?(?:团队|用户|账户|账号)|[?？]/;
+ if(restrictedZh.test(event.title??''))return true;
+ return event.posts.some(post=>{
+  const text=post.fullOriginalText||post.originalText||'';
+  return deniesReset(text)||limited.test(text)||uncertain.test(text)||restrictedZh.test(post.fullText||post.text||'');
+ });
+}
 /** X oEmbed omits reply recipients. A reply can corroborate a specific announcement,
  * never start a round on its own. Keep the full reply as evidence, the root as the clock. */
 function codexReplyTime(input:PostInput,event:AiHotEvent,id:string,body:string,timestamp:number){
@@ -85,18 +111,15 @@ function codexReplyTime(input:PostInput,event:AiHotEvent,id:string,body:string,t
  const scheduled=s?.precision==='deadline'&&s.through?resetPacificDay(new Date(Date.parse(s.through)-1000)):scheduledDay(event);
  const confirmed=event.status==='confirmed'&&event.confirmedAt?resetPacificDay(new Date(event.confirmedAt)):undefined;
  if((confirmed??scheduled)!==tomorrow||scheduled&&scheduled!==tomorrow)return;
- const conflict=(text:string)=>deniesReset(text)||/\b(?:cancel(?:l?ed)?|postpone[ds]?|delay(?:ed)?|might|maybe|perhaps|only|paid|selected|eligible|except|excluding|subscribers?|plans?|plus|pro|enterprise|banked)\b/i.test(text);
- if(event.posts.some(post=>conflict(post.fullOriginalText||post.originalText||'')))return;
+ if(conflictingCodexTerms(event))return;
  // If this is itself the initial post, require AIHOT confirmation with a distinct
  // first-party update in the same event. A future plan or a progress post alone is never enough.
  if(!input.leadUrl){
   if(event.status!=='confirmed'||Math.abs(Date.parse(event.createdAt)-timestamp)>60000)return;
-  const update=event.posts.find(x=>x.id!==id&&['progress','confirm'].includes(x.action??'')&&
-    officialStatusKey(x.url)==='x.com/thsottiaux/status/'+x.id&&resetPacificDay(new Date(xPostTime(x.url)??0))===tomorrow);
+  const update=codexExecutionPost(event,input.url);
   const proof=input.supportingPosts?.find(x=>x.url===update?.url);
   if(!update||!proof||proof.sourceFetch.truncated||!update.fullOriginalText||
-    fold(proof.sourceText.split('\n').slice(2).join('\n'))!==fold(update.fullOriginalText)||
-    !/\b(?:propagated|rolling out|has landed|is live)\b/i.test(update.fullOriginalText))return;
+    proof.sourceText.split('\n').slice(2).join('\n').replace(/\s*https:\/\/t\.co\/\w+\s*$/,'').trim()!==update.fullOriginalText.trim())return;
   checkPostHeader(proof,AIHOT_RESET_PROFILES.codex);
   return timestamp;
  }
@@ -124,11 +147,13 @@ function readAiHotEvent(event:AiHotEvent,postId:string,body:string,profile:AiHot
  const banked=event.type==='reset_credit';
  if(event.type!=='direct_reset'&&!banked)throw new AiHotResetReviewRequired(`AIHOT 事件类型 ${event.type} 不在自动范围，保留常规审核`);
  if(!['announced','confirmed'].includes(event.status))throw new AiHotResetReviewRequired(`AIHOT 事件状态 ${event.status} 不在自动范围，保留常规审核`);
+ if(profile.product==='codex'&&event.status==='announced'&&event.confirmedAt)throw new AiHotResetReviewRequired('AIHOT 预告状态与确认时刻冲突，保留常规审核');
  const handle=(url:string)=>officialStatusKey(url)?.split('/')[1]??'',registered=(name:string)=>profile.handles.includes(name.replace(/^@/,'').toLowerCase());
  if(event.posts.some(p=>!registered(handle(p.url))))throw new AiHotResetReviewRequired('AIHOT 事件含非登记员工的帖子，保留常规审核');
  // Same-author reply parents are the announcement itself (Day 13); quoted posts may be an older round and stay out.
  const parents=event.posts.flatMap(p=>(p.context??[]).filter(c=>c.relation==='reply'&&!!c.author&&registered(c.author)));
  const own=event.posts.find(p=>p.id===postId),parent=parents.find(c=>c.id===postId);
+ if(profile.product==='codex'&&(own?.action==='progress'||own?.stage==='进展'))throw new AiHotResetReviewRequired('进度帖不能作为独立的 Codex 重置公告');
  const original=own?own.fullOriginalText||own.originalText:parent?.originalText;
  if(own?handle(own.url)!==author||officialStatusKey(own.url)?.split('/').at(-1)!==postId:parent?.author?.replace(/^@/,'').toLowerCase()!==author)throw new AiHotResetReviewRequired('AIHOT 事件不包含这条原帖，保留常规审核');
  if(/\b(?:was going to reset|no (?:banked |global )?reset (?:today|this time)|won['’]t (?:be )?reset(?:ting)?|reset (?:is |was )?(?:cancelled|canceled|postponed)|reset(?:s)? (?:every (?:day|week|month)|daily|weekly)(?! (?:usage |rate )?limits))\b/i.test(body))throw new AiHotResetReviewRequired('原帖不是确定的独立重置');
