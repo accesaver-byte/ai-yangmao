@@ -14,6 +14,8 @@ import {verifyFetchProvenance} from './identity/fetch-provenance';
 import {IdentityQueryBudgetError} from './identity/budget';
 import {aggregateIdentityLead} from './identity/leads';
 import {readMembershipCatalog} from './membership';
+import {MutationBuilder,commitIdentityMutation} from './identity/commit';
+import type {OfferIn} from '../shared/ingest';
 interface Result {outcome:string;candidateId?:string;offerId?:string;reason?:string}
 async function requirePolicy(env:Env,profile:AiHotResetProfile){
  const source=await env.DB.prepare('SELECT kind,url,enabled,auto_publish FROM sources WHERE id=?').bind(profile.source).first<{kind:string;url:string;enabled:number;auto_publish:number}>();
@@ -50,13 +52,58 @@ async function termsSource(env:Env,profile:AiHotResetProfile,input:AiHotResetInp
  const trusted=(sources:{url:string;tier:string}[])=>[url,final].every(u=>officialTier(u,issuer,sources));
  return trusted([])?{}:sources.results.find(source=>trusted([source]))??null;
 }
+/** A confirmation changes the coming-soon marker only. Preserve the original
+ * approval, source observation, business terms and publication notification. */
+async function confirmCodexLanding(db:D1Database,candidate:string,offer:OfferIn,eventId:string){
+ const profile=AIHOT_RESET_PROFILES.codex;
+ const row=await db.prepare(`SELECT e.id entity,e.business_revision revision,v.id version,o.id offer,
+   o.evidence,o.updated_at,v.display_candidate_json display
+  FROM intake_candidates c JOIN benefit_entities e ON e.id=c.entity_id
+  JOIN benefit_versions v ON v.id=e.current_approved_version_id AND v.id=c.version_id
+  JOIN offers o ON o.id=e.canonical_offer_id
+  WHERE c.id=? AND c.raw_candidate_json->>'$.candidate._aihotEvent.id'=?
+   AND c.raw_candidate_json->>'$.candidate._aihotEvent.status'='announced'
+   AND c.raw_candidate_json->>'$.candidate._aihotEvent.type'='direct_reset'
+   AND e.state='active' AND e.publication_revision=1 AND o.review_state='approved' AND o.withdrawn_at IS NULL
+   AND o.source_id=? AND o.evidence->>'$.url'=? AND o.claim_start=? AND o.claim_end=? AND o.published_at=?
+   AND o.evidence->>'$.landsBy'=v.display_candidate_json->>'$.evidence.landsBy'
+   AND EXISTS (SELECT 1 FROM review_decisions WHERE entity_id=e.id AND version_id=v.id AND action='approve' AND actor=?)`)
+  .bind(candidate,eventId,profile.source,offer.evidence.url,offer.claimStart,offer.claimEnd,offer.publishedAt,profile.actor)
+  .first<{entity:string;revision:number;version:string;offer:string;evidence:string;updated_at:string;display:string}>();
+ if(!row)return;
+ const evidence=JSON.parse(row.evidence),display=JSON.parse(row.display);
+ const from=evidence.landsBy;
+ delete evidence.landsBy;
+ delete display.evidence.landsBy;
+ const hash=await sha256(stableJson({candidate,eventId,from,revision:row.revision}));
+ const change=new MutationBuilder(db,'codex-landing:'+hash,hash);
+ change.require(`EXISTS(SELECT 1 FROM sources WHERE id=? AND kind='aihot' AND url=? AND enabled=1 AND auto_publish=1)
+  AND EXISTS(SELECT 1 FROM offers WHERE id=? AND updated_at=? AND evidence=? AND review_state='approved' AND withdrawn_at IS NULL)
+  AND EXISTS(SELECT 1 FROM benefit_versions WHERE id=? AND display_candidate_json=?)
+  AND NOT EXISTS(SELECT 1 FROM offer_revisions WHERE offer_id=? AND author='admin')
+  AND NOT EXISTS(SELECT 1 FROM offer_proposals WHERE offer_id=?)
+  AND NOT EXISTS(SELECT 1 FROM review_tasks WHERE entity_id=? AND state IN ('open','manual','checking'))`,
+  [profile.source,profile.url,row.offer,row.updated_at,row.evidence,row.version,row.display,row.offer,row.offer,row.entity]);
+ const after=JSON.stringify(evidence);
+ change.update('offers',{evidence:after,updated_at:new Date().toISOString()},'id=?',[row.offer]);
+ change.update('benefit_versions',{display_candidate_json:JSON.stringify(display)},'id=?',[row.version]);
+ change.update('benefit_entities',{business_revision:row.revision+1},'id=?',[row.entity]);
+ change.insert('offer_revisions',{offer_id:row.offer,author:'pipeline',evidence_before:row.evidence,evidence_after:after,
+  diff:JSON.stringify([{field:'evidence.landsBy',from,to:null,eventId}])});
+ change.advancePublicGeneration();
+ await commitIdentityMutation(db,change.plan([{kind:'entity',id:row.entity,revision:row.revision}],{eventId,confirmed:true}));
+}
 export async function prepareAiHotReset(env:Env,raw:AiHotResetInput,peer?:PeerReading):Promise<Result>{
  const profile=AIHOT_RESET_PROFILES[productOf(raw?.product)];
  await requirePolicy(env,profile);const input=aiHotResetInput.parse(raw),{offer,scope}=readAiHotReset(input,peer);
  for(const post of [input,...input.supportingPosts??[]]){
   const fetch=post===input&&offer.evidence.url===input.url?offer.sourceFetch!:post.sourceFetch;
   const proof=await verifyFetchProvenance(fetch,post.url,post.url,post.sourceText);
-  if(!proof.valid||!proof.direct||post.sourceFetch.method!=='first_party_embed')throw new IdentityError(400,'官方原帖抓取证明无效');
+  // A truncated root may establish only the original announcement time. readAiHotReset
+  // already matched its author, URL, ID, X endpoint, prefix and reply chain. Never quote it.
+  const clockOnly=profile.product==='codex'&&post!==input&&post.url===input.leadUrl&&fetch.truncated&&
+   offer.publishedAt===post.sourceText.split('\n')[1]&&offer.publishedAt!==input.sourceText.split('\n')[1];
+  if(!proof.valid||(!proof.direct&&!clockOnly)||post.sourceFetch.method!=='first_party_embed')throw new IdentityError(400,'官方原帖抓取证明无效');
  }
  const terms=input.terms?await termsSource(env,profile,input):null;
  if(input.terms&&!terms)return {outcome:'manual',reason:'官方条款地址未登记或跳转到其他文章'};
@@ -70,7 +117,14 @@ export async function prepareAiHotReset(env:Env,raw:AiHotResetInput,peer?:PeerRe
  const lead=await env.DB.prepare("SELECT id,status,resolution FROM leads WHERE url=? AND origin='aihot'").bind(input.leadUrl??input.url).first<{id:number;status:string;resolution:string|null}>();
  if(!lead||lead.status==='rejected')throw new IdentityError(409,'没有可处理的 AIHOT 线索，或线索已有拒绝决定');
  const existing=await env.DB.prepare("SELECT c.id,o.id offerId,o.review_state FROM intake_candidates c LEFT JOIN benefit_entities e ON e.id=c.entity_id LEFT JOIN offers o ON o.id=e.canonical_offer_id WHERE c.extraction_version=? AND json_extract(c.raw_candidate_json,'$.candidate.id')=? AND json_extract(c.raw_candidate_json,'$.candidate.sourceId')=? LIMIT 1").bind(profile.extractionVersion,offer.id,profile.source).first<{id:string;offerId:string|null;review_state:string|null}>();
- if(existing){if(existing.review_state==='approved'&&lead.status!=='linked')await aggregateIdentityLead(env.DB,lead.id,false,{preserveRejected:true});return {outcome:existing.review_state==='approved'?'published':'resume',candidateId:existing.id,...(existing.offerId?{offerId:existing.offerId}:{})};}
+ if(existing){
+  if(existing.review_state==='approved'){
+   if(profile.product==='codex'&&!peer&&input.aihotEvent?.type==='direct_reset'&&input.aihotEvent.status==='confirmed')
+    await confirmCodexLanding(env.DB,existing.id,offer,input.aihotEvent.id);
+   if(lead.status!=='linked')await aggregateIdentityLead(env.DB,lead.id,false,{preserveRejected:true});
+  }
+  return {outcome:existing.review_state==='approved'?'published':'resume',candidateId:existing.id,...(existing.offerId?{offerId:existing.offerId}:{})};
+ }
  // A late report can use a different progress post across Pacific midnight.
  if(!peer){
   const recovered=await env.DB.prepare(`SELECT o.id FROM intake_candidates c JOIN benefit_entities e ON e.id=c.entity_id
@@ -161,7 +215,9 @@ export async function advanceAiHotReset(env:Env,candidateId:string):Promise<Resu
 export async function pendingAiHotResets(env:Env,product:AiHotResetProduct='codex'){
  const profile=AIHOT_RESET_PROFILES[product];
  await requirePolicy(env,profile);
- const candidates=await env.DB.prepare("SELECT c.id candidateId FROM intake_candidates c JOIN leads l ON l.id=json_extract(c.raw_candidate_json,'$.candidate.leadId') LEFT JOIN review_tasks t ON t.id=c.task_id LEFT JOIN benefit_entities e ON e.id=c.entity_id LEFT JOIN offers o ON o.id=e.canonical_offer_id WHERE c.extraction_version=? AND l.status<>'rejected' AND c.state IN ('received','deferred','pending_identity','pending_initial') AND coalesce(c.last_error,'') NOT LIKE 'aihot-policy-manual:%' AND ((o.review_state='approved' AND (l.status<>'linked' OR l.offer_id IS NOT o.id)) OR (coalesce(o.review_state,'')<>'approved' AND (t.id IS NULL OR t.state IN ('open','manual')))) ORDER BY c.rowid LIMIT 4").bind(profile.extractionVersion).all<{candidateId:string}>();
+ // An independent manual card can keep a reconciled lead in review. Do not
+ // repeatedly consume a continuation slot once this offer is already linked.
+ const candidates=await env.DB.prepare("SELECT c.id candidateId FROM intake_candidates c JOIN leads l ON l.id=json_extract(c.raw_candidate_json,'$.candidate.leadId') LEFT JOIN review_tasks t ON t.id=c.task_id LEFT JOIN benefit_entities e ON e.id=c.entity_id LEFT JOIN offers o ON o.id=e.canonical_offer_id WHERE c.extraction_version=? AND l.status<>'rejected' AND c.state IN ('received','deferred','pending_identity','pending_initial') AND coalesce(c.last_error,'') NOT LIKE 'aihot-policy-manual:%' AND ((o.review_state='approved' AND (l.offer_id IS NOT o.id OR (l.status<>'linked' AND coalesce(json_array_length(l.resolution,'$.identityTaskIds'),0)=0))) OR (coalesce(o.review_state,'')<>'approved' AND (t.id IS NULL OR t.state IN ('open','manual')))) ORDER BY c.rowid LIMIT 4").bind(profile.extractionVersion).all<{candidateId:string}>();
  return {candidates:candidates.results};
 }
 export const aiHotResetRoutes=new Hono<{Bindings:Env}>();

@@ -60,6 +60,11 @@ export async function publishAiHotResets(source:Source,leads:AiHotLead[],options
    };
    const input:AiHotResetInput={...await load(lead.url),capturedAt:new Date().toISOString(),...(data?{aihotEvent:data}:{}),...product};
    const others=data?.posts.filter(post=>post.url!==lead.url&&profile.handles.includes(officialStatusKey(post.url)?.split('/')[1]??''))??[];
+   if(profile.product==='codex'&&data?.status==='confirmed'&&data.type==='direct_reset'&&
+      data.posts.some(p=>p.url===lead.url&&p.action==='announce'&&p.fullOriginalText?.startsWith('@'))){
+    const update=others.find(p=>p.action==='progress'||p.action==='confirm');
+    if(update)input.supportingPosts=[await load(update.url)];
+   }
    if(profile.product==='claude'&&data?.type==='reset_credit'&&p?.redeemBefore){
     for(const other of others){
      if(!useByDays(other.fullOriginalText||other.originalText||'',data.createdAt.slice(0,10)).length)continue;
@@ -81,6 +86,9 @@ export async function publishAiHotResets(source:Source,leads:AiHotLead[],options
      if(!/\breset(?:s|ting)?\b/i.test(other.fullOriginalText||other.originalText||''))continue;
      try{
       const alternate={...input,...await load(other.url),leadUrl:lead.url};
+      if(profile.product==='codex'&&input.sourceFetch.truncated&&other.fullOriginalText?.startsWith('@')){
+       alternate.supportingPosts=[{url:input.url,sourceFetch:input.sourceFetch,sourceText:input.sourceText}];
+      }
       buildAiHotReset(alternate);
       Object.assign(input,alternate);found=true;break;
      }catch(e){if(!(e instanceof AiHotResetReviewRequired))unavailable=e;}

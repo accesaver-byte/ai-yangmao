@@ -17,7 +17,7 @@ export interface OfferTiming {
   discoveredAt?: string | null; // 官方未写开始时间时，不能推断系统发现之前也有效
   verifyResult?: string | null; // evidence_missing 表示刚检查的证据页已不再支持原条款
   withdrawnAt?: string | null; // 官方撤回
-  evidence?: { tier?: string } | null; // tested（管理员实测）没有可自动复核的页面，按管理员复测时间判断
+  evidence?: { tier?: string; landsBy?: string } | null; // tested（管理员实测）没有可自动复核的页面，按管理员复测时间判断
 }
 
 const HOUR = 3600_000;
@@ -69,6 +69,7 @@ export function liveStatus(o: OfferTiming, now: Date = new Date()): LiveStatus {
   const end = claimEndAt(o);
   if (end && end.getTime() < t) return 'ended';
   if (o.reviewState === 'approved') {
+    if (o.evidence?.landsBy && Date.parse(o.evidence.landsBy) > t) return 'upcoming';
     if (o.type === 'standing') return 'standing';
     if (o.type === 'apply') return 'open';
     const start = claimStartAt(o);

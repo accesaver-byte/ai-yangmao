@@ -116,7 +116,13 @@ const pastDeadline = (o, at = new Date()) => o.ek === 'date' && endInstant(o) < 
 /* 预告（2026-10-23）：重置的落地时限、或官方写明的开放时间；没写时间的预告只在公布后 14 天内算即将开始，之后交管理员核对。 */
 const UPCOMING_UNDATED_DAYS = 14;
 const comingBy = o => { const ev = o.evidence || {}; if (ev.landsBy) return Date.parse(ev.landsBy); const up = ev.upcoming; if (!up) return NaN; return up.by ? Date.parse(up.by) : Date.parse(up.announcedAt) + UPCOMING_UNDATED_DAYS * 864e5; };
-const comingLabel = o => { const ev = o.evidence || {}, by = ev.landsBy || ev.upcoming?.by; if (by) return `预计 ${new Date(by).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', ...(/T/.test(by) ? { hour: '2-digit', minute: '2-digit' } : {}) })} ${ev.landsBy ? '前落地' : '开放'}`; return ev.upcoming ? '时间未公布' : null; };
+const comingLabel = o => {
+  const ev = o.evidence || {}, by = ev.landsBy || ev.upcoming?.by;
+  if (ev.landsBy && o.ek === 'date' && o.tz === 'America/Los_Angeles' && Date.parse(ev.landsBy) === +endInstant(o) + 1000)
+    return `美西 ${md(dayAt(o.e))}，时刻待定`;
+  if (by) return `预计 ${new Date(by).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', ...(/T/.test(by) ? { hour: '2-digit', minute: '2-digit' } : {}) })} ${ev.landsBy ? '前落地' : '开放'}`;
+  return ev.upcoming ? '时间未公布' : null;
+};
 function statusOf(o, k = 0) {
   const at = k === 0 ? new Date() : dayAt(k);
   if (o.withdrawnAt && Date.parse(o.withdrawnAt) <= at.getTime()) return 'ended';

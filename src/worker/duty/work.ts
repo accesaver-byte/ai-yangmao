@@ -225,6 +225,7 @@ async function load(db: D1Database, kind: DutyItem['kind'], id?: string): Promis
       .filter(
         (l) =>
           !l.resolution?.identityTaskIds?.length &&
+          !l.resolution?.jobId?.startsWith('aihot-codex-hold:') &&
           !isCloudReset(null, null, l.origin) &&
           !Object.values(AIHOT_RESET_PROFILES).some((p) => p.url === l.url),
       )
