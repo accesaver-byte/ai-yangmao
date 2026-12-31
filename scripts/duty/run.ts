@@ -114,7 +114,9 @@ function problemText(code: string) {
 }
 const safeRef = (item: DutyItem) =>
   /^(?:card|lead|offer):[a-z0-9_.:-]{1,100}$/i.test(item.ref) ? item.ref : item.kind;
-class IncompleteDecision extends Error {}
+class IncompleteDecision extends Error {
+  constructor(readonly rounds: number) { super(); }
+}
 function failure(error: unknown) {
   if (error instanceof JudgeUnavailable)
     return {
@@ -126,7 +128,7 @@ function failure(error: unknown) {
   if (error instanceof JudgeFailed) return { code: 'JudgeFailed', note: '模型回答失败或超时' };
   if (error instanceof DutyHttpError)
     return { code: 'DutyHttpError_' + error.status, note: '接口返回 ' + error.status };
-  if (error instanceof IncompleteDecision) return { code: 'IncompleteDecision', note: '提交三次仍未完成' };
+  if (error instanceof IncompleteDecision) return { code: 'IncompleteDecision', note: `提交 ${error.rounds} 次仍未完成` };
   if (error instanceof TypeError) return { code: 'TypeError', note: '连接或数据处理失败' };
   if (error instanceof Error && error.name === 'TimeoutError')
     return { code: 'TimeoutError', note: '请求超时' };
@@ -754,7 +756,10 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
         for (let round = 1; ; round++) {
           response = await api<Decision>('/decisions', body);
           if (!response.more) break;
-          if (round === (item.kind === 'lead' ? 5 : 3)) throw new IncompleteDecision();
+          // A new identity card reserves, resolves and fills the draft in three
+          // requests. Only a due draft with more=true needs a fourth to settle.
+          const settleCard = item.kind === 'card' && answer.verdict === 'new' && response.state === 'waiting';
+          if (round >= (item.kind === 'lead' ? 5 : settleCard ? 4 : 3)) throw new IncompleteDecision(round);
           if (expired()) return [];
         }
         if (['waiting', 'asked', 'done'].includes(response.state)) {

@@ -339,7 +339,7 @@ it('keeps only passages on the named official page', async () => {
   await f.run();
   expect(f.decisions[0].answer.snippets).toEqual(['new passage']);
 });
-it('repeats the exact same body up to three rounds, counting only completion', async () => {
+it('keeps the three-request bound for ordinary cards, counting only completion', async () => {
   for (const more of [false, true]) {
     const f = fixture([{ ...item('card', 'one'), sourceUrl: null }]);
     let n = 0;
@@ -347,6 +347,17 @@ it('repeats the exact same body up to three rounds, counting only completion', a
     expect((await f.run()).stats).toMatchObject({ calls: 1, parked: more ? 0 : 1, left: more ? 1 : 0 });
     expect(f.decisions).toEqual(Array(3).fill(f.decisions[0]));
   }
+});
+it('allows just one more identical request for an immediately due new card and stops if still incomplete', async () => {
+  const f = fixture([item('card', 'one')]);
+  f.judge.mockImplementation(async ({items}) => items.map(({item}) => ({
+    ...parked(item.ref), verdict: 'new' as const, officialUrl: item.sourceUrl, snippets: ['new passage'],
+    fields: { title: '应用试用', type: 'trial', valueText: '免费体验' } as any,
+  })));
+  f.decide.mockImplementation(() => ({ state: 'waiting', problems: [], more: true }));
+  expect(await f.run()).toMatchObject({ note: '提交 4 次仍未完成', stats: { calls: 1, left: 1, done: 0, waiting: 0 } });
+  expect(f.decisions).toHaveLength(4);
+  expect(f.decisions.every(body => body === f.decisions[0])).toBe(true);
 });
 it('does not drop earlier submissions in a partially failed batch', async () => {
   const f = fixture([item('card', 'a'), item('card', 'b'), item('card', 'c'), item('lead', 'after')]);

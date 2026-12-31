@@ -889,3 +889,33 @@ it('compares a WorkBuddy lead under its registered alias and parks unsupported n
     f.sqlite.close();
   }
 });
+
+it('settles an urgent new identity card before the same run ends, using one judgment and four bounded requests',async()=>{
+ const f=fixture();
+ vi.useFakeTimers({toFake:['Date']});
+ vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+ try {
+  const {api,rounds}=localRoutes(f);
+  const grant='New accounts get 10 USD of free API credits through Dec 31, 2026. Sign up to claim.';
+  const fresh=await f.seed('urgent','identity',{models:[],claimEnd:'2026-12-31',endKind:'date'});
+  const read=pageReader(async address=>({
+   text:grant+' All new accounts qualify. '+'Official terms. '.repeat(16),
+   originalUrl:address,finalUrl:address,fetchedUrl:address,via:'direct',sourceVerified:true,
+  }));
+  const judge:Judge=async ({items})=>items.map(({item})=>dutyAnswer.parse({
+   ...parked(item.ref),verdict:'new',officialUrl:item.sourceUrl,snippets:[grant],
+   fields:{...item.terms!,steps:['注册领取'],models:[],claimEnd:'2026-12-31',endKind:'date'},reason:'核实为独立的限时注册赠额',
+  }));
+  const log:string[]=[];
+  const result=await runDuty({api,judge,read,now:Date.now,log:line=>log.push(line)}, {minutes:75,maxCalls:3,backfill:0});
+  expect({rounds:rounds.get('card:'+fresh.taskId),log:log.filter(x=>x.includes('error'))}).toEqual({rounds:4,log:[]});
+  expect(result).toMatchObject({ok:true,note:null,stats:{seen:1,calls:1,done:1,waiting:0,left:0}});
+  expect(f.sqlite.prepare('select o.review_state,d.state from offers o join duty_decisions d on d.offer_id=o.id').all())
+   .toEqual([{review_state:'approved',state:'done'}]);
+  expect(f.sqlite.prepare("select count(*) n from review_decisions where action='approve' and actor='policy:duty-v1'").get()).toEqual({n:1});
+ } finally {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  f.sqlite.close();
+ }
+});
