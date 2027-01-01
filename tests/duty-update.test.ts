@@ -55,7 +55,7 @@ it('waits for an extension when the quoted model ID did not actually change the 
 });
 it.each([
   ['unchanged deadline', { claimEnd: oldDay }, 'waiting'],
-  ['changed validity', { creditValidity: '有效至 2027-12-01' }, 'asked'],
+  ['added personal validity', { creditValidity: '积分有效至 2027-12-01' }, 'waiting'],
   ['changed date in copy', { valueText: base.valueText + '，有效至 2027-12-01' }, 'asked'],
 ] as const)('uses the final fields for a model addition with a quoted %s', async (_, fields, state) => {
   const r = await change(
@@ -352,7 +352,7 @@ it('does not treat an eligibility count as the number of models', async () => {
 
 const claimQuote = 'Open the console and select Claim credits.';
 const stepsChange = () =>
-  change({ steps: ['打开控制台', '点击领取'] }, claimQuote, ['claim'], { steps: ['进入控制台领取'] });
+  change({ steps: ['打开控制台', '点击领取', '仅限学生'] }, claimQuote + ' 仅限学生。', ['claim'], { steps: ['进入控制台领取'] });
 it('waits for a steps-only rewrite, previews it, settles it and restores the original steps', async () => {
   expect(await submit(f, await stepsChange())).toMatchObject({ state: 'waiting' });
   expect(detail()).toMatchObject({ lowRisk: true, lowRiskKind: 'steps' });
@@ -368,7 +368,7 @@ it('waits for a steps-only rewrite, previews it, settles it and restores the ori
   await f.call('runs', { runId: 'next' });
   expect((await f.call('settle', { runId: 'next' })).body.published).toBe(1);
   const steps = () => JSON.parse(row('select steps from offers').steps);
-  expect(steps()).toEqual(['打开控制台', '点击领取']);
+  expect(steps()).toEqual(['打开控制台', '点击领取', '仅限学生']);
   for (let i = 0; i < 4 && decision().state !== 'undone'; i++) await undoDuty(f.db, d.id, 'owner');
   expect(steps()).toEqual(['进入控制台领取']);
   expect(decision()).toMatchObject({ state: 'undone', outcome: 'wrong' });
@@ -439,7 +439,7 @@ const conditions = [
   'non-commercial use only',
 ];
 it.each(conditions.flatMap((condition, i) => ['add', 'remove'].map((direction) => [direction, condition, i] as const)))(
-  'asks before %s of the condition %s',
+  'asks before unsupported %s of the condition %s',
   async (direction, condition, i) => {
     const key = (['title', 'valueText', 'steps'] as const)[i % 3];
     const fields = (withCondition: boolean) => {
@@ -464,7 +464,6 @@ const changedFacts = [
   ['不限量', '有调用上限'],
   ['充值 10 元送 20 积分', '充值 20 元送 10 积分'],
   ['每天 10 次，最多 20 次', '每天 20 次，最多 10 次'],
-  ['每月 10 次', '每月 10 次，每次 10 秒'],
   ['仅限美国用户', '仅限英国用户'],
   ['充值 10 元', '赠送 10 元'],
 ];
@@ -502,7 +501,6 @@ it.each([
   ['只面向加拿大用户', '只面向德国用户'],
   ['开通后有 10 枚金币', '开通后有 10 枚银币'],
   ['可领 10 美元', '售价 10 美元'],
-  ['免费 10 次', '免费 10 次，达标后才能继续'],
   ['活动赠送 10 美元', '不赠送 10 美元'],
 ])('does not hide a changed condition or quantity in the description: %s', async (before, after) => {
   const r = await change({ valueText: after }, 'Official change. ' + after, ['claim'], { valueText: before });
@@ -512,10 +510,6 @@ it.each([
   ['赠送十美元', '赠送二十美元'],
   ['每月 10 美元，100 积分', '10 美元，每月 100 积分'],
   ['10 美元', '最高 10 美元'],
-  ['10 美元', '10 美元，自动续期'],
-  ['完成注册', '完成注册并验证手机'],
-  ['打开控制台', '打开控制台，用公司邮箱登录'],
-  ['领取奖励', '领取奖励，限一份'],
 ])('keeps ambiguous terms with the owner: %s → %s', async (before, after) => {
   const r = await change({ steps: [after] }, 'Official change. ' + after, ['claim'], { steps: [before] });
   expect(await submit(f, r)).toMatchObject({ state: 'asked' });
@@ -535,10 +529,7 @@ it.each([
   ['10 次/日', '10 次/月'],
   ['10 USD per month', '10 USD per year'],
   ['Get ten credits', 'Get twenty credits'],
-  ['Get 10 credits', 'Get 10 credits, once per account'],
   ['Once per user', 'Once per account'],
-  ['使用 API', '使用 API，不得商用'],
-  ['请点击获取奖励', '请点击获取奖励，验证电话号码'],
 ])('keeps rates and conditions in step copy: %s → %s', async (before, after) => {
   const r = await change({ steps: [after] }, 'Official change. ' + after, ['claim'], { steps: [before] });
   expect(await submit(f, r)).toMatchObject({ state: 'asked' });
@@ -550,4 +541,129 @@ it.each(['Nova 仅限会员', 'Nova 10 USD'])('does not mask a new restriction o
     'New listing: ' + name, ['models'],
   );
   expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+});
+
+it.each([
+  ['audience', '仅限学生'],
+  ['claim', '领取时需绑定信用卡'],
+  ['amount', '每日最多 5 次'],
+  ['amount', '另外赠送 60 积分'],
+  ['deadline', '加赠积分于 2027-09-01 发放'],
+  ['audience', '自动续期'],
+  ['audience', '用公司邮箱登录'],
+  ['audience', '限一份'],
+  ['audience', '不得商用'],
+  ['claim', '验证电话号码'],
+  ['amount', '每次 10 秒'],
+] as const)('waits for a supported addition to the original terms: %s %s', async (aspect, added) => {
+  const r = await change({ valueText: base.valueText + '，' + added }, '活动规则。' + added, [aspect]);
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  expect(detail().lowRisk).toBe(true);
+});
+it('accepts a quoted limit in an extra step and a new personal validity', async () => {
+  const r = await change(
+    { steps: ['点击领取', '每次 10 秒'], creditValidity: '积分到账后 30 天有效' },
+    '点击领取。每次 10 秒。积分到账后 30 天有效。', ['claim', 'deadline'], { steps: ['点击领取'] },
+  );
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  expect(detail().lowRiskKind).toContain('validity');
+  expect((await listDuty(f.db, 7))[0].line).toContain('有效期');
+});
+it('allows a condition to move to the steps and a duration to move to validity', async () => {
+  const r = await change(
+    { valueText: '赠送 10 美元', steps: ['仅限学生'], creditValidity: '到账后 30 天有效' },
+    '活动说明。仅限学生。到账后 30 天有效。', ['audience', 'claim', 'deadline'],
+    { valueText: '仅限学生，赠送 10 美元。到账后 30 天有效' },
+  );
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+});
+it.each([
+  ['不用绑卡', '需绑卡'], ['可商用', '不可商用'], ['不可商用', '可商用'],
+  ['60 次', '180 次'], ['赠送 5 美元', '赠送 1 美元'], ['10 calls per month', '10 calls per day'],
+  ['每月 60 积分', '每月 60 积分，另写每月 180 积分'], ['赠送 5 美元', '赠送 5 美元，赠送 1 美元'],
+  ['无需绑卡', '无需绑卡，需绑卡'], ['可商用', '可商用，不可商用'],
+  ['每月 60 积分，不含视频', '每月 60 积分'], ['每月 60 积分，仅限学生', '每月 60 积分，教师可领'],
+  ['免费使用', '免费使用，活动截止 2027-09-01'],
+  ['赠送 60 积分，2027-10-01 到账', '赠送 60 积分，2027-10-15 到账'],
+])('asks even with a quote for a replacement or contradiction: %s → %s', async (before, after) => {
+  const r = await change({valueText:after}, '活动条款。' + after, ['amount'], {valueText:before});
+  expect(await submit(f,r)).toMatchObject({state:'asked'});
+});
+it('holds a first offer-wide deadline hidden in steps', async () => {
+  const r = await change({ steps: ['须在 2027-10-01 前领取'] }, '须在 2027-10-01 前领取。', ['claim'],
+    {claimEnd:null, endKind:'unknown'});
+  expect(await submit(f,r)).toMatchObject({state:'asked'});
+});
+it('keeps the only visible amount in headline copy', async () => {
+  const r = await change({ valueText: '注册后领取', steps: ['注册赠送 10 美元'] }, '注册赠送 10 美元。', ['claim'],
+    { valueText: '注册赠送 10 美元' });
+  expect(await submit(f,r)).toMatchObject({state:'asked'});
+});
+it.each(['每日最多 5 次', '仅限学生', '加赠积分于 2027-09-01 到账'])('does not use unrelated page text to prove %s', async added => {
+  const r = await change({ steps: ['点击领取', added] }, claimQuote, ['claim']);
+  r.pages[0].sourceText += '\n' + added;
+  r.pages[0].sourceFetch.contentHash = await sha256(r.pages[0].sourceText);
+  expect(await submit(f,r)).toMatchObject({state:'asked'});
+});
+it('does not turn a changed availability into an addition', async () => {
+  const r = await change({ title: '注册 API 赠额，限量开放' }, '注册 API 赠额，限量开放', ['available']);
+  expect(await submit(f,r)).toMatchObject({state:'asked'});
+});
+
+it.each([
+  ['每月 10 次', '每月 10 次，每日 10 次'],
+  ['赠送 60 积分', '赠送 60 积分，另写 180 credits'],
+  ['无需绑卡', '无需绑卡，必须绑定信用卡'],
+  ['可商用', '可商用，仅限非商业用途'],
+  ['免费申请', '免费申请，活动有效期至 2027-09-01'],
+  ['每月 10 美元', '每月 10 美元，每月 $5'],
+  ['不用绑卡', '不用绑卡，需绑定信用卡'],
+  ['可商用', '可商用，禁止商用'],
+  ['赠送 10 美元', '赠送 10 美元，活动至 2027-09-01 结束并发放奖励'],
+])('holds a conflicting or global addition: %s → %s', async (before, after) => {
+  const r = await change({ valueText: after }, '活动规则。' + after, ['claim'], { valueText: before });
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+});
+it.each([
+  ['仅限学生', 'Students only.'],
+  ['每日最多 5 次', 'Up to 5 requests per day.'],
+  ['另享 2 周免费试用', 'New users get a 2-week free trial.'],
+])('accepts an unambiguous quoted addition: %s', async (detail, quote) => {
+  const before = '新用户可领取 10 美元';
+  const r = await change({valueText: before + '。' + detail}, quote, ['audience'], {valueText:before});
+  expect(await submit(f,r)).toMatchObject({state:'waiting'});
+});
+it('does not accept a quote cut out of a negative or a larger number', async () => {
+  const r = await change({ valueText: base.valueText + '，可商用并转售成品' }, '可商用并转售成品', ['claim']);
+  r.pages[0].sourceText = '不可商用并转售成品';
+  r.pages[0].sourceFetch.contentHash = await sha256(r.pages[0].sourceText);
+  expect(await submit(f,r)).toMatchObject({state:'asked'});
+});
+it('checks the detail against a snippet even when it is absent from the aspect quote', async () => {
+  const r = await change({ steps: ['每人限领一次'] }, claimQuote, ['claim']);
+  const snippet = '活动要求。每人限领一次。';
+  r.answer.snippets.push(snippet);
+  r.pages[0].sourceText += '\n' + snippet;
+  r.pages[0].sourceFetch.contentHash = await sha256(r.pages[0].sourceText);
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+});
+it('does not accept a new restriction proven only by a secondary page', async () => {
+  const quote = 'Free models include Nova.';
+  const r = await change({ valueText: base.valueText + '，仅限学生' }, quote, ['claim'], {}, url + '/catalog');
+  const snippet = '活动细则。仅限学生。';
+  r.answer.snippets.push(snippet);
+  r.pages[0].sourceText += '\n' + snippet;
+  r.pages[0].sourceFetch.contentHash = await sha256(r.pages[0].sourceText);
+  await second(r, quote, 'direct');
+  Object.assign(r.pages[1].sourceFetch, { originalUrl: url, finalUrl: url, fetchedUrl: url });
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+});
+it('requires proof for a condition embedded in an instruction', async () => {
+  const r = await change({steps:['登录后验证学校邮箱']}, claimQuote, ['claim']);
+  expect(await submit(f, r)).toMatchObject({state:'asked'});
+});
+it('supports a newly disclosed audience alongside an already visible amount', async () => {
+  const r = await change({valueText: '仅限学生。注册赠送 10 美元'}, '仅限学生。注册赠送 10 美元', ['audience'],
+    {valueText:'注册赠送 10 美元'});
+  expect(await submit(f, r)).toMatchObject({state:'waiting'});
 });

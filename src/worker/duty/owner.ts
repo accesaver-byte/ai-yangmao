@@ -27,7 +27,7 @@ type Decision = {
 function wordingChanges({ lowRiskKind, previous, fields }: Detail) {
   if (!lowRiskKind || !previous || !fields) return [];
   const text = (v: unknown) => Array.from((Array.isArray(v) ? v.join('、') : String(v ?? '')).replace(/\s+/g, ' '));
-  const labels = { title: '标题', valueText: '权益', steps: '步骤' };
+  const labels = { title: '标题', valueText: '权益', creditValidity: '有效期', steps: '步骤' };
   return (Object.keys(labels) as (keyof typeof labels)[]).flatMap(key => {
     if (!(key in fields)) return [];
     const before = text(previous[key]), after = text(fields[key]);
