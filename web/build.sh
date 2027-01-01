@@ -16,7 +16,11 @@ rm -f public/vendor/echarts.min.js
 } > public/index.html
 node --input-type=module -e 'import { build } from "esbuild"; await build({entryPoints:["src/shared/membership.ts"],bundle:true,format:"iife",globalName:"YMMembership",platform:"browser",outfile:"public/membership-core.js"});'
 node --input-type=module -e 'import { build } from "esbuild"; await build({entryPoints:["src/shared/model-names.ts"],bundle:true,format:"iife",globalName:"YMModels",platform:"browser",outfile:"public/model-names.js"});'
-cat web/src/data.js web/src/membership.js web/src/urgent-review.js web/src/votes.js web/src/subscribe.js web/src/app.js > public/app.js
+{
+  cat web/src/data.js web/src/membership.js web/src/urgent-review.js web/src/votes.js web/src/subscribe.js
+  node_modules/.bin/esbuild src/shared/offer-ref.ts --bundle --format=iife --global-name=YMOfferRef --platform=browser
+  cat web/src/app.js
+} > public/app.js
 cp node_modules/echarts/dist/echarts.min.js public/lib/echarts.min.js
 node web/build-pages.mjs
 cp web/src/theme.js public/theme.js

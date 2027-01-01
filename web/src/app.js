@@ -93,6 +93,7 @@ function prepare() {
   OFFERS = OFFERS.filter(o => PMAP[o.p]);
   OFFERS.forEach(o => { o.plat = PMAP[o.p]; });
   OMAP = Object.fromEntries(OFFERS.map(o => [o.id, o]));
+  ALL_INDEX = null; // 条目或会员目录补齐后，在下次显示“全部羊毛”时重建。
   Object.assign(C, migrateMembershipPreferences(C));
   LS.set('ym-cond', C);
   LAST_OK = (META.lastCollectedAt ?? META.lastSuccessfulCollect) ? new Date(META.lastCollectedAt ?? META.lastSuccessfulCollect) : null;
@@ -596,36 +597,46 @@ function ribbon() {
 function ocard(o, hidden = false) {
   const [frac, col] = barOf(o), track = frac == null ? '<div class="bar unknown" aria-hidden="true"></div>' : `<div class="bar" aria-hidden="true"><i style="width:${(frac * 100).toFixed(0)}%;background:${col}"></i></div>`;
   return `<article class="ocard"${hidden ? ' hidden' : ''}>
-    <a class="stretch" href="#offer-${o.id}" aria-label="${esc(o.t)}"></a>
+    <a class="stretch" href="#offer-${esc(o.id)}" aria-label="${esc(o.t)}"></a>
     <div class="oc-top">${etag(o.ty)}${stChip(o)}${barrierChip(o)}</div>
     <div style="min-width:0"><p class="oc-title">${esc(o.t)}</p><div class="oc-plat">${esc(o.plat.name)} · ${CLAIM[o.c]}</div><div class="oc-val">${valLabel(o)}</div>${hasDisplayValue(o) && valueAssumption(o) ? `<div class="small muted value-assumption">${esc(valueAssumption(o))}</div>` : ''}</div>
     ${miniRadar(o)}
     <div class="oc-foot">
       ${track}
-      <div class="oc-meta"><span>${leftText(o)}</span><span class="row" style="gap:6px"><span class="score" title="${valueNumber(o) == null ? '价值未计入，按其余五项计算' : '六项薅度分'}">${score(o)}<small>薅度${valueNumber(o) == null ? ' · 5项' : ''}</small></span><button class="cmp" type="button" data-cmp="${o.id}" aria-pressed="${CMP.includes(o.id)}">对比</button></span></div>
+      <div class="oc-meta"><span>${leftText(o)}</span><span class="row" style="gap:6px"><span class="score" title="${valueNumber(o) == null ? '价值未计入，按其余五项计算' : '六项薅度分'}">${score(o)}<small>薅度${valueNumber(o) == null ? ' · 5项' : ''}</small></span><button class="cmp" type="button" data-cmp="${esc(o.id)}" aria-pressed="${CMP.includes(o.id)}">对比</button></span></div>
       ${reqChips(o)}
       ${offerVotes.card(o)}
     </div>
   </article>`;
 }
 /**
- * Long card walls show a page at a time. All cards are rendered (filters, compare state and links keep working)
- * and the rest are revealed in steps; the opened count is kept per page so the 5-minute refresh does not collapse it.
+ * Long card walls show a page at a time. Search results change frequently, so their container keeps
+ * the list and renders only the opened pages. The 5-minute refresh preserves the opened count.
  */
 const CARD_PAGE = 24, CARD_SHOWN = new Map();
 let CARD_WALL_SEQ = 0;
 const moreCardsLabel = (next, left) => `再显示 ${next} 条（还有 ${left} 条）`;
-function ocards(list, page = CARD_PAGE) {
+function ocards(list, page = CARD_PAGE, container = null) {
+  if (container) container.offers = list;
   if (!list.length) return emptySheep('这里暂时没有羊毛。');
-  const key = `${location.hash}|${CARD_WALL_SEQ++}`, shown = Math.max(page, CARD_SHOWN.get(key) || 0), left = list.length - shown;
-  return `<div class="ocards">${list.map((o, i) => ocard(o, i >= shown)).join('')}</div>${left > 0 ? `<button class="btn more-cards" type="button" data-more-cards="${esc(key)}" data-page="${page}">${moreCardsLabel(Math.min(page, left), left)}</button>` : ''}`;
+  const key = container?.id || `${location.hash}|${CARD_WALL_SEQ++}`, shown = Math.max(page, CARD_SHOWN.get(key) || 0), left = list.length - shown;
+  const cards = container ? list.slice(0, shown) : list;
+  return `<div class="ocards">${cards.map((o, i) => ocard(o, i >= shown)).join('')}</div>${left > 0 ? `<button class="btn more-cards" type="button" data-more-cards="${esc(key)}" data-page="${page}">${moreCardsLabel(Math.min(page, left), left)}</button>` : ''}`;
 }
 function showMoreCards(button) {
   const wall = button.previousElementSibling, page = +button.dataset.page;
-  const hidden = [...wall.children].filter(card => card.hasAttribute('hidden'));
-  hidden.slice(0, page).forEach(card => card.removeAttribute('hidden'));
-  CARD_SHOWN.set(button.dataset.moreCards, wall.children.length - Math.max(0, hidden.length - page));
-  const left = hidden.length - page;
+  const list = wall.parentElement.offers;
+  let left;
+  if (list) {
+    const start = wall.children.length;
+    wall.insertAdjacentHTML('beforeend', list.slice(start, start + page).map(o => ocard(o)).join(''));
+    left = list.length - wall.children.length;
+  } else {
+    const hidden = [...wall.children].filter(card => card.hasAttribute('hidden'));
+    hidden.slice(0, page).forEach(card => card.removeAttribute('hidden'));
+    left = Math.max(0, hidden.length - page);
+  }
+  CARD_SHOWN.set(button.dataset.moreCards, (list || wall.children).length - left);
   if (left > 0) button.textContent = moreCardsLabel(Math.min(page, left), left); else button.remove();
 }
 function orow(o, when) {
@@ -876,10 +887,33 @@ function pTimeline() {
 }
 
 /* ---------- 全部 ---------- */
-const defaultAllF = () => ({ ty: '', m: '', c: '', p: '', st: 'claimable', req: '', value: '', sort: 'score' });
+const defaultAllF = () => ({ q: '', showHidden: false, ty: '', m: '', c: '', p: '', st: 'claimable', req: '', value: '', sort: 'score' });
 let ALLF = defaultAllF();
-function filtered() {
-  let list = view(OFFERS.slice());
+let ALL_INDEX = null;
+const searchKey = s => s.normalize('NFKC').toLowerCase().replace(/[\s\p{P}−]+/gu, '');
+function indexOffer(o) {
+  // 只列公开字段。各字段之间保留分隔符，避免首尾拼成一个关键词。
+  const fields = values => values.filter(Boolean).map(searchKey).join('\n');
+  const p = o.plat, quotes = o.evidence?.excerpts;
+  const membership = membershipRequirementOf(o);
+  const requirements = o.r.map(r => {
+    const [key, ...detail] = r.split(':');
+    return [REQ[key], ...detail].join(':');
+  });
+  return {
+    offer: o, id: o.id.normalize('NFKC').toLowerCase(), code: YMOfferRef.shortCode(o.id),
+    groups: [
+      searchKey(o.t),
+      fields([p.name, p.company, ...(p.aliases || []), ...o.models.flatMap(YMModels.modelLabels)]),
+      fields([TYPES[o.ty].l, ...o.m.map(m => MODAL[m]), CLAIM[o.c], AUD[o.aud], o.v, ...requirements,
+        membership.status !== 'not_required' && YMMembership.formatMembership(membership, MEMBERSHIP_CATALOG),
+        o.val, ...(o.steps.length ? o.steps : STEPS[o.c] || []), ...o.tags, o.note, ...(o.evidence?.cautions || []),
+        quotes?.benefit, quotes?.eligibility, quotes?.claim, quotes?.validity]),
+    ],
+  };
+}
+function filtered(offers = OFFERS) {
+  let list = view(offers.slice());
   const f = ALLF;
   if (f.ty) list = list.filter(o => o.ty === f.ty);
   if (f.m) list = list.filter(o => o.m.includes(f.m));
@@ -895,13 +929,47 @@ function filtered() {
   if (f.req === 'nooversea') list = list.filter(o => !has(o, ['phone', 'card', 'net']));
   if (f.req === 'nopay') list = list.filter(o => !has(o, ['pay', 'member']));
   if (f.req === 'special') list = list.filter(o => has(o, ['student', 'biz', 'invite', 'targeted']));
+  return sortAll(list);
+}
+function sortAll(list) {
   const endKey = o => o.ek === 'date' ? o.e : isLimited(o) ? 500 : 900;
-  const sorters = { score: (a, b) => score(b) - score(a), new: (a, b) => b.fs - a.fs, end: (a, b) => endKey(a) - endKey(b), value: valueSort };
-  return list.sort(sorters[f.sort]);
+  if (ALLF.sort === 'score') {
+    const scores = new Map(list.map(o => [o, score(o)]));
+    return list.sort((a, b) => scores.get(b) - scores.get(a));
+  }
+  const sorters = { new: (a, b) => b.fs - a.fs, end: (a, b) => endKey(a) - endKey(b), value: valueSort };
+  return list.sort(sorters[ALLF.sort]);
+}
+function allResults() {
+  ALL_INDEX ??= OFFERS.map(indexOffer);
+  const q = ALLF.q.normalize('NFKC').trim();
+  if (!q) return { list: filtered(ALL_INDEX.map(item => item.offer)) };
+  const ref = YMOfferRef.offerRefFromInput(q).toLowerCase();
+  const words = q.split(/\s+/).map(searchKey).filter(Boolean);
+  const exact = [], ranks = new Map();
+  for (const { offer, id, code, groups } of ALL_INDEX) {
+    if (id === ref || code === ref) { exact.push(offer); continue; }
+    // 多词按能覆盖全部词的最高优先级分组，组内保留所选排序。
+    let rank = 0;
+    if (words.length && words.every(word => {
+      const i = groups.findIndex(text => text.includes(word));
+      rank = Math.max(rank, i);
+      return i !== -1;
+    })) ranks.set(offer, rank);
+  }
+  const keywords = [...ranks.keys()];
+  const matches = ALLF.showHidden ? sortAll(keywords) : filtered(keywords);
+  matches.sort((a, b) => ranks.get(a) - ranks.get(b));
+  return { list: sortAll(exact).concat(matches), exact: exact.length, hidden: keywords.length - matches.length };
 }
 function pAll() {
   const sel = (id, label, opts) => `<label class="field" for="${id}">${label}<select id="${id}" data-f="${id.slice(2)}">${opts.map(([v, l]) => `<option value="${v}" ${ALLF[id.slice(2)] === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
-  main().innerHTML = ribbon() + ph('全部羊毛', '筛选、排序，或者勾几条放在一起对比。') + `
+  main().innerHTML = ribbon() + ph('全部羊毛', '搜索、筛选，或者勾几条放在一起对比。') + `
+  <div class="all-search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+    <input type="search" id="allQ" aria-label="搜索全部羊毛" placeholder="搜标题、平台、模型、内容或 4 位编号" value="${esc(ALLF.q)}" autocomplete="off" enterkeyhint="search">
+    <button type="button" id="clearQ" aria-label="清空搜索">×</button>
+  </div>
   <div class="filters">
     ${sel('f-ty', '类型', [['', '全部类型'], ...Object.entries(TYPES).map(([k, v]) => [k, v.l])])}
     ${sel('f-m', '模态', [['', '全部模态'], ...Object.entries(MODAL)])}
@@ -911,11 +979,48 @@ function pAll() {
     ${sel('f-st', '状态', [['claimable', '现在或即将可领'], ['', '全部状态'], ['active', '进行中'], ['ending', '即将结束'], ['upcoming', '未开始'], ['standing', '常驻'], ['ended', '已结束']])}
     ${sel('f-value', '估值方法', [['', '全部方法'], ['official', '仅看官方价值'], ['scenario', '用量估算'], ['unknown', '价值待定']])}
   </div>
-  <div class="row small muted" data-results-bar style="justify-content:space-between;margin-bottom:10px"><span id="allCount"></span><span class="row" style="gap:8px"><label class="row" for="f-sort" style="gap:6px">排序<select id="f-sort" data-f="sort" style="width:auto">${[['score', '薅度分高'], ['new', '新上架'], ['end', '快截止'], ['value', '月度参考价值高']].map(([v, l]) => `<option value="${v}" ${ALLF.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><button class="btn sm" type="button" id="resetF">清空筛选</button></span></div>
+  <div class="row small muted" data-results-bar style="justify-content:space-between;margin-bottom:10px">
+    <span class="row"><span id="allCount" role="status" aria-live="polite" aria-atomic="true"></span>
+      <button class="btn sm good" type="button" id="toggleHidden" hidden>显示全部匹配</button></span>
+    <span class="row" style="gap:8px"><label class="row" for="f-sort" style="gap:6px">排序<select id="f-sort" data-f="sort" style="width:auto">${[['score', '薅度分高'], ['new', '新上架'], ['end', '快截止'], ['value', '月度参考价值高']].map(([v, l]) => `<option value="${v}" ${ALLF.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label><button class="btn sm" type="button" id="resetF">清空筛选</button></span>
+  </div>
   <div id="allList"></div>`;
-  const draw = () => { const l = filtered(); $('#allCount').textContent = `共 ${l.length} 条${C.only ? '（已按你的条件过滤）' : ''}`; $('#allList').innerHTML = ocards(l); };
-  $$('[data-f]').forEach(s => s.addEventListener('change', () => { ALLF[s.dataset.f] = s.value; draw(); }));
-  $('#resetF').addEventListener('click', () => { ALLF = defaultAllF(); render(true); });
+  const input = $('#allQ'), toggle = $('#toggleHidden'), results = $('#allList');
+  let timer, composing = false;
+  const draw = () => {
+    clearTimeout(timer);
+    if (composing || !input.isConnected) return;
+    const { list, exact, hidden } = allResults();
+    const hint = ALLF.showHidden ? '（已忽略筛选）' : exact ? '（编号匹配不受筛选限制）' : C.only ? '（已按你的条件过滤）' : '';
+    $('#allCount').textContent = `共 ${list.length} 条${hint}${hidden ? `，另有 ${hidden} 条被筛选隐藏` : ''}`;
+    toggle.hidden = !hidden && !ALLF.showHidden;
+    toggle.textContent = ALLF.showHidden ? '恢复筛选' : '显示全部匹配';
+    results.innerHTML = !list.length && hidden ? '' : ocards(list, CARD_PAGE, results);
+  };
+  const resetSearchView = () => { ALLF.showHidden = false; CARD_SHOWN.delete(results.id); };
+  const search = event => {
+    clearTimeout(timer);
+    if (composing || event.isComposing) return;
+    ALLF.q = input.value;
+    resetSearchView();
+    timer = setTimeout(draw, 150);
+  };
+  input.addEventListener('compositionstart', () => { composing = true; clearTimeout(timer); });
+  input.addEventListener('compositionend', event => { composing = false; search(event); });
+  input.addEventListener('input', search);
+  $('#clearQ').addEventListener('click', () => {
+    input.value = ALLF.q = '';
+    resetSearchView();
+    draw();
+    input.focus();
+  });
+  toggle.addEventListener('click', () => { ALLF.showHidden = !ALLF.showHidden; draw(); });
+  $$('[data-f]').forEach(s => s.addEventListener('change', () => {
+    ALLF[s.dataset.f] = s.value;
+    if (s.dataset.f !== 'sort') resetSearchView();
+    draw();
+  }));
+  $('#resetF').addEventListener('click', () => { ALLF = defaultAllF(); resetSearchView(); render(true); });
   const platform = $('#f-p');
   let refreshing = false;
   const refresh = async () => {
@@ -1501,9 +1606,14 @@ function pOffer(id) {
   hist.sort((a, b) => b[0] - a[0]);
   const same = OFFERS.filter(x => x.p === o.p && x.id !== o.id);
   const wanted = MINE.want.includes(o.id), got = claimedThisMonth(o.id);
+  const code = YMOfferRef.shortCode(o.id);
   main().innerHTML = ribbon() + `<div class="crumb"><a href="${esc(offerReturnHash)}" data-offer-back>← 返回</a> / <a href="#platform-${o.p}">${esc(o.plat.name)}</a></div>
   <div class="dt-top">${etag(o.ty)}${stChip(o)}${barrierChip(o)}<span class="score" title="薅度分">${sc}<small>薅度</small></span></div>
   <h1 class="dt-title">${esc(o.t)}</h1>
+  <div class="row small offer-code">
+    <span>编号 <code data-offer-code>${esc(code)}</code></span>
+    <button type="button" class="btn sm" data-copy-code aria-label="复制编号 ${esc(code)}">复制编号</button>
+  </div>
   <div class="row" style="margin:6px 0 18px">
     ${officialUrl ? `<a class="btn pri" href="${esc(officialUrl)}" target="_blank" rel="noopener">打开官方页面 ↗</a>` : ''}
     <a class="btn" href="#subscribe-vendor-${encodeURIComponent(o.p)}">关注这家</a>
@@ -1547,6 +1657,10 @@ function pOffer(id) {
     </div>
   </div>
   ${same.length ? `<section>${secH(`${esc(o.plat.name)} 的其他羊毛`)}${ocards(same)}</section>` : ''}`;
+  $('[data-copy-code]').onclick = async () => {
+    try { await navigator.clipboard.writeText(code); toast('编号已复制'); }
+    catch { toast('请选中编号手动复制'); }
+  };
   $('[data-copy-offer]').onclick = async e => {
     const button = e.currentTarget, url = 'https://ai-yangmao.com/offer/' + encodeURIComponent(o.id);
     try { await navigator.clipboard.writeText(url); button.textContent = '已复制'; }

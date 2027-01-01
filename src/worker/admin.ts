@@ -43,7 +43,7 @@ import { officialTier, officialReviewDue } from '../shared/official-review';
 import { sameBenefit } from '../shared/dedupe';
 import { parseValuation } from '../shared/valuation';
 import {offerUrl} from '../shared/public-links';
-import { offerRefFromInput } from '../shared/offer-ref';
+import { offerRefFromInput, shortCode } from '../shared/offer-ref';
 import { sourceHealthReason, sourceUnhealthy } from '../shared/source-health';
 import type { Env } from './index';
 import { reconcileFastTrackJob, advanceFastTrack, completeFastTrack, createFastTrack, FastTrackError, fastTrackHeld, listFastTrack, retryFastTrack } from './fast-track';
@@ -56,12 +56,7 @@ export function monthlyModelCaps(env: Env) {
 const db = (env: Env) => drizzle(env.DB, { schema: s });
 const membershipCatalogGuard=(revision?:number)=>revision!=null?sql`EXISTS(SELECT 1 FROM membership_catalog WHERE id=1 AND revision=${revision})`:undefined;
 
-/** 4 位短码，方便在手机上回复（例如"通过 a3f9"）。 */
-export function shortCode(id: string): string {
-  let h = 2166136261;
-  for (const ch of id) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
-  return (h >>> 0).toString(36).padStart(4, '0').slice(-4);
-}
+export { shortCode };
 
 const md = (d: string) => `${Number(d.slice(5, 7))}月${Number(d.slice(8, 10))}日`;
 function endText(o: OfferRow) {
