@@ -4,6 +4,8 @@ import { withMembershipFacts } from '../../shared/identity/membership';
 import { membershipSchema } from '../../shared/membership';
 import { recordLead, checkListingLead, linkListing } from './lead';
 import { dutyStage } from './stage';
+import { lowRiskUpdate } from './low-risk';
+import { reconcileDates } from '../../shared/duty-dates';
 import { settle } from './settle';
 import { z } from 'zod';
 import { drizzle } from 'drizzle-orm/d1';
@@ -78,6 +80,8 @@ export type Detail = {
   linked?: string;
   originalLead?: unknown;
   reuse?: boolean;
+  lowRisk?: boolean;
+  zoneUnconfirmed?: boolean;
 };
 type Row = {
   id: string;
@@ -476,6 +480,15 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
       const matches = otherVendors.filter(e=>problems.includes('similar_unexplained:'+e.id));
       return {...refuse(...problems), ...(matches.length ? {otherVendors:matches} : {})};
     }
+    const old = edit && target && official && v ? await drizzle(db).select().from(offers).where(eq(offers.id, target.id)).get() : null;
+    const dates = target && official && a.verdict === 'update'
+      ? reconcileDates(target, a, checked.filter(p => p.official && page(p.url) === page(official.url) &&
+          page(p.proof.finalUrl) === page(official.proof.finalUrl)), old?.evidence.excerpts.validity)
+      : undefined;
+    if (dates?.unconfirmed) {
+      d.zoneUnconfirmed = true;
+      a.reason += ' 日期相差一天，时区未确认。';
+    }
     const sourceTz = a.fields?.sourceTz || target?.terms.sourceTz || 'UTC';
     const end = dutyDeadline(a.fields?.claimEnd, sourceTz);
     if (fresh && end && +end < Date.now()) return refuse('ended_already');
@@ -516,7 +529,6 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
           evidenceUrls: [evidence.url],
         };
       }
-      const old = edit && target ? await drizzle(db).select().from(offers).where(eq(offers.id, target.id)).get() : null;
       const base = edit ? target?.terms : moved ? null : i.terms;
       if (fresh || ['type', 'endKind', 'claimEnd'].some((k) => Object.hasOwn(changes, k))) {
         if (
@@ -683,9 +695,14 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
         if (!target || target.status === 'pending') return refuse('entry_unknown');
         if (!old || old.updatedAt !== (i.kind === 'offer' ? i.revision : old.updatedAt)) return dropped;
         if (!Object.keys(d.fields).some((key) => key !== 'evidence')) {
-          if (i.kind !== 'offer') return refuse('nothing_changed');
+          if (i.kind !== 'offer' && !dates?.ignored.size) return refuse('nothing_changed');
           a.verdict = 'same';
           a.reason = '整理后没有变化。';
+          if (i.kind !== 'offer') {
+            a.explained.push(...Array.from(dates!.ignored, fact => ({ fact, why: '核对同页时区，日期仅显示不同' })));
+            const errors = checkAnswer({ item: i, answer: a, entries, pages: checked, today: now.slice(0, 10) });
+            if (errors.length) return refuse(...errors);
+          }
           delete d.fields;
         } else {
           d.baseline = old.updatedAt;
@@ -705,10 +722,11 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
             .first();
           const refused = await db
             .prepare(
-              `select json_extract(d.detail_json,'$.fields') fields from duty_decisions d left join review_tasks t on t.id=d.task_id left join review_decisions r on r.id=t.decision_id where d.offer_id=? and d.verdict in ('update','ended') and (d.state='undone' or r.action='reject')`,
+              `select json_extract(d.detail_json,'$.fields') fields,d.state from duty_decisions d left join review_tasks t on t.id=d.task_id left join review_decisions r on r.id=t.decision_id where d.offer_id=?1 and d.verdict in ('update','ended') and (d.state='undone' or r.action='reject')
+               union all select null,state from auto_term_updates where offer_id=?1 and candidate_id is not null and state='undone'`,
             )
             .bind(target.id)
-            .all<{ fields: string }>();
+            .all<{ fields: string | null; state: string }>();
           const comparable = ({ evidence, ...rest }: Record<string, unknown>) => stableJson(rest);
           state = 'asked';
           if (restricted) {
@@ -725,14 +743,18 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
               task = open.id;
               rev = open.revision;
             }
+          } else {
+            const undone = refused.results.some(row => row.state === 'undone');
+            d.lowRisk = !undone && !d.zoneUnconfirmed && lowRiskUpdate(target, a, d.fields);
+            const stage = await dutyStage(db);
+            if (!d.zoneUnconfirmed && !undone && (d.lowRisk ? !stage.lowRiskBrake : stage.updates === 'wait')) {
+              state = 'waiting';
+              due = new Date(Date.now() + 72000000).toISOString();
+            }
           }
         }
       }
     }
-  }
-  if (state === 'asked' && !d.reuse && (await dutyStage(db)).updates === 'wait') {
-    state = 'waiting';
-    due = new Date(Date.now() + 72000000).toISOString();
   }
   const exempt = state === 'parked' || state === 'asked' || (i.kind === 'offer' && a.verdict === 'same');
   // Preserve the exemption while the reservation is 'dropped' and after owner approval.

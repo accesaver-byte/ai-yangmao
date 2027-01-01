@@ -164,3 +164,4 @@
 - requirements：net 国外厂商和国内厂商的国际版都要写，写了它就不写 none；none 只用于国内产品且没有任何门槛；phone 海外手机号；card 海外信用卡；国外产品需要付款或验证付款方式就要写，支持 Apple Pay、Google Pay 也照写；student 学生或教师；biz 企业；realname 实名；invite 受限邀请码；targeted 定向发放，只有被选中的账号看得到入口（只限部分国家不算，写进 valueText）。
 - 要会员才能领且目录里有对应套餐的，用 membership 选产品和套餐，不要重复写进 requirements。
 - claimStart、claimEnd 照官方原文，时区填 sourceTz。只有日期写 YYYY-MM-DD；写了领取或使用的截止时刻，claimEnd 填带时区的 ISO，不要只写进 creditValidity。没写填 null。endKind 有截止日填 date，长期填 standing，不清楚填 unknown。个人到账后有效期不算截止日。有截止日的常驻福利或申请计划，type 填 free。
+- 核对 claimEnd、标题、权益描述和有效期里的日期。两边都有时区时换算到同一时区，同一时刻算 `same`。相差一天且任一边缺时区时，保留完整引文供程序对照直读和阅读器。同页仍有旧日期就沿用，两边都写新日期才确认变更。另有真实变化时只改那些内容。

@@ -40,7 +40,7 @@ function decisionLine(row: Decision, d: Detail) {
   })
     .join('；')
     .replace(/[\r\n]+/g, ' ');
-  return row.line_zh + (changes ? '｜' + Array.from(changes).slice(0, 60).join('') : '');
+  return row.line_zh + (d.zoneUnconfirmed ? '｜时区未确认' : '') + (changes ? '｜' + Array.from(changes).slice(0, 60).join('') : '');
 }
 // Both queries order newest first, with insertion order breaking timestamp ties.
 // Keep the full history for settlement and outcome counts.

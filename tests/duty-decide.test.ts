@@ -14,8 +14,8 @@ it('Kiro protects additions and changes the existing listing once', async () => 
   expect((await submit(f, { ...r, answer: { ...r.answer, verdict: 'new' } })).problems).toContain(
     'similar_unexplained:' + r.answer.entryId,
   );
-  expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
-  expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
+  expect(await submit(f, r)).toEqual({ state: 'waiting', problems: [] });
+  expect(await submit(f, r)).toEqual({ state: 'waiting', problems: [] });
   expect(row('select count(*) n from offers')).toEqual({ n: 1 });
   expect(row("select count(*) n from review_tasks where kind='terms_change' and state='manual'")).toEqual({ n: 1 });
   expect(row("select state from review_tasks where kind='identity'")).toEqual({ state: 'resolved' });
@@ -121,7 +121,7 @@ it('refuses a product outside the catalog without creating a draft', async () =>
 });
 it('keeps the owner approval guard usable after a model-only update', async () => {
   const r = await kiro(f, 'offer');
-  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
   const task = row("select id,revision from review_tasks where kind='terms_change'") as any;
   await f.service.decideTask(task.id, {
     requestId: 'approve-models',
@@ -169,7 +169,7 @@ it('does not ask twice for values the owner rejected', async () => {
   await f.call('runs', { runId: 'different' });
   r.runId = 'different';
   r.answer.fields.models = models.slice(0, 6);
-  expect((await submit(f, r)).state).toBe('asked');
+  expect((await submit(f, r)).state).toBe('waiting');
   const next = row("select id,revision from review_tasks where kind='terms_change' and state='manual'") as any;
   await f.service.decideTask(next.id, {
     requestId: 'accept-revised',
@@ -839,7 +839,7 @@ it('keeps live approved excerpts and original URL when only the model list chang
     { sourceText: text, sourceFetch: { ...proof, originalUrl: md, finalUrl: md, fetchedUrl: md } },
     { sourceText: text, sourceFetch: proof },
   ];
-  expect((await submit(f, r)).state).toBe('asked');
+  expect((await submit(f, r)).state).toBe('waiting');
   const detail = JSON.parse(String(row('select detail_json from duty_decisions')?.detail_json));
   expect(detail.fields.evidence).toMatchObject({ url, excerpts });
 });
@@ -911,7 +911,7 @@ it.each(['update', 'ended'])('retains evidence notes but drops stale hashes and 
     r.pages[0].sourceFetch.contentHash = await (await import('../src/shared/identity/normalize')).sha256(r.pages[0].sourceText);
     r.answer.aspects.available = { state: 'changed', now: '已结束', quote: ended };
   }
-  expect(await submit(f, r)).toEqual({ state: 'asked', problems: [] });
+  expect(await submit(f, r)).toEqual({ state: verdict === 'update' ? 'waiting' : 'asked', problems: [] });
   const { evidence } = JSON.parse(String(row('select candidate from offer_proposals')?.candidate));
   expect(evidence).toMatchObject(notes);
   expect(evidence.pageHash).toBeUndefined();
@@ -954,6 +954,7 @@ it.each(['update','ended'])('does not cap owner-confirmed %s',async verdict=>{
   const r=await kiro(f,'offer');
   fillLane(16,'offer','update','asked');
   fillLane(15,'card','ended','waiting');
+  if(verdict==='update') r.answer.fields.models = models.slice(1);
   if(verdict==='ended'){
     const text='This campaign has ended.';
     r.answer.verdict='ended';r.answer.fields=null;
@@ -964,8 +965,14 @@ it.each(['update','ended'])('does not cap owner-confirmed %s',async verdict=>{
   }
   expect(await submit(f,r)).toEqual({state:'asked',problems:[]});
 });
+it('shares the 15-update cap with low-risk additions before promotion',async()=>{
+  const r=await kiro(f,'offer');
+  fillLane(15,'card','update','waiting');
+  expect(await submit(f,r)).toEqual({state:'refused',problems:['cap:update']});
+});
 it.each([14,15])('counts only scheduled changes against 15 after promotion (%i)',async n=>{
   const r=await kiro(f,'offer');
+  r.answer.fields.models = models.slice(1);
   fillLane(30,'offer','update','asked');
   f.sqlite.exec("update duty_decisions set outcome='right',outcome_at=created_at");
   fillLane(n,'card','ended','waiting');
