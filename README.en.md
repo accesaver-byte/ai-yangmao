@@ -35,7 +35,7 @@ Model vendors, cloud platforms and AI tools hand out free credits all the time: 
 - **Comparable value.** Everything is priced as a one-month reference purchase cost. When a value can't be computed it is marked as pending, never counted as zero.
 - **Only what you can claim.** Set your conditions (overseas phone number, credit card, student status, existing memberships…) and see only offers you definitely qualify for.
 
-On the site you can browse today's flock, countdowns and a calendar, filter and compare by type, modality, requirements and platform, and look up which platforms offer a given model for free. No account needed: your conditions and your want/claimed lists stay in your own browser.
+On the site you can browse today's flock, countdowns and a calendar, search by keyword or 4-character code, filter by type, modality, requirements and platform, compare entries side by side, and look up which platforms offer a given model for free. No account needed: your conditions and your want/claimed lists stay in your own browser.
 
 ## Connect your agent
 
