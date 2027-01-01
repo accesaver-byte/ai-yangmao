@@ -12,6 +12,7 @@ import {displayOffer} from './fixtures/identity/offer';
 import {fixture,publicOffer} from './fixtures/frontend';
 import {management} from '../src/worker/subscriptions/hooks';
 import {formatNotice} from '../scripts/notice-client';
+import {shortCode} from '../src/shared/offer-ref';
 
 let f:ReturnType<typeof identityDb>;
 const base='https://ai-yangmao.com';
@@ -47,6 +48,7 @@ it('serves a self-contained escaped document with only public facts and at most 
  expect(d.querySelector('[itemprop=dateModified]')).toBeTruthy();
  expect(d.querySelector('meta[property="og:title"]')).toBeTruthy();
  expect(d.querySelector('meta[name="twitter:card"]')).toBeTruthy();
+ expect(d.querySelector('header code')?.textContent).toBe(shortCode('welcome'));
  expect(d.querySelector('.actions a')?.getAttribute('href')).toBe('https://vendor.example/p?a=1&b=2');
  expect(d.querySelector('.actions a:last-child')?.getAttribute('href')).toBe('/#offer-welcome');
  expect(d.querySelectorAll('ul a')).toHaveLength(8);
@@ -137,6 +139,28 @@ it('serves approved snapshot pages without D1 and does not expose private or wit
  }
  expect((await get('/offer/hidden',config)).status).toBe(404);
  expect((await get('/api/offers',config)).headers.get('X-Robots-Tag')).toBe('noindex');
+});
+it('shows and copies just the entry code from the hash view',async()=>{
+ const page=fixture(()=>({comments:[],nextCursor:null}),'#offer-public-offer');
+ publicOffer(page.run);
+ page.run("navigator.clipboard={writeText:async value=>window.copied=value};pOffer('public-offer')");
+ const code=shortCode('public-offer');
+ expect(page.document.querySelector('[data-offer-code]')?.textContent).toBe(code);
+ const button=page.document.querySelector<HTMLButtonElement>('button[data-copy-code]')!;
+ expect(button.getAttribute('aria-label')).toContain('复制编号');
+ button.click();
+ await new Promise<void>(resolve=>setImmediate(resolve));
+ expect(page.run('window.copied')).toBe(code);
+ expect(page.document.querySelector('#toast')?.textContent).toContain('已复制');
+});
+it.each(['undefined','{writeText:async()=>{throw Error("denied")}}'])('keeps the code available when clipboard is %s',async clipboard=>{
+ const page=fixture(()=>({comments:[],nextCursor:null}),'#offer-public-offer');
+ publicOffer(page.run);
+ page.run(`navigator.clipboard=${clipboard};pOffer('public-offer')`);
+ page.document.querySelector<HTMLButtonElement>('button[data-copy-code]')!.click();
+ await new Promise<void>(resolve=>setImmediate(resolve));
+ expect(page.document.querySelector('#toast')?.textContent).toContain('手动复制');
+ expect(page.document.querySelector('[data-offer-code]')?.textContent).toBe(shortCode('public-offer'));
 });
 it('copies the public page URL from the original hash view and includes it in both notice types',async()=>{
  const f=fixture(()=>({comments:[],nextCursor:null}),'#offer-public-offer');
