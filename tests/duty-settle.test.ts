@@ -163,7 +163,7 @@ it('updates a legacy listing with all facts unknown', async () => {
   r.answer.fields = Object.fromEntries(
     Object.keys((await f.call('vendors/vendor')).body.entries[0].terms).map((k) => [k, k === 'models' ? models : null]),
   );
-  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
   const d = decision();
   await f.service.decideTask(d.task_id, {
     actor: 'owner',
@@ -280,7 +280,9 @@ it.each(['fresh', 'same', 'empty', 'older', 'automatic'])('checks missing eviden
 
 it('replays a corrected old score before later judgments and dates a subsequent withdrawal anew', async () => {
   const { readFileSync } = await import('node:fs');
-  await submit(f, await kiro(f, 'offer'));
+  const r = await kiro(f, 'offer');
+  r.answer.fields.models = r.answer.fields.models.slice(1); // ordinary edit, scored outside the low-risk window
+  await submit(f, r);
   const d = decision();
   const edit = await f.service.editManagedOffer(d.offer_id, {
     taskId: d.task_id, expectedTaskRevision: d.task_revision, requestId: 'copy',

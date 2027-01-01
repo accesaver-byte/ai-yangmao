@@ -3,6 +3,7 @@ import {fetchedSource} from '../../pipeline/fetch-evidence';
 import type {SourceFetch} from '../../src/shared/identity/fetch-evidence';
 import {officialStatusKey} from '../../src/shared/dedupe';
 import {pageContains} from '../../src/shared/identity/perk-anchors';
+import type {Reading} from '../../src/shared/duty-dates';
 
 type FetchPage=typeof fetchPage;
 export type ReadPage={url:string;text:string;sourceText:string;sourceFetch:SourceFetch}|{url:string;error:string};
@@ -24,21 +25,22 @@ function limit(max:number){
 export function pageReader(fetchPage:FetchPage,{perHost=1,total=8}={}){
  const cache=new Map<string,Promise<ReadPage>>(),hosts=new Map<string,ReturnType<typeof limit>>();
  const globalLimit=limit(total);
- async function load(url:string):Promise<ReadPage>{
+ async function load(url:string,reading?:Reading):Promise<ReadPage>{
   try{
    const host=new URL(url).hostname;
    const local=hosts.get(host)??limit(perHost);
    hosts.set(host,local);
    return await local(()=>globalLimit(async()=>{
-    const {sourceText,sourceFetch}=fetchedSource(await fetchPage(url,{minimumTextLength:officialStatusKey(url)?1:200,exaFallback:true}));
+    const {sourceText,sourceFetch}=fetchedSource(await fetchPage(url,{minimumTextLength:officialStatusKey(url)?1:200,exaFallback:true,reading}));
     if(!sourceText||!sourceFetch)return {url,error:'missing_source'};
     return {url,text:sourceText,sourceText,sourceFetch};
    }));
   }catch{return {url,error:'fetch_failed'};}
  }
- return (url:string)=>{
-  const pending=cache.get(url)??load(url);
-  cache.set(url,pending);
+ return (url:string,reading?:Reading)=>{
+  const key=(reading ?? 'auto')+':'+url;
+  const pending=cache.get(key)??load(url,reading);
+  cache.set(key,pending);
   return pending;
  };
 }

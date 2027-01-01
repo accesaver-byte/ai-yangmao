@@ -1,4 +1,5 @@
 import { localDiagnostic } from './diagnostics';
+import { dateShifts, reading, type Reading } from '../../src/shared/duty-dates';
 import { CLOUD_RESET_REASON, isCloudReset } from '../../src/shared/aihot-reset';
 import { randomUUID } from 'node:crypto';
 import {
@@ -37,7 +38,7 @@ type Api = ReturnType<typeof dutyApi>;
 type Dependencies = {
   api: Api;
   scout?: () => Promise<void>;
-  read: (url: string) => Promise<ReadPage>;
+  read: (url: string, reading?: Reading) => Promise<ReadPage>;
   judge: Judge;
   now: () => number;
   log: (line: string) => void;
@@ -742,13 +743,23 @@ export async function runDuty({ api, scout, read, judge, now, log }: Dependencie
         answer.fields.requirements = null;
       const { ref, revision } = item;
       const { pagesToRead: _readerOnly, ...decision } = answer;
+      // Keep the second capture out of the judge's sources and the normal per-URL cache.
+      const captures = [...pages];
+      const target = entries.find(e => e.id === answer.entryId);
+      if (official && target && captures.length < 10 && dateShifts(target, answer).some(s => !s.sameInstant)) {
+        const via = reading(pages[views.indexOf(official)].sourceFetch.method);
+        if (via) {
+          const other = await read(official.url, via === 'direct' ? 'reader' : 'direct');
+          if ('text' in other && pageState(other, null, []) !== 'unreadable') captures.push(other);
+        }
+      }
       const body = {
         runId,
         item: { ref, revision },
         ...(item.kind === 'lead' || reassigned ? { vendorId: id } : {}),
         answer: decision,
         ...(original ? {original} : {}),
-        pages: pages.map(({ sourceText, sourceFetch }) => ({ sourceText, sourceFetch })),
+        pages: captures.map(({ sourceText, sourceFetch }) => ({ sourceText, sourceFetch })),
       };
       return serialize(id, async () => {
         if (expired()) return [];

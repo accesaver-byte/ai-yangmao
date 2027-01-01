@@ -246,9 +246,10 @@ function communityMarkdownBody(url:string,text:string):string {
   return [title,body].filter(Boolean).join('\n\n');
 }
 
-export async function fetchPage(url: string, opts: { timeoutMs?: number; tries?: number; minimumTextLength?: number; exaFallback?: boolean } = {}): Promise<FetchedPage> {
+export async function fetchPage(url: string, opts: { timeoutMs?: number; tries?: number; minimumTextLength?: number; exaFallback?: boolean; reading?: 'direct' | 'reader' } = {}): Promise<FetchedPage> {
   assertSafeUrl(url);
   const status=officialStatusKey(url);
+  if (opts.reading === 'reader') return readJina(url, url, 0, opts.timeoutMs, status);
   if(status){
     const id=status.split('/status/')[1];
     const fetchedUrl=`https://cdn.syndication.twimg.com/tweet-result?id=${id}&lang=en&token=0`;
@@ -272,6 +273,7 @@ export async function fetchPage(url: string, opts: { timeoutMs?: number; tries?:
     if (read.length >= 800 && relevantText(read).length >= relevantText(full).length) { text = read; via = 'readability'; } else text = full;
   } catch(e) { if(e instanceof UnsafeTargetError)throw e; /* 直接抓失败就走 Jina */ }
   if (text.length >= (opts.minimumTextLength ?? 800) && !(isWechat(url) && wechatBlocked(text))) return { text, via, originalUrl:url,finalUrl,fetchedUrl:finalUrl,fetchMethod:via,truncated:false,sourceVerified:true };
+  if (opts.reading === 'direct') throw new Error('direct_unreadable');
   // Preserve the cloud WeChat reader order. Duty tries Exa only once, after Jina.
   if (isWechat(url) && !opts.exaFallback) {
     const exa = await exaContents(url, opts.timeoutMs);

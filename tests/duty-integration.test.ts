@@ -169,7 +169,7 @@ it.each(['terms-v1', 'terms-v2'] as const)(
       expect(result).toMatchObject({
         ok: true,
         note: null,
-        stats: { seen: 3, checked: 3, unreadable: 1, changed: 1, asked: 2, waiting: 1, done: 1, left: 0, refused: 0 },
+        stats: { seen: 3, checked: 3, unreadable: 1, changed: 1, asked: 1, waiting: 2, done: 1, left: 0, refused: 0 },
       });
       const decisions = f.sqlite.prepare('select ref,verdict,state,offer_id from duty_decisions').all();
       expect(decisions).toHaveLength(4);
@@ -180,7 +180,7 @@ it.each(['terms-v1', 'terms-v2'] as const)(
           expect.objectContaining({
             ref: 'card:' + update.taskId,
             verdict: 'update',
-            state: 'asked',
+            state: 'waiting',
             offer_id: original.canonicalOfferId,
           }),
           expect.objectContaining({ ref: 'card:' + fresh.taskId, verdict: 'new', state: 'waiting' }),
@@ -223,7 +223,7 @@ it.each(['terms-v1', 'terms-v2'] as const)(
       );
       expect(rerun).toMatchObject({ ok: true, stats: { seen: 0, waiting: 0, asked: 0 } });
       expect(listing().due_at).toBe(firstDue);
-      expect(f.sqlite.prepare("select count(*) n from duty_decisions where state='waiting'").get()).toEqual({ n: 1 });
+      expect(f.sqlite.prepare("select count(*) n from duty_decisions where state='waiting'").get()).toEqual({ n: 2 });
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(Date.now() + 24 * 3600000);
       const later = await runDuty(
@@ -239,7 +239,7 @@ it.each(['terms-v1', 'terms-v2'] as const)(
         { minutes: 75, maxCalls: 0, backfill: 0 },
       );
       expect(later.ok).toBe(true);
-      expect(publications).toEqual([0, 0, 1]);
+      expect(publications).toEqual([0, 0, 1, 1]);
       expect(listing()).toMatchObject({ review_state: 'approved', state: 'done', value_text: '注册赠送 30 美元额度' });
       expect(f.sqlite.prepare('select count(*) n from duty_runs where ok=1').get()).toEqual({ n: 3 });
     } finally {
@@ -306,7 +306,7 @@ it('suppresses an owner-refused update and publishes different terms after one o
         role: 'admin',
       });
     }
-    expect(await day('model-v2')).toMatchObject({ asked: 1 });
+    expect(await day('model-v2')).toMatchObject({ waiting: 1 });
     await decide('reject');
     expect(published()).toEqual(['model-v1']);
     vi.setSystemTime(Date.now() + 86400000);
@@ -314,7 +314,7 @@ it('suppresses an owner-refused update and publishes different terms after one o
     expect(pending()).toHaveLength(0);
     // Parked offers of the same revision are not fetched again for three days.
     vi.setSystemTime(Date.now() + 3 * 86400000 + 1000);
-    expect(await day('model-v3')).toMatchObject({ asked: 1 });
+    expect(await day('model-v3')).toMatchObject({ waiting: 1 });
     expect(published()).toEqual(['model-v1']);
     await decide('approve');
     expect(published()).toEqual(['model-v1', 'model-v3']);
@@ -918,4 +918,41 @@ it('settles an urgent new identity card before the same run ends, using one judg
   vi.useRealTimers();
   f.sqlite.close();
  }
+});
+
+it.each(['direct', 'jina'] as const)('checks the other channel for a one-day change first read by %s', async via => {
+  const f = fixture();
+  try {
+    const { api } = localRoutes(f);
+    const old = await f.seed('old','live', {claimEnd:'2031-11-01',endKind:'date'});
+    const url = displayOffer().evidence.url;
+    const reads: (string|undefined)[] = [];
+    const quote = 'Redeem by November 2, 2031.';
+    const read = pageReader(async (address, options) => {
+      reads.push(options?.reading);
+      const method = options?.reading === 'direct' ? 'direct' : options?.reading === 'reader' ? 'jina' : via;
+      return {
+        text: (reads.length === 1 ? quote : 'Redeem by November 1, 2031.') + ' More official terms.'.repeat(12),
+        via: method, originalUrl: address, finalUrl: address, sourceVerified: true,
+        fetchedUrl: method === 'direct' ? address : 'https://r.jina.ai/' + address,
+      };
+    });
+    const judge: Judge = async ({items}) => items.map(({item}) => {
+      const a = parked(item.ref);
+      a.verdict = 'update';
+      a.entryId = old.canonicalOfferId!;
+      a.officialUrl = url;
+      a.snippets = [quote];
+      a.aspects.deadline = {state:'changed', quote, now:'2031-11-02'};
+      a.fields = {...item.terms!, claimEnd:'2031-11-02'};
+      return a;
+    });
+    const result = await runDuty({api, read, judge, now:Date.now, log:()=>{}}, {minutes:75,maxCalls:3,backfill:1});
+    expect(reads).toEqual([undefined, via === 'direct' ? 'reader' : 'direct']);
+    expect(result.stats).toMatchObject({done:1, asked:0, waiting:0});
+    expect(f.sqlite.prepare('select verdict from duty_decisions').get()).toEqual({verdict:'same'});
+  } finally {
+    vi.unstubAllGlobals();
+    f.sqlite.close();
+  }
 });

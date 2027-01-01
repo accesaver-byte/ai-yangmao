@@ -1,18 +1,18 @@
 import { dutyFactsChanged } from '../../shared/duty';
 
-export type Stage = { newWaitHours: 0 | 20; updates: 'confirm' | 'wait' };
+export type Stage = { newWaitHours: 0 | 20; updates: 'confirm' | 'wait'; lowRiskBrake: boolean };
 /** Replay in judgment order. A first error after promotion does not revoke the stage. */
 export async function dutyStage(db: D1Database): Promise<Stage> {
   const rows = await db
     .prepare(
-      `select verdict,outcome from duty_decisions where verdict in ('update','ended','new') and outcome is not null and coalesce(json_extract(detail_json,'$.reuse'),0)=0 order by outcome_at,rowid`,
+      `select verdict,outcome,json_extract(detail_json,'$.lowRisk') lowRisk from duty_decisions where verdict in ('update','ended','new') and outcome is not null and coalesce(json_extract(detail_json,'$.reuse'),0)=0 order by outcome_at,rowid`,
     )
-    .all<{ verdict: string; outcome: string }>();
+    .all<{ verdict: string; outcome: string; lowRisk: number | null }>();
   function earned(listing: boolean) {
     const window: boolean[] = [];
     let enabled = false;
     for (const r of rows.results) {
-      if ((r.verdict === 'new') !== listing) continue;
+      if (r.lowRisk || (r.verdict === 'new') !== listing) continue;
       window.push(r.outcome === 'right');
       if (window.length > 50) window.shift();
       const n = listing ? 50 : 30;
@@ -21,7 +21,10 @@ export async function dutyStage(db: D1Database): Promise<Stage> {
     }
     return enabled;
   }
-  return { newWaitHours: earned(true) ? 0 : 20, updates: earned(false) ? 'wait' : 'confirm' };
+  // Owner decisions during a pause advance the same window as automatic approvals.
+  const recent = rows.results.filter(r => r.lowRisk).slice(-50);
+  const lowRiskBrake = recent.filter(r => r.outcome === 'wrong').length >= 2;
+  return { newWaitHours: earned(true) ? 0 : 20, updates: earned(false) ? 'wait' : 'confirm', lowRiskBrake };
 }
 export async function refreshOutcomes(db: D1Database, now = new Date()) {
   // Compare only unscored edits. Match the decision again in the write in case approval raced this read.

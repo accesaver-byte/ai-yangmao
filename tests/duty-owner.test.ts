@@ -46,7 +46,7 @@ it('digest excludes proposals from the generic alerts', async () => {
     .run(new Date().toISOString(), JSON.stringify({ seen: 3, checked: 5 }));
   const { body } = await f.call('admin/notify?kind=digest', undefined, admin);
   expect(body.duty).toMatchObject({ ran: true, seen: 3, checked: 5 });
-  expect(body.duty.asked[0].title).toContain('模型 5 个 → 7 个');
+  expect(body.duty.updating[0].title).toContain('模型 5 个 → 7 个');
   expect(body.reviewAlerts).toEqual([]);
 });
 it.each(['same', 'reject', 'park'])('undo %s and leave it to the owner', async (verdict) => {
@@ -158,7 +158,9 @@ it('announces a new vendor URL only on its first run', async () => {
 });
 it.each(['waiting', 'asked'])('digest and spot checks show only the latest %s decision for an offer', async (state) => {
   const { dutyDigest } = await import('../src/worker/duty/owner');
-  await submit(f, state === 'waiting' ? await listing(f) : await kiro(f, 'offer'));
+  const r = state === 'waiting' ? await listing(f) : await kiro(f, 'offer');
+  if (state === 'asked') r.answer.fields.models = models.slice(1);
+  await submit(f, r);
   const d = row('select * from duty_decisions');
   f.sqlite.exec("insert into duty_runs(id,started_at,finished_at,ok) values('older','2020-01-01','2020-01-01',1)");
   f.sqlite
@@ -230,7 +232,7 @@ it.each([
     r.pages[0].sourceText = quote;
     r.pages[0].sourceFetch.contentHash = await sha256(quote);
   }
-  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  expect(await submit(f, r)).toMatchObject({ state: after ? 'asked' : 'waiting' });
   const d = row('select * from duty_decisions');
   const { fields, previous } = JSON.parse(d.detail_json);
   const original = { usdEstimate, usdMax, valuation };
