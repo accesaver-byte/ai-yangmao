@@ -1,11 +1,17 @@
 import { ASPECTS, benefitFacts, type DutyAnswer, type DutyEntry } from '../../shared/duty';
-import { foldText, modelSet } from '../../shared/identity/perk-anchors';
+import { modelSet } from '../../shared/identity/perk-anchors';
 import { modelIdentityKey, normalizeModelNames } from '../../shared/model-names';
 
 const allowed = new Set(['claimEnd', 'models', 'title', 'valueText', 'evidence']);
 
+function modelPattern(name: string) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The page can use an API ID in place of its display name. Keep version and variant boundaries.
+  return new RegExp('(?<![a-z0-9_+-])' + escaped.replace(/[\s_-]+/g, '[\\s_-]+') + '(?![a-z0-9_+-]|\\.\\d)', 'i');
+}
+
 // Compare the rest literally. Numbers alone cannot detect a new audience, unit or condition.
-export function lowRiskUpdate(target: DutyEntry, answer: DutyAnswer, fields: Record<string, unknown>) {
+export function lowRiskUpdate(target: DutyEntry, answer: DutyAnswer, fields: Record<string, unknown>, evidenceText: string) {
   const old = target.terms;
   if (answer.verdict !== 'update' || target.status !== 'live' || target.upcoming || old.tags.includes('reset')) return false;
   if (Object.keys(fields).some((key) => !allowed.has(key))) return false;
@@ -13,7 +19,9 @@ export function lowRiskUpdate(target: DutyEntry, answer: DutyAnswer, fields: Rec
   if (!changed.length || changed.some((key) => !['deadline', 'models'].includes(key) || !answer.aspects[key].quote))
     return false;
   const end = fields.claimEnd as string | undefined;
-  if (!!end !== changed.includes('deadline') || !!fields.models !== changed.includes('models')) return false;
+  // Unchanged fields have already been dropped, even if the judge flagged their aspects.
+  if (!end && !fields.models) return false;
+  if ((end && !changed.includes('deadline')) || (fields.models && !changed.includes('models'))) return false;
   if (end) {
     if (old.endKind !== 'date' || !old.claimEnd || end <= old.claimEnd) return false;
     const dates = benefitFacts(answer.aspects.deadline.quote!, old.models).dates;
@@ -24,8 +32,8 @@ export function lowRiskUpdate(target: DutyEntry, answer: DutyAnswer, fields: Rec
   const added = models.filter((m) => !before.has(modelIdentityKey(m)));
   if (fields.models) {
     if (!added.length || models.length !== before.size + added.length) return false;
-    const quote = foldText(answer.aspects.models.quote!);
-    if (!added.every((m) => quote.includes(foldText(m)))) return false;
+    const page = evidenceText.normalize('NFKC').replace(/[‐‑‒–—−]/g, '-');
+    if (!added.every((name) => modelPattern(name).test(page))) return false;
   }
   function copy(text: string, next: boolean) {
     let result = text.normalize('NFKC');

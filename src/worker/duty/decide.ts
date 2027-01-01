@@ -745,7 +745,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
             }
           } else {
             const undone = refused.results.some(row => row.state === 'undone');
-            d.lowRisk = !undone && !d.zoneUnconfirmed && lowRiskUpdate(target, a, d.fields);
+            d.lowRisk = !undone && !d.zoneUnconfirmed && lowRiskUpdate(target, a, d.fields, source.text);
             const stage = await dutyStage(db);
             if (!d.zoneUnconfirmed && !undone && (d.lowRisk ? !stage.lowRiskBrake : stage.updates === 'wait')) {
               state = 'waiting';

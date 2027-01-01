@@ -46,6 +46,63 @@ async function second(r: Awaited<ReturnType<typeof change>>, sourceText: string,
   });
 }
 const extension = () => change({ claimEnd: '2027-12-01' }, 'Redeem by December 1, 2027.');
+it('waits for an extension when the quoted model ID did not actually change the list', async () => {
+  const r = await change({ claimEnd: '2027-12-01', models }, 'Atlas-1 is free until December 1, 2027.', ['deadline', 'models']);
+  r.answer.aspects.models.quote = 'Atlas-1';
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  expect(Object.keys(detail().fields).sort()).toEqual(['claimEnd', 'evidence']);
+  expect(detail().lowRisk).toBe(true);
+});
+it.each([
+  ['unchanged deadline', { claimEnd: oldDay }, 'waiting'],
+  ['changed validity', { creditValidity: '有效至 2027-12-01' }, 'asked'],
+  ['changed date in copy', { valueText: base.valueText + '，有效至 2027-12-01' }, 'asked'],
+] as const)('uses the final fields for a model addition with a quoted %s', async (_, fields, state) => {
+  const r = await change(
+    { ...fields, models: [...models, 'Nova'] },
+    'Nova is free until November 1, 2027. Credits expire December 1, 2027.',
+    ['deadline', 'models'],
+  );
+  expect(await submit(f, r)).toMatchObject({ state });
+});
+it('verifies eight additions on the retained official page even if the quote names only one', async () => {
+  const added = [...Array.from({ length: 7 }, (_, i) => 'Nova-' + (i + 1)), 'Gemini 3.5 Flash'];
+  const quote = 'Free models include Nova-1.';
+  const r = await change({ models: [...models, ...added] }, quote, ['models']);
+  const page = r.pages[0];
+  page.sourceText += '\n' + added.slice(1, 7).join('\n') + '\nmodels/gemini-3.5-flash';
+  page.sourceFetch.contentHash = await sha256(page.sourceText);
+  page.sourceFetch.truncated = true;
+  expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
+  expect(detail().fields.models).toEqual([...models, ...added]);
+});
+it('asks if one name is supported by prior copy but missing from the retained page', async () => {
+  const r = await change(
+    { models: [...models, 'Nova-1', 'Nova-2'] },
+    'Free models include Nova-1.',
+    ['models'],
+    { valueText: '支持 Nova-2，注册赠送 10 美元' },
+  );
+  r.pages[0].sourceFetch.truncated = true;
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  expect(detail().lowRisk).toBe(false);
+});
+it('asks if a model appears on another official page but not on the retained evidence page', async () => {
+  const quote = 'Free models include Nova-1.';
+  const r = await change({ models: [...models, 'Nova-1', 'Nova-2'] }, quote, ['models'], {}, url + '/catalog');
+  r.pages[0].sourceText += '\nNova-2';
+  r.pages[0].sourceFetch.contentHash = await sha256(r.pages[0].sourceText);
+  await second(r, quote, 'direct');
+  Object.assign(r.pages[1].sourceFetch, { originalUrl: url, finalUrl: url, fetchedUrl: url, truncated: true });
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  expect(detail().fields.evidence.url).toBe(url);
+  expect(detail().lowRisk).toBe(false);
+});
+it('asks when the page mentions only a longer variant of an added model', async () => {
+  const r = await change({ models: [...models, 'GLM-5.3'] }, 'Free models include GLM-5.3-Flash.', ['models']);
+  expect(await submit(f, r)).toMatchObject({ state: 'asked' });
+  expect(detail().lowRisk).toBe(false);
+});
 it('waits 20 hours, publishes a verified extension as duty and restores it on undo', async () => {
   const r = await extension();
   expect(await submit(f, r)).toMatchObject({ state: 'waiting' });
