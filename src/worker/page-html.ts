@@ -2,6 +2,7 @@ import type {offers,platforms} from '../db/schema';
 import {claimEndAt,isClaimable,liveStatus} from '../shared/lifecycle';
 import {normalizeModelNames} from '../shared/model-names';
 import {TYPE_L,AUD,CLAIM,reqText} from '../shared/offer-labels';
+import {shortCode} from '../shared/offer-ref';
 import {offerUrl,SITE,vendorUrl} from '../shared/public-links';
 import {publicSafeValuation,valuationSummary} from '../shared/valuation';
 
@@ -80,7 +81,7 @@ export function offerPage(v:Vendor,o:Offer,rows:Summary[],now:Date,index:boolean
   ...(models.length?[['免费模型',models.join('、')]]:[]),
  ];
  const quotes=(['benefit','eligibility','claim','validity'] as const).map(k=>o.evidence.excerpts?.[k]).filter(Boolean);
- const body=`<header><strong class="${state}">${status[state]}</strong>${show(TYPE_L[o.type])}</header>
+ const body=`<header><strong class="${state}">${status[state]}</strong>${show(TYPE_L[o.type])}<span>编号 <code>${escape(shortCode(o.id))}</code></span></header>
 <h1>${show(o.title)}</h1><p class="lead">${show(o.valueText)}</p>
 ${price.includes('$')?`<p class="amount">折合美元　${escape(price)}</p>`:''}
 <div class="actions">${official?`<a class="primary" href="${official}" rel="noreferrer">打开官方页面</a>`:''}<a href="/#subscribe-vendor-${escape(encodeURIComponent(v.id))}">关注这家</a><a href="/#offer-${escape(encodeURIComponent(o.id))}">在牧场里查看</a></div>

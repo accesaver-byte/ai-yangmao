@@ -46,6 +46,11 @@ export function normalizeModelNames(input: readonly string[] = []): string[] {
   return [...result.values()];
 }
 
+/** All labels for an already normalized model, for indexing alongside other public text. */
+export function modelLabels(canonical: string): readonly string[] {
+  return names.get(canonical) ?? [canonical];
+}
+
 /** Full known aliases select one model; partial family queries search all its labels. */
 export function modelMatches(name: string, query: string): boolean {
   const canonical = canonicalModelName(name);
@@ -53,5 +58,5 @@ export function modelMatches(name: string, query: string): boolean {
   const q = withoutFree(query), known = aliases.get(key(q)) ?? aliases.get(key(unqualified(q)));
   if (known) return canonical === known;
   const searchKey = key(q);
-  return !!searchKey && (names.get(canonical) ?? [canonical]).some(alias => key(withoutFree(alias)).includes(searchKey));
+  return !!searchKey && modelLabels(canonical).some(alias => key(withoutFree(alias)).includes(searchKey));
 }
