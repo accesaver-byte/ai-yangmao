@@ -8,7 +8,8 @@ import { applyQueuedAutoTermUpdates, listAutoTermUpdates, undoAutoTermUpdate, AU
 import type { OfferIn } from '../src/shared/ingest';
 
 // 2026-11-24 (admin): tier 1 (later deadline) and tier 2 (earlier end, fewer models) apply automatically from the perk's own page.
-const base = (): OfferIn => ({ ...displayOffer(), type: 'free', endKind: 'date', claimEnd: '2026-12-31', models: ['model-v1', 'model-v2'] });
+// Undo may now restore an expired campaign, which needs a start date for publication.
+const base = (): OfferIn => ({ ...displayOffer(), type: 'free', endKind: 'date', claimStart: '2026-11-01', claimEnd: '2026-12-31', models: ['model-v1', 'model-v2'] });
 const page = 'Rewards\nCampaign signup-2026 grants 10 USD.\nAll new accounts qualify.\nOffer ends March 31, 2027.';
 const withEnd = (o: OfferIn, claimEnd: string, validity = 'Offer ends March 31, 2027.'): OfferIn => ({ ...o, claimEnd, evidence: { ...o.evidence, excerpts: { ...o.evidence.excerpts, validity } } });
 
