@@ -1,8 +1,20 @@
 import { ASPECTS, benefitFacts, type DutyAnswer, type DutyEntry } from '../../shared/duty';
 import { modelSet } from '../../shared/identity/perk-anchors';
 import { modelIdentityKey, normalizeModelNames } from '../../shared/model-names';
+import { canMaskModelName, sameStepFacts, sameWordingFacts } from './wording';
 
-const allowed = new Set(['claimEnd', 'models', 'title', 'valueText', 'evidence']);
+const allowed = new Set(['claimEnd', 'models', 'title', 'valueText', 'steps', 'evidence']);
+
+export function lowRiskKind(fields: Record<string, unknown>) {
+  return [
+    fields.claimEnd && 'deadline',
+    fields.models && 'models',
+    (fields.title || fields.valueText) && 'wording',
+    fields.steps && 'steps',
+  ]
+    .filter(Boolean)
+    .join('+');
+}
 
 function modelPattern(name: string) {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -10,17 +22,17 @@ function modelPattern(name: string) {
   return new RegExp('(?<![a-z0-9_+-])' + escaped.replace(/[\s_-]+/g, '[\\s_-]+') + '(?![a-z0-9_+-]|\\.\\d)', 'i');
 }
 
-// Compare the rest literally. Numbers alone cannot detect a new audience, unit or condition.
 export function lowRiskUpdate(target: DutyEntry, answer: DutyAnswer, fields: Record<string, unknown>, evidenceText: string) {
   const old = target.terms;
   if (answer.verdict !== 'update' || target.status !== 'live' || target.upcoming || old.tags.includes('reset')) return false;
-  if (Object.keys(fields).some((key) => !allowed.has(key))) return false;
+  if (!lowRiskKind(fields) || Object.keys(fields).some((key) => !allowed.has(key))) return false;
   const changed = ASPECTS.filter((key) => answer.aspects[key].state === 'changed');
-  if (!changed.length || changed.some((key) => !['deadline', 'models'].includes(key) || !answer.aspects[key].quote))
-    return false;
+  if (!changed.length || changed.some((key) => !answer.aspects[key].quote)) return false;
+  // An explicit eligibility or availability change cannot be proven harmless from copy alone.
+  if (changed.includes('audience') || changed.includes('available')) return false;
+  if (fields.steps && (!changed.includes('claim') || !sameStepFacts(old.steps, fields.steps as string[]))) return false;
   const end = fields.claimEnd as string | undefined;
   // Unchanged fields have already been dropped, even if the judge flagged their aspects.
-  if (!end && !fields.models) return false;
   if ((end && !changed.includes('deadline')) || (fields.models && !changed.includes('models'))) return false;
   if (end) {
     if (old.endKind !== 'date' || !old.claimEnd || end <= old.claimEnd) return false;
@@ -49,15 +61,14 @@ export function lowRiskUpdate(target: DutyEntry, answer: DutyAnswer, fields: Rec
       );
       if (next)
         for (const name of added) {
-          if (!/[a-z]/i.test(name)) continue;
+          if (!canMaskModelName(name)) continue;
           const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           result = result.replace(new RegExp('(?<![a-z0-9])' + escaped + '(?![a-z0-9]|\\.\\d)', 'gi'), '');
         }
     }
-    // Keep digit boundaries: e.g. "1、5 美元" must not become "15 美元".
-    return result.replace(/(?<=\d)[\s、,]+(?=\d)/g, '|').replace(/[\s、,]+/g, '');
+    return result;
   }
   return (['title', 'valueText'] as const).every(
-    (key) => !(key in fields) || copy(old[key], false) === copy(fields[key] as string, true),
+    (key) => !(key in fields) || sameWordingFacts(copy(old[key], false), copy(fields[key] as string, true)),
   );
 }

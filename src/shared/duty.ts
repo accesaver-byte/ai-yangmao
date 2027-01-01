@@ -431,6 +431,12 @@ const coverage: Record<Aspect, string[]> = {
   deadline: ['claimStart', 'claimEnd', 'endKind', 'sourceTz', 'creditValidity', 'title', 'valueText'],
   available: ['claimEnd', 'endKind', 'title'],
 };
+/** Instructions can number their steps or describe a code without stating a benefit quantity. */
+export function stepFactText(step: string) {
+  return step.normalize('NFKC')
+    .replace(/^\s*(?:(?:第\s*\d{1,2}\s*步|步骤\s*\d{1,2}(?!\d)|step\s+\d{1,2}\b)\s*[:.、]?|\d{1,2}[.)、](?!\d))\s*/i, '')
+    .replace(/(?<![\d.])\d{1,2}\s*(?=位(?:数)?(?:的)?(?:短信|邮箱)?验证码|[- ]digit (?:verification|security) code\b)/gi, '');
+}
 function units(text: string) {
   return text
     .normalize('NFKC')
@@ -969,6 +975,7 @@ export function checkAnswer({
           continue;
         }
         if (changed.some((c) => coverage[c].includes(k))) continue;
+        if (a.verdict === 'update' && changed.includes('claim') && (k === 'title' || k === 'valueText')) continue;
         if (
           k === 'type' &&
           a.verdict === 'update' &&
@@ -1033,7 +1040,10 @@ export function checkAnswer({
     const body = [f.title, f.valueText, f.creditValidity, ...(f.steps ?? [])].join('\n');
     const offending = unsafe(body, quotes.join('\n'), pages, entry, prior);
     if (offending) errors.push('public_text:' + offending);
-    errors.push(...missing(body));
+    const steps = f.steps ?? [];
+    errors.push(...missing(a.verdict === 'update'
+      ? [f.title, f.valueText, f.creditValidity, ...steps.map(stepFactText)].join('\n')
+      : body));
     // A change may span several verified excerpts. Numbers on unrelated parts of the page do not count.
     if (edit && (changed.includes('amount') || changed.includes('deadline'))) {
       const confirmed = evidenceFacts(quoted, models);

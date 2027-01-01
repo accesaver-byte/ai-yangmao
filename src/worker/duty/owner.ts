@@ -24,20 +24,38 @@ type Decision = {
   created_at: string;
   detail_json: string;
 };
+function wordingChanges({ lowRiskKind, previous, fields }: Detail) {
+  if (!lowRiskKind || !previous || !fields) return [];
+  const text = (v: unknown) => Array.from((Array.isArray(v) ? v.join('、') : String(v ?? '')).replace(/\s+/g, ' '));
+  const labels = { title: '标题', valueText: '权益', steps: '步骤' };
+  return (Object.keys(labels) as (keyof typeof labels)[]).flatMap(key => {
+    if (!(key in fields)) return [];
+    const before = text(previous[key]), after = text(fields[key]);
+    let at = 0;
+    while (at < before.length && before[at] === after[at]) at++;
+    const start = Math.max(0, at - 3);
+    const excerpt = (chars: string[]) => chars.length
+      ? (start ? '…' : '') + chars.slice(start, start + 10).join('') + (chars.length > start + 10 ? '…' : '')
+      : '无';
+    return [labels[key] + ' ' + excerpt(before) + ' → ' + excerpt(after)];
+  });
+}
 function decisionLine(row: Decision, d: Detail) {
   if (d.problems?.includes('delist')) return row.line_zh + '｜建议下架';
   if (row.verdict === 'ended') return row.line_zh + '｜已结束';
   if (row.verdict !== 'update') return row.line_zh;
   const labels = { amount: '额度', models: '模型', audience: '对象', claim: '领取', deadline: '截止', available: '状态' };
-  const changes = ASPECTS.flatMap((key) => {
+  const terms = ASPECTS.flatMap((key) => {
     const aspect = d.answer?.aspects[key];
     if (aspect?.state !== 'changed') return [];
+    if (d.lowRiskKind && !(key === 'models' && d.fields?.models) && !(key === 'deadline' && d.fields?.claimEnd)) return [];
     const value =
       key === 'models' && Array.isArray(d.fields?.models) && d.target
         ? d.target.terms.models.length + ' 个 → ' + d.fields.models.length + ' 个'
         : aspect.now;
     return [labels[key] + ' ' + value];
-  })
+  });
+  const changes = [...wordingChanges(d), ...terms]
     .join('；')
     .replace(/[\r\n]+/g, ' ');
   return row.line_zh + (d.zoneUnconfirmed ? '｜时区未确认' : '') + (changes ? '｜' + Array.from(changes).slice(0, 60).join('') : '');

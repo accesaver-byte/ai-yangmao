@@ -4,7 +4,7 @@ import { withMembershipFacts } from '../../shared/identity/membership';
 import { membershipSchema } from '../../shared/membership';
 import { recordLead, checkListingLead, linkListing } from './lead';
 import { dutyStage } from './stage';
-import { lowRiskUpdate } from './low-risk';
+import { lowRiskKind, lowRiskUpdate } from './low-risk';
 import { reconcileDates } from '../../shared/duty-dates';
 import { settle } from './settle';
 import { z } from 'zod';
@@ -81,6 +81,7 @@ export type Detail = {
   originalLead?: unknown;
   reuse?: boolean;
   lowRisk?: boolean;
+  lowRiskKind?: string;
   zoneUnconfirmed?: boolean;
 };
 type Row = {
@@ -746,6 +747,7 @@ export async function decide(db: D1Database, input: Input): Promise<Result> {
           } else {
             const undone = refused.results.some(row => row.state === 'undone');
             d.lowRisk = !undone && !d.zoneUnconfirmed && lowRiskUpdate(target, a, d.fields, source.text);
+            if (d.lowRisk) d.lowRiskKind = lowRiskKind(d.fields);
             const stage = await dutyStage(db);
             if (!d.zoneUnconfirmed && !undone && (d.lowRisk ? !stage.lowRiskBrake : stage.updates === 'wait')) {
               state = 'waiting';
